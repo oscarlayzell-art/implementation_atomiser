@@ -1,7 +1,7 @@
 // The Identity page: _dyid against _dyid_server, and consent timing, from src/checks/identity.ts.
 
 import { useMemo } from 'preact/hooks';
-import { identityReport, type IdCookie, type IdentityReport } from '../checks/identity.ts';
+import { consentStory, identityReport, type IdCookie, type IdentityReport, type LocalCopy } from '../checks/identity.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { lifeLabel, maskId } from '../shared/text.ts';
 import { CheckResult, Led, PageHeader, Section, StatusIcon } from './parts.tsx';
@@ -10,6 +10,7 @@ export function IdentityPage(props: { log: LogEntry[]; masked: boolean; onMask: 
   const r = useMemo(() => identityReport(props.log), [props.log]);
   const { masked } = props;
   const show = (v: string) => (masked ? maskId(v) : v);
+  const story = consentStory(r.consent.steps);
   return (
     <>
       <PageHeader
@@ -30,9 +31,9 @@ export function IdentityPage(props: { log: LogEntry[]; masked: boolean; onMask: 
       </PageHeader>
 
       <section class="block ids" aria-label="The two IDs">
-        <IdCard name="_dyid" who={r.dyidBy ?? (r.dyid ? 'set before watching began' : null)} cookie={r.dyid} now={r.now} show={show} />
+        <IdCard name="_dyid" who={r.dyidBy ?? (r.dyid ? 'set before watching began' : null)} cookie={r.dyid} local={r.local._dyid} now={r.now} show={show} />
         <Connector r={r} />
-        <IdCard name="_dyid_server" who={r.dyidServerBy ?? (r.dyidServer ? 'set before watching began' : null)} cookie={r.dyidServer} now={r.now} show={show} maxAge={lastMaxAge(r)} />
+        <IdCard name="_dyid_server" who={r.dyidServerBy ?? (r.dyidServer ? 'set before watching began' : null)} cookie={r.dyidServer} local={r.local._dyid_server} now={r.now} show={show} maxAge={lastMaxAge(r)} />
       </section>
 
       <Section title="_dyid_server checks">
@@ -66,8 +67,9 @@ export function IdentityPage(props: { log: LogEntry[]; masked: boolean; onMask: 
             <>
               <span class="dsi-mono code-line">
                 DY.userActiveConsent = {jsLike(r.consent.value)}
-                {r.consent.by && <span class="muted"> · {r.consent.by}</span>}
+                {r.consent.by && !story && <span class="muted"> · {r.consent.by}</span>}
               </span>
+              {story && <p class="consent-story">{story}</p>}
               <ul class="consent-checks">
                 {r.consent.checks.map((c) => (
                   <li key={c.id}>
@@ -126,15 +128,23 @@ function lastMaxAge(r: IdentityReport): number | undefined {
   return r.serverSets.filter((x) => !x.deleted && x.maxAge !== undefined).at(-1)?.maxAge;
 }
 
-function IdCard(props: { name: string; who: string | null; cookie: IdCookie | null; now: number; show: (v: string) => string; maxAge?: number }) {
-  const { cookie } = props;
+function IdCard(props: { name: string; who: string | null; cookie: IdCookie | null; local?: LocalCopy; now: number; show: (v: string) => string; maxAge?: number }) {
+  const { cookie, local } = props;
   if (!cookie) {
     return (
       <div class="card id-card id-card--missing">
         <div class="id-head">
           <span class="dsi-mono id-name">{props.name}</span>
         </div>
-        <span class="muted">Not set on this site</span>
+        <span class="muted">Not set as a cookie on this site</span>
+        {local && (
+          <span class="id-local">
+            <StatusIcon status="unknown" size={12} />
+            <span>
+              In local storage{local.value !== null && <>: <span class="dsi-mono">{props.show(local.value)}</span></>}
+            </span>
+          </span>
+        )}
       </div>
     );
   }
@@ -150,7 +160,27 @@ function IdCard(props: { name: string; who: string | null; cookie: IdCookie | nu
         {left}
         {props.maxAge !== undefined && ` · max-age ${props.maxAge}`}
       </span>
+      {local && <LocalLine local={local} show={props.show} />}
     </div>
+  );
+}
+
+/** DY's copy of the ID in local storage, against the cookie. */
+function LocalLine({ local, show }: { local: LocalCopy; show: (v: string) => string }) {
+  const status = local.same === null ? 'unknown' : local.same ? 'ok' : 'differs';
+  return (
+    <span class="id-local">
+      <StatusIcon status={status} size={12} />
+      <span>
+        {local.same === true && 'Also in local storage, same value'}
+        {local.same === false && (
+          <>
+            In local storage with another value: <span class="dsi-mono">{show(local.value!)}</span>
+          </>
+        )}
+        {local.same === null && (local.value === null ? 'Also in local storage (reload with this build to compare values)' : 'Also in local storage')}
+      </span>
+    </span>
   );
 }
 

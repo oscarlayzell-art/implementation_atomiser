@@ -11,7 +11,9 @@ import {
   describeVar,
   guessEventName,
   isNoise,
+  keyField,
   lifeLabel,
+  oneLine,
   pageFacts,
   summarize,
 } from '../src/panel/summary.ts';
@@ -263,4 +265,15 @@ test('finds the last click and what DY sent after a scripted one', () => {
     { ...dy('event', 'https://async-px.dynamicyield.com/dpx'), id: 'b', t: 7000 },
   ];
   assert.deepEqual(eventsAfter(later, 1000).map((e) => (e.k === 'dy' ? e.id : '')), ['a']);
+});
+
+test('a uia page view leads with ctx and a dpx event with props, decoded', () => {
+  const uia = dy('pageview', 'https://async-px-eu.dynamicyield.com/uia?cnst=1', { body: json({ ctx: { data: ['123'], type: 'PRODUCT' }, url: 'https://www.example.com/p/123' }) });
+  assert.deepEqual(keyField(uia), { label: 'ctx', value: { type: 'PRODUCT', data: ['123'] } });
+  assert.equal(oneLine(keyField(uia)!.value), '{ type: "PRODUCT", data: ["123"] }');
+
+  const dpx = dy('event', 'https://async-px-eu.dynamicyield.com/dpx', { type: 'ping', body: json({ name: 'Add to Cart', props: '{"dyType":"add-to-cart-v1","value":4.5,"productId":"123"}' }) });
+  assert.deepEqual(keyField(dpx), { label: 'props', value: { dyType: 'add-to-cart-v1', value: 4.5, productId: '123' } });
+  assert.equal(oneLine({ a: 'x'.repeat(200) }, 20), '{ a: "xxxxxxxxxxxxx…');
+  assert.equal(keyField(dy('script-static', 'https://cdn-eu.dynamicyield.com/api/9876543/api_static.js')), null);
 });

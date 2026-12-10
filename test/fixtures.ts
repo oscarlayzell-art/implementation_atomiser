@@ -65,7 +65,7 @@ export interface LoadOptions {
   consentValue?: unknown;
   consentBy?: string;
   hasDYO?: boolean;
-  storage?: { local: string[]; session: string[] };
+  storage?: { local: string[]; session: string[]; ids?: Record<string, string> };
   /** Extra entries, at ms from the start. */
   extra?: Array<(t0: number) => LogEntry>;
 }

@@ -12,7 +12,7 @@ import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
 import { IdentityPage } from './identity-page.tsx';
 import { PageHeader, RailIcon, type PageId } from './parts.tsx';
 import { SetupPage } from './setup-page.tsx';
-import { isNoise, pageFacts, summarize } from './summary.ts';
+import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
   CLICK_WAIT_MS,
   FILTERS,
@@ -357,6 +357,7 @@ function ClickTest(props: { log: LogEntry[]; tabId: number; now: number }) {
 
 function Row({ e, group, open, onToggle }: { e: LogEntry; group: PageGroup; open: boolean; onToggle: () => void }) {
   const s = summarize(e);
+  const key = keyField(e);
   const tagClass = s.style === 'plain' ? 'dsi-tag' : `dsi-tag dsi-tag--${s.style}`;
   return (
     <li>
@@ -365,11 +366,23 @@ function Row({ e, group, open, onToggle }: { e: LogEntry; group: PageGroup; open
         <span class={tagClass}>{s.tag}</span>
         <span class="text">
           {s.text}
+          {key && (
+            <code class="row-key">
+              <span>{key.label}</span> {oneLine(key.value)}
+            </code>
+          )}
           {s.sub && <small>{s.sub}</small>}
         </span>
       </button>
       {open && (
         <div class="detail">
+          {key && (
+            <>
+              <h4 class="detail-label">{key.label}</h4>
+              <pre class="dsi-code detail-key">{JSON.stringify(key.value, null, 2)}</pre>
+              <h4 class="detail-label">Everything in this request</h4>
+            </>
+          )}
           <pre class="dsi-code">{detailText(e)}</pre>
         </div>
       )}

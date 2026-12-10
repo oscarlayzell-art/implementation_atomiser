@@ -29,21 +29,24 @@ manifest.host_permissions.push('http://localhost/*', 'https://localhost/*');
 writeFileSync(join(ext, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
 // ---- The stand-in shop. Its server sets _dyid_server and redirects /go/* to /product/*; its page
-// sets the context and consent, and sends a dpx beacon as it's left (as DY's script does).
+// sets the context, and consent to false until its consent tool (consent.js, at the end of the body)
+// changes it in place, as Wilko does; it sends a dpx beacon as it's left (as DY's script does).
 const shopPage = (title) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
 <link rel="preconnect" href="https://cdn.dynamicyield.com"><link rel="preconnect" href="https://st.dynamicyield.com"><link rel="preconnect" href="https://rcom.dynamicyield.com">
-<script>window.DY = window.DY || {}; DY.recommendationContext = { type: 'PRODUCT', data: ['SKU-123'] }; DY.userActiveConsent = { accepted: true };</script>
+<script>window.DY = window.DY || {}; DY.recommendationContext = { type: 'PRODUCT', data: ['SKU-123'] }; DY.userActiveConsent = { accepted: false };</script>
 <script src="https://cdn.dynamicyield.com/api/8765432/api_dynamic.js"></script>
 <script src="https://cdn.dynamicyield.com/api/8765432/api_static.js"></script>
 </head><body><h1>${title}</h1><button id="atc" onclick="addToCart('SKU-123')">Add to cart</button>
 <ul class="grid"><li><button class="add" onclick="addToCart('SKU-1')">Add</button></li><li><button class="add" onclick="addToCart('SKU-2')">Add</button></li></ul>
 <a id="next" href="/product/hat">Next product</a>
 <script>function addToCart(sku) { fetch('https://async-px.dynamicyield.com/dpx?cnst=1', { method: 'POST', body: JSON.stringify({
-  name: 'Add to Cart', url: location.href, properties: { dyType: 'add-to-cart-v1', value: 49.99, currency: 'GBP', productId: sku, quantity: 1 } }) }); }
-addEventListener('pagehide', () => navigator.sendBeacon('https://async-px.dynamicyield.com/dpx?cnst=1', JSON.stringify({ name: 'Leaving', url: location.href })));</script>
+  name: 'Add to Cart', url: location.href, props: JSON.stringify({ dyType: 'add-to-cart-v1', value: 49.99, currency: 'GBP', productId: sku, quantity: 1 }) }) }); }
+addEventListener('pagehide', () => navigator.sendBeacon('https://async-px.dynamicyield.com/dpx?cnst=1', JSON.stringify({ name: 'Leaving', url: location.href, props: '{}' })));</script>
+<script src="/consent.js"></script>
 </body></html>`;
 const server = createServer((req, res) => {
   if (req.url === '/favicon.ico') return void res.writeHead(404).end();
+  if (req.url === '/consent.js') return void res.writeHead(200, { 'content-type': 'text/javascript' }).end('DY.userActiveConsent.accepted = true;');
   if (req.url.startsWith('/go/')) return void res.writeHead(302, { location: req.url.replace('/go/', '/product/') }).end();
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': '_dyid_server=-4242; Max-Age=31536000; Path=/' });
   res.end(shopPage(req.url.includes('hat') ? 'Wool hat' : 'Merino socks'));
@@ -51,19 +54,24 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, r));
 const port = server.address().port;
 
-// What DY's script does, in miniature: cookies (one rewritten 50 times, as DY does with
+// What DY's script does, in miniature, once the visitor has consented: cookies (one rewritten 50 times, as DY does with
 // _dy_soct), the DY object set again and again, a uia page view and a batch by beacon, and a
 // Choose call whose JSON header makes the browser send a CORS preflight first.
 const staticJs = `
   for (let i = 0; i < 100; i++) window.DY = window.DY;
+  const go = () => {
+  if (!(window.DY && DY.userActiveConsent && DY.userActiveConsent.accepted)) return void setTimeout(go, 10);
   document.cookie = '_dyid=-4242; path=/; max-age=31536000';
+  localStorage.setItem('_dyid', '-4242');
   document.cookie = '_dyjsession=abc123; path=/; max-age=1800';
   for (let i = 0; i < 50; i++) document.cookie = '_dy_soct=' + Date.now() + '.' + i + '; path=/; max-age=31536000';
-  navigator.sendBeacon('https://async-px.dynamicyield.com/uia?cnst=1&sec=8765432', JSON.stringify({ url: location.href }));
+  navigator.sendBeacon('https://async-px.dynamicyield.com/uia?cnst=1&sec=8765432', JSON.stringify({ url: location.href, ctx: DY.recommendationContext }));
   navigator.sendBeacon('https://async-px.dynamicyield.com/batch?cnst=1', JSON.stringify({ md: { rurl: location.href }, data: [{ type: 'imp', expId: 1 }, { type: 'imp', expId: 2 }] }));
   fetch('https://direct.dy-api.com/v2/serve/user/choose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
     user: { dyid: '-4242', dyid_server: '-4242' }, session: { dy: 'abc123' }, selector: { names: ['PDP Recs'] },
-    context: { page: { type: 'PRODUCT', data: ['SKU-123'], location: location.href } } }) });`;
+    context: { page: { type: 'PRODUCT', data: ['SKU-123'], location: location.href } } }) });
+  };
+  go();`;
 
 const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'atomiser-profile-')), {
   executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome',
@@ -162,6 +170,11 @@ try {
   check(row('Same value as _dyid') === 'ok' && row('Set by the server') === 'ok' && row('Expiry about 1 year') === 'ok' && row('Domain and path') === 'ok', `Identity: match, set by the server, 1 year, localhost path / (${rows.map((r) => r.join('=')).join(', ')})`);
   check(row('Secure') === 'differs' && text.includes('Add Secure to the Set-Cookie header'), 'Identity: Secure differs on http localhost, with the next step');
   check(text.includes('Active cookie consent is in use') && text.includes('before api_static.js ran'), 'Identity shows consent set before api_static.js');
+  check(text.includes('DY.userActiveConsent = { accepted: true }')
+    && /On the last load: false at \+\d+ ms by an inline script \(line \d+\); then true at \+\d+ ms by consent\.js \(line 1\), after api_static\.js ran\./.test(text),
+    `Identity shows the latest consent and when the consent tool changed it (${(/On the last load[^\n]*/.exec(text) ?? ['none'])[0]})`);
+  check(text.includes('DY cookies were written after consent.'), 'DY cookies judged by the consent at the time');
+  check(text.includes('Also in local storage, same value'), "Identity shows DY's copy of _dyid in local storage");
   await shots('identity');
   await panel.getByRole('button', { name: 'Mask IDs for screen sharing' }).click();
   await wait(200);
@@ -192,7 +205,8 @@ try {
   check(has((e) => e.k === 'dy' && e.kind === 'batch' && e.body?.value?.data?.length === 2) === 1, 'batch beacon classified');
   check(has((e) => e.k === 'dy' && e.kind === 'choose' && e.body?.value?.user?.dyid === '-4242' && e.status === 200) === 1, 'Choose with its body and status');
   check(has((e) => e.k === 'dy' && e.method === 'OPTIONS') === 0, `no CORS preflights in the log (the shop sent ${preflights})`);
-  const sku = (s) => has((e) => e.k === 'dy' && e.kind === 'event' && e.body?.value?.properties?.productId === s);
+  const propsOf = (e) => { try { return JSON.parse(e.body?.value?.props ?? '{}'); } catch { return {}; } };
+  const sku = (s) => has((e) => e.k === 'dy' && e.kind === 'event' && propsOf(e).productId === s);
   check(sku('SKU-123') === 1 && sku('SKU-2') === 2, 'Add to Cart events: one real, and the second button twice (real and scripted)');
   check(has((e) => e.k === 'note' && e.kind === 'dy-object') === 1, 'DY object noted once, not on each re-set');
   check(has((e) => e.k === 'note' && e.kind === 'cookie-write' && e.data.raw.startsWith('_dy_soct=')) === 1, '_dy_soct written 50 times, noted once');
@@ -204,6 +218,8 @@ try {
   const clicks = log.filter((e) => e.k === 'note' && e.kind === 'user-click');
   check(clicks.length === 2 && clicks[0].data.selector === '#atc' && /nth-of-type\(2\)/.test(clicks[1].data.selector ?? ''), `your clicks recorded with selectors (${clicks.map((c) => c.data.selector).join(' | ')})`);
   check(has((e) => e.k === 'note' && e.kind === 'click-test' && e.data.found && e.data.shown) === 1, 'scripted click found its element');
+  check(has((e) => e.k === 'note' && e.kind === 'consent-changed' && e.data.how === 'in place' && /consent\.js/.test(e.data.by?.[0] ?? '')) === 1, 'consent changed in place, noted once with who did it');
+  check(has((e) => e.k === 'note' && (e.kind === 'load' || e.kind === 'storage') && e.data.storage?.ids?._dyid === '-4242') >= 1, "storage look keeps DY's local _dyid");
   for (const kind of ['start', 'context', 'consent', 'script-tag', 'fetch-response', 'load']) {
     check(has((e) => e.k === 'note' && e.kind === kind) >= 1, `page note: ${kind}`);
   }
@@ -213,6 +229,9 @@ try {
 
   text = await panel.locator('main').innerText();
   check(text.includes('8765432') && /Add to Cart\s*×\s*3/.test(text), 'Log shows the facts with Add to Cart ×3');
+  const keys = await panel.locator('.row-key').allInnerTexts();
+  check(keys.some((k) => /^props \{ dyType: "add-to-cart-v1"/.test(k)) && keys.some((k) => /^ctx \{ type: "PRODUCT", data: \["SKU-123"\] \}/.test(k)),
+    `Log rows lead with props for dpx and ctx for uia (${keys.slice(0, 2).join(' | ')})`);
   check(text.includes('Event Add to Cart') && text.includes('You clicked button "Add"') && !text.includes('_dy_soct'), 'Log opens on Events');
   await panel.screenshot({ path: join(out, 'log-440.png'), fullPage: true });
 

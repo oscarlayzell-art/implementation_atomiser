@@ -40,19 +40,23 @@ is watching.
 
 **Identity** reads the whole visit in the tab, because cookies outlive page loads:
 
-- `_dyid` and `_dyid_server` side by side, who set each, and whether the values match. **Mask IDs**
-  hides them for screen sharing.
+- `_dyid` and `_dyid_server` side by side, who set each, and whether the values match, with DY's
+  copy of `_dyid` in local storage and whether it is the same. **Mask IDs** hides them for screen
+  sharing.
 - `_dyid_server` checks: same value as `_dyid`; set by the server (a `Set-Cookie` header, not
   JavaScript); about a year; the whole site (Domain `.example.com`, Path `/`); Secure; set again
   on every page load that had an ID to copy; removed when consent is withdrawn (shown as not
   tested until the visit includes an opt-out).
-- **Consent:** whether `DY.userActiveConsent` is used; whether it has a true or false `accepted`;
-  whether it was set before `api_static.js` ran on each load; and whether DY cookies were written
-  while `accepted` was false.
+- **Consent:** whether `DY.userActiveConsent` is used; its latest value, and on the last load each
+  value it took, when and by which script (a consent tool often sets `false` first and changes it
+  once it has read the visitor's stored choice); whether a true or false value was set before
+  `api_static.js` ran on each load; and whether DY cookies were written while `accepted` was false
+  at that moment.
 - Other DY storage: DY's other cookies, and its local and session storage keys (names only).
 
 **Log** is the spike's view: every DY request, cookie and page note for each page load, the event
-names, and the scripted click test.
+names, and the scripted click test. A uia page view leads with its `ctx`, and a dpx event with its
+`props`; the rest of the request is underneath when the row is opened.
 
 ## What it reads, and where that goes
 
@@ -60,10 +64,11 @@ names, and the scripted click test.
   `webRequest` API, which only observes.
 - **DY cookies on the site:** names, values, Secure, expiry, and every change, plus DY cookies the
   site's own server sets.
-- **Inside the page:** when `DY.recommendationContext` and `DY.userActiveConsent` are set and by
-  which script, DY script tags (where they sit in `<head>`, their attributes, and which script
+- **Inside the page:** when `DY.recommendationContext` and `DY.userActiveConsent` are set or
+  changed and by which script (a change made where no hook sees it is found by looking every
+  100 ms while the page loads, then every half second), DY script tags (where they sit in `<head>`, their attributes, and which script
   added them, if one did), a one-letter map of what else is in `<head>`, DY cookie writes, the
-  names of DY's local and session storage keys, the answers DY's hosts give to fetch and XHR
+  names of DY's local and session storage keys and DY's copy of `_dyid` in local storage, the answers DY's hosts give to fetch and XHR
   calls, and your own clicks (the element and a CSS selector for it, never what you type).
 
 The Log opens on **Events**: page views, dpx events, recommendations, API calls and your clicks.

@@ -30,6 +30,60 @@ function obj(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
+/** A JSON string decoded, or the value as it is. */
+function parsed(v: unknown): unknown {
+  if (typeof v !== 'string') return v;
+  const text = v.trim();
+  if (!/^[[{]/.test(text)) return v;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return v;
+  }
+}
+
+/** These keys first, the rest as they were. Chrome's storage hands objects back with sorted keys. */
+function keysFirst(v: unknown, first: string[]): unknown {
+  const o = obj(v);
+  if (!o) return v;
+  const out: Record<string, unknown> = {};
+  for (const k of first) if (k in o) out[k] = o[k];
+  for (const [k, x] of Object.entries(o)) if (!(k in out)) out[k] = x;
+  return out;
+}
+
+/** The field that matters most in a DY request: ctx in a uia page view, props in a dpx event. */
+export function keyField(e: LogEntry): { label: 'ctx' | 'props'; value: unknown } | null {
+  if (e.k !== 'dy') return null;
+  const body = obj(e.body?.value);
+  const params = obj(e.params);
+  if (e.kind === 'pageview') {
+    const ctx = body?.ctx ?? params?.ctx;
+    return ctx === undefined ? null : { label: 'ctx', value: keysFirst(parsed(ctx), ['type', 'data', 'lng']) };
+  }
+  if (e.kind === 'event') {
+    const props = body?.props ?? params?.props;
+    return props === undefined ? null : { label: 'props', value: keysFirst(parsed(props), ['dyType']) };
+  }
+  return null;
+}
+
+/** A value in one line, as a script would write it: { type: "PRODUCT", data: ["123"] }. */
+export function oneLine(v: unknown, max = 160): string {
+  const write = (x: unknown, depth: number): string => {
+    if (Array.isArray(x)) return depth > 3 ? '[…]' : `[${x.map((y) => write(y, depth + 1)).join(', ')}]`;
+    const o = obj(x);
+    if (o) {
+      if (depth > 3) return '{…}';
+      const parts = Object.entries(o).map(([k, y]) => `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}: ${write(y, depth + 1)}`);
+      return parts.length ? `{ ${parts.join(', ')} }` : '{}';
+    }
+    return JSON.stringify(x) ?? String(x);
+  };
+  const text = write(v, 0);
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 /** Look through a decoded body for a likely event name, as dpx may carry it under one of these keys. */
 export function guessEventName(value: unknown, depth = 0): string | null {
   if (depth > 4) return null;
@@ -227,11 +281,19 @@ function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
     }
     case 'context-changed': {
       const v = obj(d.value);
-      return { tag: 'context', style: 'uia', text: `Context changed in place: ${String(v?.type ?? '?')}` };
+      return { tag: 'context', style: 'uia', text: `Context changed: ${String(v?.type ?? '?')}`, sub: by ?? 'found by looking; who changed it unseen' };
     }
     case 'consent':
-    case 'consent-changed':
-      return { tag: 'consent', style: 'plain', text: `Consent set: ${JSON.stringify(d.value)}`, sub: by };
+      return { tag: 'consent', style: 'plain', text: `Consent set: ${oneLine(d.value, 80)}`, sub: by };
+    case 'consent-changed': {
+      const through = typeof d.how === 'string' && d.how.startsWith('DYO') ? ` through ${d.how}` : '';
+      return { tag: 'consent', style: 'plain', text: `Consent changed: ${oneLine(d.value, 80)}${through}`, sub: by ?? 'found by looking; who changed it unseen' };
+    }
+    case 'storage': {
+      const st = obj(d.storage);
+      const count = (k: string) => (Array.isArray(st?.[k]) ? (st?.[k] as unknown[]).length : 0);
+      return { tag: 'storage', style: 'plain', text: `DY keys in storage: ${count('local')} local, ${count('session')} session` };
+    }
     case 'script-tag': {
       const where = d.inHead ? `in head, ${Number(d.headIndex) + 1} of ${String(d.headCount)}` : 'not in head';
       const how = d.async ? 'async' : d.defer ? 'defer' : 'sync';

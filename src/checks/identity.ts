@@ -8,7 +8,7 @@ import { isDyHost, isDyName } from '../shared/dy.ts';
 import { groupByPage, type CookieInfo, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { isIpOrLocal, siteOf } from '../shared/site.ts';
 import { callerLabel, formatMs, hostText, lifeLabel } from '../shared/text.ts';
-import { clockOf, isFullLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
+import { clockOf, isFullLoad, scriptRanAt, setByPage } from './setup.ts';
 import { check, dataOf, type Check } from './types.ts';
 
 const DAY = 86_400_000;
@@ -58,14 +58,46 @@ export interface StorageRow {
   expires: string;
 }
 
+/** How a consent value arrived: assigned, accepted changed in place, DY's older consent call, or
+ * found by the watcher's regular look (who changed it unseen). */
+export type ConsentHow = 'set' | 'in place' | 'dyo' | 'seen';
+
+/** One value DY.userActiveConsent took on a page load. */
+export interface ConsentStep {
+  t: number;
+  /** Milliseconds from the load's start. For a change found by looking: when it was found. */
+  at: number;
+  value: unknown;
+  accepted: boolean | null;
+  how: ConsentHow;
+  /** Who set it, such as "by an inline script (line 114)", when seen. */
+  by: string | null;
+  /** Set by the page, not by DY's own scripts. */
+  byPage: boolean;
+  /** For a change found by looking: the earliest it can have happened. */
+  since?: number;
+  /** It happened after api_static.js ran on that load. */
+  afterStatic: boolean;
+}
+
 export interface ConsentReport {
   /** DY.userActiveConsent was set on at least one page. */
   used: boolean;
   /** The latest value seen. */
   value: unknown;
-  /** Who set it, such as "by an inline script (line 112)". */
+  /** Who set the latest value, such as "by an inline script (line 112)", when seen. */
   by: string | null;
+  /** Each value it took on the latest load that had one, in order. */
+  steps: ConsentStep[];
   checks: Check[];
+}
+
+/** DY's copy of an ID in local storage. */
+export interface LocalCopy {
+  /** The ID kept there, or null when the log didn't record it (builds before 0.1.1). */
+  value: string | null;
+  /** It is the cookie's value; null when either is unknown. */
+  same: boolean | null;
 }
 
 export interface IdentityReport {
@@ -83,6 +115,8 @@ export interface IdentityReport {
   /** _dyid_server checks, in the order of the Identity page's table. */
   checks: Check[];
   consent: ConsentReport;
+  /** DY's copies of the IDs in local storage, from the last page load, where seen. */
+  local: { _dyid?: LocalCopy; _dyid_server?: LocalCopy };
   storage: StorageRow[];
   /** When the log ends: remaining lives count from here. */
   now: number;
@@ -203,13 +237,76 @@ function whoSet(events: SetEvent[], name: string): string | null {
   return 'set by something the log didn\'t see';
 }
 
-function consentValue(n: NoteEntry): unknown {
-  return dataOf(n.data).value;
-}
-
 function accepted(v: unknown): boolean | null {
   const a = dataOf(v).accepted;
   return typeof a === 'boolean' ? a : null;
+}
+
+function sameConsent(a: unknown, b: unknown): boolean {
+  const x = accepted(a);
+  const y = accepted(b);
+  if (x !== null || y !== null) return x === y;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+const isConsentNote = (e: LogEntry): e is NoteEntry => e.k === 'note' && (e.kind === 'consent' || e.kind === 'consent-changed');
+
+function howOf(how: unknown): ConsentHow {
+  if (how === 'seen') return 'seen';
+  if (how === 'in place') return 'in place';
+  if (typeof how === 'string' && how.startsWith('DYO')) return 'dyo';
+  return 'set';
+}
+
+/** The values consent took on one page load, each new value once. */
+export function consentSteps(group: PageGroup): ConsentStep[] {
+  const { rel } = clockOf(group);
+  const ran = scriptRanAt(group, 'api_static.js');
+  const steps: ConsentStep[] = [];
+  for (const n of [...group.entries].filter(isConsentNote).sort((a, b) => a.t - b.t)) {
+    const d = dataOf(n.data);
+    const prev = steps.at(-1);
+    // The same value again, such as DY reflecting a change it was told about, adds nothing.
+    if (prev && sameConsent(prev.value, d.value)) continue;
+    const how = howOf(d.how);
+    const callers = Array.isArray(d.by) ? d.by : [];
+    const since = how === 'seen' && typeof d.since === 'number' ? Math.max(d.since, prev?.t ?? 0) : undefined;
+    steps.push({
+      t: n.t,
+      at: rel(n.t),
+      value: d.value,
+      accepted: accepted(d.value),
+      how,
+      by: callers.length ? callerLabel(String(callers[0]), n.url) : null,
+      byPage: setByPage(n),
+      since,
+      afterStatic: ran !== null && rel(since ?? n.t) > ran,
+    });
+  }
+  return steps;
+}
+
+/** The latest load's consent values in a sentence, when it changed on that load. */
+export function consentStory(steps: ConsentStep[]): string | null {
+  if (steps.length < 2) return null;
+  const parts = steps.map((s, i) => {
+    const value = s.accepted === null ? short(s.value) : String(s.accepted);
+    const when = s.how === 'seen' ? `, seen at ${formatMs(s.at)}` : ` at ${formatMs(s.at)}`;
+    const through = s.how === 'dyo' ? ' through DYO.ActiveConsent.updateConsentAcceptedStatus' : '';
+    const by = s.by ? ` ${s.by}` : '';
+    const after = i > 0 && s.afterStatic ? ', after api_static.js ran' : '';
+    return `${i ? 'then ' : ''}${value}${when}${through}${by}${after}`;
+  });
+  return `On the last load: ${parts.join('; ')}.`;
+}
+
+/** The ID inside a stored value: the value itself, or a long number within it. */
+function idIn(raw: string): string {
+  return /-?\d{8,}/.exec(raw)?.[0] ?? raw;
 }
 
 const at = (n: number | null) => (n === null ? '' : ` at ${formatMs(n)}`);
@@ -235,14 +332,20 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   const serverSets = events.filter((x) => x.name === '_dyid_server');
   const match = dyid && dyidServer ? dyid.value === dyidServer.value : null;
 
-  // A change from accepted to not accepted: the visitor withdrew consent.
-  const consentNotes = log.filter((e): e is NoteEntry => e.k === 'note' && (e.kind === 'consent' || e.kind === 'consent-changed')).sort((a, b) => a.t - b.t);
+  // Consent on each load, in order. A site may set false until its consent tool has read the
+  // visitor's stored choice, then change it, so each load's last value is the one that counts.
+  const consentLoads = groups.map((group) => consentSteps(group)).filter((steps) => steps.length);
+  const allSteps = consentLoads.flat().sort((a, b) => a.t - b.t);
+  // The visitor withdrew consent: the visit ends on loads that settled on false after one that
+  // settled on true. It happened where accepted turned false on the first of them.
   let withdrawnAt: number | null = null;
-  let wasAccepted = false;
-  for (const n of consentNotes) {
-    const a = accepted(consentValue(n));
-    if (a === true) wasAccepted = true;
-    else if (a === false && wasAccepted && withdrawnAt === null) withdrawnAt = n.t;
+  const settled = consentLoads.map((steps) => steps.at(-1)!.accepted);
+  let runStart = settled.length;
+  while (runStart > 0 && settled[runStart - 1] === false) runStart--;
+  if (runStart < settled.length && settled.slice(0, runStart).includes(true)) {
+    const steps = consentLoads[runStart];
+    const turn = steps.findIndex((x, i) => i > 0 && x.accepted === false && steps[i - 1].accepted === true);
+    withdrawnAt = (turn >= 0 ? steps[turn] : steps.at(-1)!).t;
   }
   const removedAfterOptOut = withdrawnAt === null ? undefined : serverSets.find((x) => x.deleted && x.t >= withdrawnAt!);
 
@@ -353,16 +456,11 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   }
 
   // ---- Consent --------------------------------------------------------------------------------
-  const used = consentNotes.length > 0;
-
+  const used = allSteps.length > 0;
   const consentChecks: Check[] = [];
-  const latest = consentNotes.at(-1);
-  const firstBy = consentNotes.find(setByPage);
-  const by = firstBy && Array.isArray(dataOf(firstBy.data).by) && (dataOf(firstBy.data).by as unknown[]).length
-    ? callerLabel(String((dataOf(firstBy.data).by as unknown[])[0]), firstBy.url)
-    : null;
+  const latest = allSteps.at(-1);
   if (used) {
-    const value = consentValue(latest!);
+    const value = latest!.value;
     const VALUE = 'Has a true or false value';
     consentChecks.push(accepted(value) === null
       ? check('consent.value', VALUE, 'differs', `It is ${short(value)}, with no true or false accepted`, 'Set it above the DY scripts, from the choice the consent tool has stored')
@@ -373,27 +471,44 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     const timed = loads.map((l) => {
       const ran = scriptRanAt(l.group, 'api_static.js');
       if (ran === null) return null;
-      const { rel } = clockOf(l.group);
-      const set = notesOf(l.group.entries, 'consent').find((n) => setByPage(n) && accepted(consentValue(n)) !== null);
-      return { ran, set: set ? rel(set.t) : null };
-    }).filter((x): x is { ran: number; set: number | null } => !!x);
+      const steps = consentSteps(l.group);
+      const first = steps.find((x) => x.byPage && x.accepted !== null);
+      const set = first ? first.at : null;
+      // The value DY started with didn't last: it changed once DY's script had run.
+      const changed = first ? steps.find((x) => x.afterStatic && x.accepted !== null && x.accepted !== first.accepted) ?? null : null;
+      return { ran, set, changed };
+    }).filter((x): x is { ran: number; set: number | null; changed: ConsentStep | null } => !!x);
     const late = timed.filter((x) => x.set === null || x.set > x.ran);
     const last = timed.at(-1);
+    const changedOn = timed.filter((x) => x.changed);
+    const lastChange = changedOn.at(-1)?.changed;
+    const then = lastChange
+      ? ` ${changedOn.length === timed.length ? (timed.length > 1 ? 'On every load it' : 'It') : `On ${changedOn.length} of ${timed.length} loads it`} then changed to ${lastChange.accepted} after api_static.js ran${timed.length > 1 ? ` (${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)} on the last)` : `, ${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)}`}.`
+      : '';
     consentChecks.push(
       !timed.length
         ? check('consent.timing', TIMING, 'unknown', "api_static.js hasn't run on a watched page yet.")
         : late.length
           ? check('consent.timing', TIMING, 'differs',
-            `Not set before api_static.js ran on ${late.length} of ${plural(timed.length, 'load')}${late.at(-1)!.set !== null ? `: set at ${formatMs(late.at(-1)!.set!)}, after it ran at ${formatMs(late.at(-1)!.ran)}` : ''}.`,
+            `Not set before api_static.js ran on ${late.length} of ${plural(timed.length, 'load')}${late.at(-1)!.set !== null ? `: set at ${formatMs(late.at(-1)!.set!)}, after it ran at ${formatMs(late.at(-1)!.ran)}` : ''}.${then}`,
             'Set it above the DY scripts, from the choice the consent tool has stored')
-          : check('consent.timing', TIMING, 'ok', `Set at ${formatMs(last!.set!)}, before api_static.js ran at ${formatMs(last!.ran)}${timed.length > 1 ? `, on all ${timed.length} loads` : ''}.`),
+          : check('consent.timing', TIMING, 'ok', `Set at ${formatMs(last!.set!)}, before api_static.js ran at ${formatMs(last!.ran)}${timed.length > 1 ? `, on all ${timed.length} loads` : ''}.${then}`),
     );
 
     // DY cookies written while the visitor had not accepted. _dycnst may hold the choice itself.
     const WAIT = 'DY cookies wait for consent';
+    // The value at time t, or null when unknown: before any value, or while a change the watcher
+    // found by looking may already have happened.
     const stateAt = (t: number): boolean | null => {
       let a: boolean | null = null;
-      for (const n of consentNotes) if (n.t <= t) a = accepted(consentValue(n));
+      for (const x of allSteps) {
+        if (x.t <= t) {
+          a = x.accepted;
+          continue;
+        }
+        if (x.since !== undefined && x.since < t) return null;
+        break;
+      }
       return a;
     };
     const early = events.filter((x) => !x.deleted && x.how !== 'unknown' && x.name !== '_dycnst' && stateAt(x.t) === false);
@@ -418,11 +533,26 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     if (c.name === '_dyid' || c.name === '_dyid_server') continue;
     storage.push({ name: c.name, where: 'cookie', expires: c.session || !c.expirationDate ? 'session' : lifeLabel(c.expirationDate * 1000 - now) });
   }
-  const lastLoad = log.filter((e): e is NoteEntry => e.k === 'note' && e.kind === 'load').sort((a, b) => a.t - b.t).at(-1);
-  const kept = dataOf(dataOf(lastLoad?.data).storage);
+  // The latest look at the page's storage: at each load, and again two seconds later.
+  const lastLook = log.filter((e): e is NoteEntry => e.k === 'note' && (e.kind === 'load' || e.kind === 'storage') && !!dataOf(e.data).storage).sort((a, b) => a.t - b.t).at(-1);
+  const kept = dataOf(dataOf(lastLook?.data).storage);
+  // DY keeps _dyid in local storage too: show it with the cookie, not with the rest.
+  const local: IdentityReport['local'] = {};
+  const localNames = Array.isArray(kept.local) ? kept.local.map(String) : [];
+  const localIds = dataOf(kept.ids);
+  for (const [name, cookie] of [['_dyid', dyid], ['_dyid_server', dyidServer]] as const) {
+    const raw = typeof localIds[name] === 'string' ? (localIds[name] as string) : null;
+    if (raw === null && !localNames.includes(name)) continue;
+    const value = raw === null ? null : idIn(raw);
+    local[name] = { value, same: value === null || !cookie?.value ? null : value === cookie.value || raw!.includes(cookie.value) };
+  }
   for (const [key, where, expires] of [['local', 'local storage', 'none'], ['session', 'session storage', 'tab close']] as const) {
     const names = kept[key];
-    if (Array.isArray(names)) for (const name of names) storage.push({ name: String(name), where, expires });
+    if (!Array.isArray(names)) continue;
+    for (const name of names) {
+      if (key === 'local' && (name === '_dyid' || name === '_dyid_server')) continue;
+      storage.push({ name: String(name), where, expires });
+    }
   }
   storage.sort((a, b) => a.where.localeCompare(b.where) || a.name.localeCompare(b.name));
 
@@ -436,7 +566,14 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     loads: loads.length,
     serverSets,
     checks,
-    consent: { used, value: latest ? consentValue(latest) : undefined, by, checks: consentChecks },
+    consent: {
+      used,
+      value: latest?.value,
+      by: latest?.by ?? null,
+      steps: consentLoads.at(-1) ?? [],
+      checks: consentChecks,
+    },
+    local,
     storage,
     now,
   };

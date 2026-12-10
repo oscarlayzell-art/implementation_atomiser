@@ -84,6 +84,16 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     firstSetBy[kind] ??= el;
   }
 
+  /** The last value noted for the context and the consent, as JSON: the poll compares with it. */
+  const lastSeen: Record<string, string> = {};
+  function seen(kind: string, value: unknown): void {
+    try {
+      lastSeen[kind] = stringify(value ?? null);
+    } catch {
+      // Not comparable: the poll notes the next value it reads.
+    }
+  }
+
   function watchProp(obj: Record<string, unknown>, prop: string, kind: string): void {
     const d = Object.getOwnPropertyDescriptor(obj, prop);
     if (d && !d.configurable) return;
@@ -91,7 +101,9 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     if (value !== undefined) {
       // Set together with the DY object: the script creating DY set this too.
       note(kind, { value, how: 'already set', by: callers(), script: runningScript() });
+      seen(kind, value);
       remember(kind);
+      if (kind === 'consent') watchAccepted(value);
     }
     try {
       Object.defineProperty(obj, prop, {
@@ -101,12 +113,64 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
         set: (v: unknown) => {
           value = v;
           note(kind, { value: v, by: callers(), script: runningScript() });
+          seen(kind, v);
           remember(kind);
+          if (kind === 'consent') watchAccepted(v);
         },
       });
     } catch {
       // Leave the object as it was.
     }
+  }
+
+  // A consent tool can change the value in place (DY.userActiveConsent.accepted = true) once it
+  // has read the visitor's stored choice. Note that at once, with who did it.
+  const watchedConsent = new WeakSet<object>();
+  function watchAccepted(obj: unknown): void {
+    if (!obj || typeof obj !== 'object' || watchedConsent.has(obj)) return;
+    watchedConsent.add(obj);
+    const o = obj as Record<string, unknown>;
+    const d = Object.getOwnPropertyDescriptor(o, 'accepted');
+    // Only a plain, writable value: leave locked objects and the page's own accessors alone.
+    if (!d || !d.configurable || !d.writable || !('value' in d)) return;
+    let value: unknown = d.value;
+    try {
+      Object.defineProperty(o, 'accepted', {
+        configurable: true,
+        enumerable: d.enumerable,
+        get: () => value,
+        set: (v: unknown) => {
+          const before = value;
+          value = v;
+          if (v === before) return;
+          const now = { ...o };
+          note('consent-changed', { value: now, how: 'in place', by: callers(), script: runningScript() });
+          seen('consent', now);
+        },
+      });
+    } catch {
+      // Leave the object as it was.
+    }
+  }
+
+  // An older way to change consent after the page loads. If DY's script has it, note each call;
+  // the call passes straight through.
+  let dyoConsentFn: unknown = null;
+  function wrapDyoConsent(): void {
+    const ac = (w.DYO as Record<string, unknown> | undefined)?.ActiveConsent as Record<string, unknown> | undefined;
+    const fn = ac?.updateConsentAcceptedStatus;
+    if (!ac || typeof fn !== 'function' || fn === dyoConsentFn) return;
+    const original = fn as (...args: unknown[]) => unknown;
+    const wrapper = function (this: unknown, ...args: unknown[]): unknown {
+      note('consent-changed', { value: { accepted: args[0] }, how: 'DYO.ActiveConsent.updateConsentAcceptedStatus', by: callers(), script: runningScript() });
+      return original.apply(this, args);
+    };
+    try {
+      ac.updateConsentAcceptedStatus = wrapper;
+    } catch {
+      // Read-only: leave it.
+    }
+    dyoConsentFn = ac.updateConsentAcceptedStatus;
   }
 
   const instrumented = new WeakSet<object>();
@@ -145,27 +209,36 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     // Fall back to polling below.
   }
 
-  // Contexts can also change in place, which no setter sees, so compare now and then.
-  let lastContext = '';
-  let lastConsent = '';
+  // Values can also change where no setter sees them: in place, or after DY's script replaces the
+  // property with its own. Compare often while the page loads, when consent tools and DY's script
+  // set them, then every half second. A change found this way happened after the last look.
+  const startInterval = window.setInterval.bind(window);
+  const stopInterval = window.clearInterval.bind(window);
+  let lastPollT = now();
   function poll(): void {
     try {
       const dy = w.DY as Record<string, unknown> | undefined;
-      const ctx = JSON.stringify(dy?.recommendationContext ?? null);
-      if (ctx !== lastContext) {
-        if (lastContext) note('context-changed', { value: dy?.recommendationContext });
-        lastContext = ctx;
+      const values: Array<[string, unknown]> = [['context', dy?.recommendationContext], ['consent', dy?.userActiveConsent]];
+      for (const [kind, value] of values) {
+        const text = stringify(value ?? null);
+        if (kind in lastSeen && text !== lastSeen[kind]) note(`${kind}-changed`, { value, how: 'seen', since: lastPollT });
+        lastSeen[kind] = text;
+        if (kind === 'consent') watchAccepted(value);
       }
-      const consent = JSON.stringify(dy?.userActiveConsent ?? null);
-      if (consent !== lastConsent) {
-        if (lastConsent) note('consent-changed', { value: dy?.userActiveConsent });
-        lastConsent = consent;
-      }
+      wrapDyoConsent();
     } catch {
       // ignore
     }
+    lastPollT = now();
   }
-  setInterval(poll, 500);
+  let fastPolls = 0;
+  const fast = startInterval(() => {
+    poll();
+    if (++fastPolls >= 50) {
+      stopInterval(fast);
+      startInterval(poll, 500);
+    }
+  }, 100);
 
   // ---- Who adds DY's script tags ------------------------------------------------------------
   // Tags in the page's HTML are added by the parser. A tag manager adds them from script, through
@@ -333,6 +406,20 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
 
   document.addEventListener('DOMContentLoaded', () => note('dom-ready', { head: headMap() }), { once: true });
 
+  /** DY's IDs kept in local storage as well as in cookies, to compare with them. */
+  function localIds(): Record<string, string> {
+    const out: Record<string, string> = {};
+    try {
+      for (const name of ['_dyid', '_dyid_server']) {
+        const v = localStorage.getItem(name);
+        if (v !== null) out[name] = v.slice(0, 200);
+      }
+    } catch {
+      // Storage blocked: nothing to add.
+    }
+    return out;
+  }
+
   /** DY's keys in the page's storage (names only). */
   function storageKeys(get: () => Storage): string[] {
     try {
@@ -341,6 +428,7 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
       return [];
     }
   }
+  const storageNow = () => ({ local: storageKeys(() => localStorage), session: storageKeys(() => sessionStorage), ids: localIds() });
   window.addEventListener('load', () => {
     poll();
     const dy = w.DY as Record<string, unknown> | undefined;
@@ -348,8 +436,10 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
       hasDY: !!dy,
       hasDYO: !!w.DYO,
       dyKeys: dy ? Object.keys(dy).slice(0, 40) : [],
-      storage: { local: storageKeys(() => localStorage), session: storageKeys(() => sessionStorage) },
+      storage: storageNow(),
     });
+    // DY's script may store more once the page has loaded: look again a little later.
+    window.setTimeout(() => note('storage', { storage: storageNow() }), 2000);
   }, { once: true });
 
   // ---- URL changes on single-page sites ------------------------------------------------------

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cookieEvents, currentCookies, identityReport, type IdentityReport } from '../src/checks/identity.ts';
+import { consentStory, cookieEvents, currentCookies, identityReport, type IdentityReport } from '../src/checks/identity.ts';
 import { groupByPage, type LogEntry } from '../src/shared/log.ts';
 import { DYID, DYN, SITE, STAT, T0, YEAR_S, cookie, load, note, scriptWrites, serverSets, snapshot } from './fixtures.ts';
 
@@ -231,4 +231,76 @@ test("a change that matches a Set-Cookie isn't counted twice", () => {
   assert.equal(events[0].load, 0);
   assert.equal(events[0].at, 40);
   assert.ok(DYN);
+});
+
+// ---- Consent that changes on the page, and DY's copies of the IDs in local storage ----------
+
+/** A consent tool changing accepted in place, at ms from the load's start. */
+const flip = (ms: number, value = true, by = 'https://cdn.consent.example/banner.js:1:500') => (t0: number): LogEntry =>
+  note(t0 + ms, 'consent-changed', { value: { accepted: value }, how: 'in place', by: [by] });
+
+test('consent a consent tool changes after DY starts shows the latest value and when it changed', () => {
+  const later = { consentValue: { accepted: false }, extra: [flip(160)] };
+  const r = identityReport(journey({ loads: [later, later] }));
+  assert.deepEqual(r.consent.value, { accepted: true });
+  assert.equal(r.consent.by, 'by banner.js from cdn.consent.example (line 1)');
+  assert.deepEqual(r.consent.steps.map((s) => [s.accepted, s.at, s.how, s.afterStatic]), [[false, 15, 'set', false], [true, 160, 'in place', true]]);
+  assert.equal(consentStory(r.consent.steps),
+    'On the last load: false at +15 ms by an inline script (line 11); then true at +160 ms by banner.js from cdn.consent.example (line 1), after api_static.js ran.');
+  assert.equal(detail(r, 'consent.value'), 'accepted is true');
+  assert.equal(status(r, 'consent.timing'), 'ok');
+  assert.equal(detail(r, 'consent.timing'),
+    'Set at +15 ms, before api_static.js ran at +130 ms, on all 2 loads. On every load it then changed to true after api_static.js ran (at +160 ms on the last).');
+  // Starting each load on false until the stored choice is read is not opting out.
+  assert.equal(detail(r, 'identity.opt-out'), 'Not tested yet');
+
+  const before = identityReport(journey({ loads: [{}, { consentValue: { accepted: false }, extra: [flip(60)] }] }));
+  assert.equal(consentStory(before.consent.steps), 'On the last load: false at +15 ms by an inline script (line 11); then true at +60 ms by banner.js from cdn.consent.example (line 1).');
+  assert.equal(detail(before, 'consent.timing'), 'Set at +15 ms, before api_static.js ran at +130 ms, on all 2 loads.');
+
+  const once = identityReport(journey());
+  assert.equal(consentStory(once.consent.steps), null);
+});
+
+test('DY cookie writes are judged by the consent at that moment, and not while a change may have happened unseen', () => {
+  const later = { consentValue: { accepted: false }, extra: [flip(160)] };
+  const writes = (ms: number) => (t0: number) => scriptWrites(t0 + ms, `_dyid=${DYID}; max-age=2592000; domain=.example.com; path=/; secure`, `${STAT}:1:2000`);
+  const opts = { cookies: [cookie('_dyid', DYID)] };
+  const after = identityReport(journey({ ...opts, loads: [later, later], sets: writes(170) }));
+  assert.equal(status(after, 'consent.wait'), 'ok');
+  const early = identityReport(journey({ ...opts, loads: [later, later], sets: writes(140) }));
+  assert.equal(detail(early, 'consent.wait'), "DY's script wrote _dyid while accepted was false.");
+
+  // Found by the watcher's look at +200 ms, last look at +100 ms: a write at +140 ms can't be judged.
+  const seen = (t0: number): LogEntry => note(t0 + 200, 'consent-changed', { value: { accepted: true }, how: 'seen', since: t0 + 100 });
+  const unseen = { consentValue: { accepted: false }, extra: [seen] };
+  const r = identityReport(journey({ ...opts, loads: [unseen, unseen], sets: writes(140) }));
+  assert.equal(status(r, 'consent.wait'), 'unknown');
+  assert.equal(consentStory(r.consent.steps), 'On the last load: false at +15 ms by an inline script (line 11); then true, seen at +200 ms.');
+});
+
+test("DY's own consent call is a change too; a visit that ends opted out after accepting is an opt-out", () => {
+  const dyo = (t0: number): LogEntry => note(t0 + 160, 'consent-changed', { value: { accepted: true }, how: 'DYO.ActiveConsent.updateConsentAcceptedStatus', by: [`${SITE}/:40:9`] });
+  const r = identityReport(journey({ loads: [{ consentValue: { accepted: false }, extra: [dyo] }] }));
+  assert.equal(consentStory(r.consent.steps),
+    'On the last load: false at +15 ms by an inline script (line 11); then true at +160 ms through DYO.ActiveConsent.updateConsentAcceptedStatus by an inline script (line 40), after api_static.js ran.');
+
+  const out = identityReport(journey({ loads: [{}, { consentValue: { accepted: false } }, { consentValue: { accepted: false } }] }));
+  assert.equal(status(out, 'identity.opt-out'), 'differs');
+  // Accepting again later means the visit didn't end opted out.
+  const back = identityReport(journey({ loads: [{}, { consentValue: { accepted: false } }, {}] }));
+  assert.equal(detail(back, 'identity.opt-out'), 'Not tested yet');
+});
+
+test("DY's copy of _dyid in local storage shows with the cookie, not in other storage", () => {
+  const kept = (ids?: Record<string, string>) => identityReport(journey({ loads: [{}, { storage: { local: ['_dyid', '_dy_device'], session: [], ids } }] }));
+  const same = kept({ _dyid: DYID });
+  assert.deepEqual(same.local, { _dyid: { value: DYID, same: true } });
+  assert.deepEqual(same.storage.filter((s) => s.where === 'local storage').map((s) => s.name), ['_dy_device']);
+  assert.deepEqual(kept({ _dyid: '{"v":"999999999999","ttl":1}' }).local._dyid, { value: '999999999999', same: false });
+  assert.deepEqual(kept().local._dyid, { value: null, same: null });
+  assert.deepEqual(identityReport(journey()).local, {});
+  // DY stored it after the load event: the second look, two seconds later, has it.
+  const later = identityReport(journey({ extra: [note(LOAD2 + 2600, 'storage', { storage: { local: ['_dyid'], session: [], ids: { _dyid: DYID } } })] }));
+  assert.deepEqual(later.local._dyid, { value: DYID, same: true });
 });
