@@ -30,7 +30,7 @@ writeFileSync(join(ext, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
 // ---- The stand-in shop. Its server sets _dyid_server and redirects /go/* to /product/*; its page
 // sets the context, and consent to false until its consent tool (consent.js, at the end of the body)
-// changes it in place, as Wilko does; it sends a dpx beacon as it's left (as DY's script does).
+// changes it in place, as some sites do; it sends a dpx beacon as it's left (as DY's script does).
 const shopPage = (title) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
 <link rel="preconnect" href="https://cdn.dynamicyield.com"><link rel="preconnect" href="https://st.dynamicyield.com"><link rel="preconnect" href="https://rcom.dynamicyield.com">
 <script>window.DY = window.DY || {}; DY.recommendationContext = { type: 'PRODUCT', data: ['SKU-123'] }; DY.userActiveConsent = { accepted: false };</script>
