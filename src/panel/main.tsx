@@ -1,6 +1,6 @@
 // Side panel for milestone 0: allow the site, reload so the watcher starts before DY's script,
-// then a live, plain log of what DY did on each page load. No checks or verdicts yet: those
-// come in milestone 1, reading this same log.
+// then a live, plain log of what DY did on each page load, and a test of scripted clicks.
+// No checks or verdicts yet: those come in milestone 1, reading this same log.
 
 import { render, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
@@ -10,12 +10,16 @@ import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground }
 import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
 import { isNoise, pageFacts, summarize } from './summary.ts';
 import {
+  CLICK_WAIT_MS,
   FILTERS,
   detailText,
   entryKey,
+  eventsAfter,
   exportFileName,
   exportText,
+  formatOffset,
   groupKey,
+  lastUserClick,
   matchesFilter,
   offsetLabel,
   clock,
@@ -234,11 +238,115 @@ function Facts({ group }: { group: PageGroup }) {
           Choose <b>{f.chooses}</b>
         </span>
       </div>
+      <EventNames names={f.eventNames} />
       {f.sectionId && (
         <a class="admin-link" href={adminUrl(f.sectionId)} target="_blank" rel="noreferrer">
           Open section {f.sectionId} in DY admin
         </a>
       )}
+    </section>
+  );
+}
+
+/** The page's dpx events by name, such as Add to Cart ×3. */
+function EventNames({ names }: { names: Array<[string, number]> }) {
+  if (!names.length) return null;
+  return (
+    <p class="event-names">
+      {names.map(([name, n], i) => (
+        <span key={name}>
+          {i > 0 && ' · '}
+          <b>{name}</b>
+          {n > 1 && <span class="times"> ×{n}</span>}
+        </span>
+      ))}
+    </p>
+  );
+}
+
+interface ClickRun {
+  at: number;
+  selector: string;
+  result: ClickTestResult;
+}
+
+/**
+ * The scripted click test: the TAM clicks something on the page (such as Add to basket), then
+ * repeats it from here as a script would, and sees whether DY sent the same event again.
+ * The re-check will rely on scripted clicks, so this tells us whether a site accepts them.
+ */
+function ClickTest(props: { log: LogEntry[]; tabId: number; now: number }) {
+  const last = lastUserClick(props.log);
+  const [run, setRun] = useState<ClickRun | null>(null);
+  const [selector, setSelector] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function go(sel: string): Promise<void> {
+    setBusy(true);
+    const at = Date.now();
+    const result = await send<ClickTestResult>({ type: 'click-test', tabId: props.tabId, selector: sel }).catch(
+      (e: unknown): ClickTestResult => ({ found: false, error: String(e) }),
+    );
+    setRun({ at, selector: sel, result });
+    setBusy(false);
+  }
+
+  function submit(ev: Event): void {
+    ev.preventDefault();
+    const sel = selector.trim();
+    if (sel) void go(sel);
+  }
+
+  const after = run?.result.found ? eventsAfter(props.log, run.at) : [];
+  const waiting = !!run?.result.found && !after.length && props.now - run.at < CLICK_WAIT_MS;
+
+  return (
+    <section class="click-test" aria-label="Scripted click test">
+      <span class="dsi-label">Scripted click test</span>
+      {last ? (
+        <p class="click-last">
+          Your last click: <b>{last.data.tag}</b>
+          {last.data.text && ` "${last.data.text}"`} <time>{clock(last.t)}</time>
+        </p>
+      ) : (
+        <p class="note">Click something on the page, such as Add to basket. It shows up here to repeat as a scripted click.</p>
+      )}
+      {last && !last.data.selector && <p class="note">That element has no unique CSS selector. Try the selector box below.</p>}
+      {last?.data.selector && (
+        <button type="button" class="btn btn--primary" disabled={busy} onClick={() => void go(last.data.selector!)}>
+          Repeat it as a scripted click
+        </button>
+      )}
+      {run && (
+        <p class="click-result" role="status">
+          {!run.result.found
+            ? run.result.error
+              ? `Couldn't click: ${run.result.error}`
+              : `Nothing on the page matches ${run.selector} now.`
+            : after.length
+              ? `Clicked. DY sent ${after.map((e) => `${summarize(e).text} (${formatOffset(e.t - run.at)})`).join(', ')}.`
+              : waiting
+                ? 'Clicked. Waiting for DY…'
+                : `Clicked${run.result.shown === false ? ' a hidden element' : ''}, but DY sent nothing within ${CLICK_WAIT_MS / 1000} seconds. The site may ignore scripted clicks here.`}
+        </p>
+      )}
+      <details>
+        <summary>Use a CSS selector instead</summary>
+        <form class="selector-form" onSubmit={submit}>
+          <label for="selector">CSS selector</label>
+          <input
+            id="selector"
+            value={selector}
+            placeholder="button.add-to-cart"
+            spellcheck={false}
+            autocomplete="off"
+            onInput={(ev) => setSelector((ev.target as HTMLInputElement).value)}
+          />
+          <button type="submit" class="btn" disabled={busy}>
+            Click it
+          </button>
+        </form>
+      </details>
     </section>
   );
 }
@@ -281,6 +389,7 @@ function PageSection(props: {
   const shown = showAll ? rows : rows.slice(0, ROW_LIMIT);
   const label = group.page ? (latest ? 'Latest page' : `Page ${number}`) : 'Before a page load';
   const where = group.page ? pathOf(group.page.url) : '';
+  const names = useMemo(() => pageFacts(group.entries).eventNames, [group]);
   return (
     <section class="page">
       <button type="button" class="page-head" aria-expanded={open} onClick={props.onToggle}>
@@ -294,6 +403,7 @@ function PageSection(props: {
           <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
+      {!latest && <EventNames names={names} />}
       {open &&
         (rows.length ? (
           <>
@@ -335,17 +445,16 @@ function App() {
   const log = useLog(tab?.tabId ?? null);
   const now = useNow(2000);
 
-  const [filter, setFilter] = useState<Filter>('all');
+  const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
   const [status, setStatus] = useState('');
-  const [selector, setSelector] = useState('');
 
   const groups = useMemo(() => groupByPage(log), [log]);
   const state = panelState(host, allowed, groups, now);
   const latest = groups.length ? groups[groups.length - 1] : null;
   const counts = useMemo(() => {
-    const c: Record<Filter, number> = { all: 0, dy: 0, cookies: 0, notes: 0 };
+    const c: Record<Filter, number> = { events: 0, all: 0, dy: 0, cookies: 0, notes: 0 };
     for (const e of log) {
       if (e.k === 'page') continue;
       for (const f of FILTERS) if (!isNoise(e, f.id === 'notes') && matchesFilter(e, f.id)) c[f.id]++;
@@ -409,22 +518,6 @@ function App() {
     setStatus(ok ? `${NAME} no longer runs on ${site}.` : `Couldn't remove access to ${site}.`);
   }
 
-  async function clickTest(ev: Event): Promise<void> {
-    ev.preventDefault();
-    const sel = selector.trim();
-    if (!tab || !sel) return;
-    const r = await send<ClickTestResult>({ type: 'click-test', tabId: tab.tabId, selector: sel }).catch(
-      (e: unknown): ClickTestResult => ({ found: false, error: String(e) }),
-    );
-    setStatus(
-      r.found
-        ? `Clicked ${r.tag}${r.text ? ` "${r.text}"` : ''}. Watch the log for the DY event that should follow.`
-        : r.error
-          ? `Couldn't click: ${r.error}`
-          : `Nothing on the page matches ${sel}.`,
-    );
-  }
-
   const ordered = [...groups].reverse();
 
   return (
@@ -468,6 +561,7 @@ function App() {
       )}
 
       {latest && state === 'watching' && <Facts group={latest} />}
+      {tab && state === 'watching' && <ClickTest log={log} tabId={tab.tabId} now={now} />}
 
       {log.length > 0 && (
         <>
@@ -524,29 +618,6 @@ function App() {
               Clear log
             </button>
           </div>
-        )}
-        {allowed && state !== 'no-site' && (
-          <details class="experiments">
-            <summary>Spike test: a scripted click</summary>
-            <p class="note">
-              Clicks the first element that matches a CSS selector, to learn whether this site accepts clicks from the
-              extension (the re-check will need them). Then look for the DY event in the log.
-            </p>
-            <form class="click-test" onSubmit={(ev) => void clickTest(ev)}>
-              <label for="selector">CSS selector</label>
-              <input
-                id="selector"
-                value={selector}
-                placeholder="button.add-to-cart"
-                spellcheck={false}
-                autocomplete="off"
-                onInput={(ev) => setSelector((ev.target as HTMLInputElement).value)}
-              />
-              <button type="submit" class="btn">
-                Click it
-              </button>
-            </form>
-          </details>
         )}
         <p class="note">
           Watches only. The log stays in this browser and is cleared when the tab closes.

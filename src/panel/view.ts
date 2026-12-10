@@ -1,18 +1,35 @@
 // Small pure helpers for the panel: filters, keys, times and the export. Tested in Node.
 
-import type { LogEntry, PageEntry, PageGroup } from '../shared/log.ts';
+import type { RequestKind } from '../shared/dy.ts';
+import type { LogEntry, NoteEntry, PageEntry, PageGroup } from '../shared/log.ts';
+import type { UserClick } from '../shared/messages.ts';
 
-export type Filter = 'all' | 'dy' | 'cookies' | 'notes';
+export type Filter = 'events' | 'all' | 'dy' | 'cookies' | 'notes';
 
+/** Events comes first and is where the panel opens: it's what the TAM looks for most. */
 export const FILTERS: Array<{ id: Filter; label: string }> = [
+  { id: 'events', label: 'Events' },
   { id: 'all', label: 'All' },
   { id: 'dy', label: 'DY requests' },
   { id: 'cookies', label: 'Cookies' },
   { id: 'notes', label: 'Page notes' },
 ];
 
+/** DY requests that are events: page views, dpx events, recommendations and API calls. */
+export const EVENT_KINDS: ReadonlySet<RequestKind> = new Set<RequestKind>([
+  'pageview',
+  'event',
+  'recommend',
+  'choose',
+  'engagement-api',
+  'collect-api',
+  'api-other',
+]);
+
 export function matchesFilter(e: LogEntry, f: Filter): boolean {
   switch (f) {
+    case 'events':
+      return (e.k === 'dy' && EVENT_KINDS.has(e.kind)) || (e.k === 'note' && (e.kind === 'user-click' || e.kind === 'click-test'));
     case 'all':
       return true;
     case 'dy':
@@ -28,6 +45,29 @@ export function matchesFilter(e: LogEntry, f: Filter): boolean {
     case 'notes':
       return e.k === 'note';
   }
+}
+
+export interface UserClickNote extends NoteEntry {
+  data: UserClick;
+}
+
+/** The TAM's latest click on the page, which the panel offers to repeat as a scripted click. */
+export function lastUserClick(log: LogEntry[]): UserClickNote | null {
+  for (let i = log.length - 1; i >= 0; i--) {
+    const e = log[i];
+    if (e.k === 'note' && e.kind === 'user-click' && e.data && typeof e.data === 'object') return e as UserClickNote;
+  }
+  return null;
+}
+
+/** How long after a scripted click the panel waits for DY to send something. */
+export const CLICK_WAIT_MS = 5000;
+
+/** DY events sent in the few seconds after a moment, such as a scripted click. */
+export function eventsAfter(log: LogEntry[], since: number, within = CLICK_WAIT_MS): LogEntry[] {
+  return log
+    .filter((e) => e.k === 'dy' && EVENT_KINDS.has(e.kind) && e.kind !== 'recommend' && e.t >= since && e.t <= since + within)
+    .sort((a, b) => a.t - b.t);
 }
 
 /** A key that stays the same while the log grows, so open rows stay open. */

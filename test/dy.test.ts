@@ -22,6 +22,7 @@ test('classifies each kind of DY request', () => {
     ['https://async-px.dynamicyield.com/imp', 'monitored', 'US'],
     ['https://async-px.dynamicyield.com/rimp', 'monitored', 'US'],
     ['https://async-px.dynamicyield.com/ac', 'monitored', 'US'],
+    ['https://async-px-eu.dynamicyield.com/batch?cnst=1', 'batch', 'EU'],
     ['https://async-px.dynamicyield.com/something', 'px-other', 'US'],
     ['https://rcom-eu.dynamicyield.com/v3/recommend/9876543', 'recommend', 'EU'],
     ['https://rcom.dynamicyield.com/recommend/8765432', 'recommend', 'US'],

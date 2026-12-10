@@ -28,10 +28,21 @@ export type ToBackground =
 
 export type ToBridge = { type: 'click-test'; selector: string };
 
+/** A click the TAM made on the page (a 'user-click' note), so the panel can offer to repeat it. */
+export interface UserClick {
+  /** A CSS selector that finds the clicked element again, or null if none was unique. */
+  selector: string | null;
+  tag: string;
+  /** The element's visible label, cut short. Never what was typed into a field. */
+  text: string;
+}
+
 export interface ClickTestResult {
   found: boolean;
   tag?: string;
   text?: string;
+  /** Whether the element took up space on the page when it was clicked. */
+  shown?: boolean;
   error?: string;
 }
 

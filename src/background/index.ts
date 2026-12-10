@@ -2,6 +2,7 @@
 // log in session storage, and carries messages between the panel and the page.
 // It never calls DY or any other API itself.
 
+import { CookieFilter } from '../shared/cookies.ts';
 import { decodeRequestBody, parseSetCookie, queryParams, type WebRequestBody } from '../shared/decode.ts';
 import { classifyDyUrl, isDyHostPattern, isDyName } from '../shared/dy.ts';
 import {
@@ -169,6 +170,26 @@ void ready.then(syncContentScripts);
 
 const ALL: chrome.webRequest.RequestFilter = { urls: ['<all_urls>'] };
 
+/**
+ * A DY request worth logging. CORS preflights (OPTIONS) are the browser asking permission for
+ * the real call that follows, so they'd only show each API call twice.
+ */
+function dyRequest(url: string, method: string): boolean {
+  return method !== 'OPTIONS' && !!classifyDyUrl(url);
+}
+
+/** The page request last logged in each tab, so a redirect updates it instead of adding a page. */
+const lastPageRequest = new Map<number, string>();
+
+/** Per tab: which cookie changes get a row (identity cookies on every change, others once a page). */
+const cookieFilters = new Map<number, CookieFilter>();
+
+function cookieFilter(tabId: number): CookieFilter {
+  let f = cookieFilters.get(tabId);
+  if (!f) cookieFilters.set(tabId, (f = new CookieFilter()));
+  return f;
+}
+
 function headerValues(headers: chrome.webRequest.HttpHeader[] | undefined, name: string): string[] {
   return (headers ?? []).filter((h) => h.name.toLowerCase() === name).map((h) => h.value ?? '');
 }
@@ -183,16 +204,25 @@ function cookieNames(headers: chrome.webRequest.HttpHeader[] | undefined): strin
 chrome.webRequest.onBeforeRequest.addListener(
   (details): undefined => {
     // Decode now: the body's bytes are only lent to this listener.
-    const info = classifyDyUrl(details.url);
+    const info = details.method === 'OPTIONS' ? null : classifyDyUrl(details.url);
     const body = info ? decodeRequestBody(details.requestBody as WebRequestBody | undefined) : null;
     void (async () => {
       await ready;
       if (details.type === 'main_frame' && details.tabId >= 0) {
+        const redirected = lastPageRequest.get(details.tabId) === details.requestId;
         if (isAllowedUrl(details.url)) {
           tabPages.set(details.tabId, details.url);
-          push(details.tabId, { k: 'page', t: details.timeStamp, id: details.requestId, url: details.url, sentDyCookies: [] });
+          if (redirected) {
+            // Same request, new URL: the server redirected the page. One page, first URL kept.
+            patch(details.tabId, details.requestId, { url: details.url });
+          } else {
+            lastPageRequest.set(details.tabId, details.requestId);
+            cookieFilter(details.tabId).newPage();
+            push(details.tabId, { k: 'page', t: details.timeStamp, id: details.requestId, url: details.url, sentDyCookies: [] });
+          }
         } else {
           tabPages.delete(details.tabId);
+          lastPageRequest.delete(details.tabId);
         }
         saveTabPages();
         return;
@@ -228,7 +258,7 @@ chrome.webRequest.onSendHeaders.addListener(
         }
         return;
       }
-      if (!classifyDyUrl(details.url) || !watchedPage(details.tabId, details.initiator)) return;
+      if (!dyRequest(details.url, details.method) || !watchedPage(details.tabId, details.initiator)) return;
       const sent = cookieNames(details.requestHeaders);
       if (sent.length) patch(details.tabId, details.requestId, { sentCookies: sent });
     })();
@@ -248,7 +278,7 @@ chrome.webRequest.onHeadersReceived.addListener(
         .map(parseSetCookie)
         .filter((c): c is NonNullable<typeof c> => !!c);
       if (classifyDyUrl(details.url)) {
-        if (cookies.length) patch(details.tabId, details.requestId, { setCookies: cookies });
+        if (cookies.length && details.method !== 'OPTIONS') patch(details.tabId, details.requestId, { setCookies: cookies });
         return;
       }
       // The customer's own responses: only DY cookies, and only from the same site as the page.
@@ -274,7 +304,7 @@ chrome.webRequest.onCompleted.addListener(
   (details) => {
     void (async () => {
       await ready;
-      if (!classifyDyUrl(details.url) || !watchedPage(details.tabId, details.initiator)) return;
+      if (!dyRequest(details.url, details.method) || !watchedPage(details.tabId, details.initiator)) return;
       patch(details.tabId, details.requestId, { status: details.statusCode, fromCache: details.fromCache, tEnd: details.timeStamp });
     })();
   },
@@ -285,7 +315,7 @@ chrome.webRequest.onErrorOccurred.addListener(
   (details) => {
     void (async () => {
       await ready;
-      if (!classifyDyUrl(details.url) || !watchedPage(details.tabId, details.initiator)) return;
+      if (!dyRequest(details.url, details.method) || !watchedPage(details.tabId, details.initiator)) return;
       patch(details.tabId, details.requestId, { error: details.error, tEnd: details.timeStamp });
     })();
   },
@@ -326,7 +356,9 @@ chrome.cookies.onChanged.addListener((change) => {
       if (!isAllowedUrl(page)) continue;
       const host = new URL(page).hostname;
       if (siteOf(host) !== siteOf(domain)) continue;
-      push(tabId, { k: 'cookie-change', t: Date.now(), cookie: toInfo(change.cookie), removed: change.removed, cause: change.cause });
+      const c = change.cookie;
+      if (!cookieFilter(tabId).keep(c.name, c.domain, c.path, c.value, change.removed)) continue;
+      push(tabId, { k: 'cookie-change', t: Date.now(), cookie: toInfo(c), removed: change.removed, cause: change.cause });
     }
   })();
 });
@@ -366,12 +398,14 @@ chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) =
     return true;
   }
   if (msg.type === 'click-test') {
+    // Logged at the moment of the click, so it sits above the DY event the click causes.
+    const at = Date.now();
     void chrome.tabs
       .sendMessage(msg.tabId, { type: 'click-test', selector: msg.selector })
       .then((result: ClickTestResult) => result)
       .catch((e: unknown): ClickTestResult => ({ found: false, error: String(e) }))
       .then((result) => {
-        push(msg.tabId, { k: 'note', t: Date.now(), url: tabPages.get(msg.tabId) ?? '', kind: 'click-test', data: { selector: msg.selector, ...result } });
+        push(msg.tabId, { k: 'note', t: at, url: tabPages.get(msg.tabId) ?? '', kind: 'click-test', data: { selector: msg.selector, ...result } });
         sendResponse(result);
       });
     return true;
@@ -383,6 +417,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pending.delete(tabId);
   pendingPatches.delete(tabId);
   tabPages.delete(tabId);
+  lastPageRequest.delete(tabId);
+  cookieFilters.delete(tabId);
   saveTabPages();
   void chrome.storage.session.remove(logKey(tabId));
 });

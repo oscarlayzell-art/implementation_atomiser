@@ -3,9 +3,12 @@ import { test } from 'node:test';
 import type { DyRequestEntry, LogEntry, PageGroup } from '../src/shared/log.ts';
 import {
   callerLabel,
+  describeBatch,
   describeChoose,
   describeEngagement,
+  describeImp,
   describeResponse,
+  describeVar,
   guessEventName,
   isNoise,
   lifeLabel,
@@ -14,9 +17,11 @@ import {
 } from '../src/panel/summary.ts';
 import {
   entryKey,
+  eventsAfter,
   exportFileName,
   exportText,
   formatOffset,
+  lastUserClick,
   matchesFilter,
   panelState,
 } from '../src/panel/view.ts';
@@ -61,6 +66,22 @@ test('summarises DY requests', () => {
   assert.equal(script.style, 'plain');
 });
 
+test('describes the beacons DY sends for impressions', () => {
+  // Shapes from script 2.105 on two live sites.
+  assert.equal(
+    describeBatch({ md: { rurl: 'https://www.example.com/' }, data: [{ type: 'imp' }, { type: 'imp' }, { type: 'rcom' }, { type: 'strategy_imp' }] }),
+    'Batch: imp ×2, rcom ×1, strategy_imp ×1',
+  );
+  assert.equal(describeBatch({}), 'Batch');
+  assert.equal(describeVar({ t: 'ri', e: 1676556, va: '[102280259]', ve: '105848955' }), 'var ri: experience 1676556, variation 102280259');
+  assert.equal(describeVar(null), 'Engagement with DY content');
+  assert.equal(describeImp({ exps: JSON.stringify([['1676556', '105848955'], ['1680180', '106016594']]) }), 'imp: 2 experiences');
+  assert.equal(describeImp({}), 'Engagement with monitored content');
+  const batch = summarize(dy('batch', 'https://async-px-eu.dynamicyield.com/batch', { body: json({ data: [{ type: 'imp' }] }) }));
+  assert.equal(batch.tag, 'batch');
+  assert.equal(batch.text, 'Batch: imp ×1');
+});
+
 test('describes Choose calls that send no IDs', () => {
   assert.equal(describeChoose({ selector: { names: ['A'] } }), 'Choose: 1 selector · sent no IDs');
   assert.equal(describeChoose('nonsense'), 'Choose');
@@ -103,6 +124,20 @@ test('summarises cookies and page notes', () => {
 
   const unknown = summarize({ k: 'note', t: 1, url: '', kind: 'mystery', data: { a: 1 } });
   assert.equal(unknown.text, '{"a":1}');
+
+  const click = summarize({ k: 'note', t: 1, url: page, kind: 'user-click', data: { selector: '#atc', tag: 'button', text: 'Add to basket' } });
+  assert.equal(click.text, 'You clicked button "Add to basket"');
+  assert.equal(click.style, 'click');
+  const scripted = summarize({ k: 'note', t: 1, url: page, kind: 'click-test', data: { selector: '#atc', found: true, tag: 'button', text: 'Add to basket', shown: false } });
+  assert.equal(scripted.text, 'Scripted click on button "Add to basket" (hidden element)');
+  const missing = summarize({ k: 'note', t: 1, url: page, kind: 'click-test', data: { selector: '#nope', found: false } });
+  assert.equal(missing.text, 'Scripted click: nothing matches #nope');
+
+  const redirected = summarize({ k: 'page', t: 1, url: 'https://www.example.com/en/', redirectedFrom: 'https://www.example.com/', sentDyCookies: [] });
+  assert.equal(redirected.text, 'Page load, redirected from /');
+
+  const cached = summarize({ k: 'note', t: 1, url: page, kind: 'resource', data: { url: 'https://cdn-eu.dynamicyield.com/api/9880743/api_dynamic.js', initiatorType: 'script', startTime: 1199, responseEnd: 1199, duration: 0, transferSize: 0 } });
+  assert.equal(cached.text, 'api_dynamic.js came from the memory cache');
 });
 
 test('hides rows that repeat what webRequest logged', () => {
@@ -155,6 +190,19 @@ test('collects quick facts for a page load', () => {
   assert.deepEqual(f.hostRegions, ['EU', 'US']);
   assert.equal(f.context, 'CART');
   assert.deepEqual([f.pageviews, f.events, f.chooses], [1, 2, 1]);
+  assert.deepEqual(f.eventNames, [['unnamed', 2]]);
+
+  // Scripts from the memory cache never reach Chrome's request log: the tags still count.
+  const named = pageFacts([
+    { k: 'note', t: 1, url: '', kind: 'script-tag', data: { src: 'https://cdn-eu.dynamicyield.com/api/9880743/api_dynamic.js' } },
+    { k: 'note', t: 1, url: '', kind: 'script-tag', data: { src: 'https://st-eu.dynamicyield.com/st?sec=9880743' } },
+    dy('event', 'https://async-px-eu.dynamicyield.com/dpx', { body: json({ name: 'Add to Cart' }) }),
+    dy('event', 'https://async-px-eu.dynamicyield.com/dpx', { body: json({ name: 'PDP View' }) }),
+    dy('event', 'https://async-px-eu.dynamicyield.com/dpx', { body: json({ name: 'Add to Cart' }) }),
+  ]);
+  assert.equal(named.sectionId, '9880743');
+  assert.deepEqual(named.scripts, ['api_dynamic.js']);
+  assert.deepEqual(named.eventNames, [['Add to Cart', 2], ['PDP View', 1]]);
 });
 
 test('filters, keys and times', () => {
@@ -164,6 +212,12 @@ test('filters, keys and times', () => {
   assert.ok(!matchesFilter(setCookie, 'notes'));
   assert.ok(matchesFilter({ k: 'note', t: 1, url: '', kind: 'cookie-write', data: {} }, 'cookies'));
   assert.equal(entryKey(setCookie), 'dy:r-choose');
+  assert.ok(matchesFilter(setCookie, 'events'), 'API calls are events');
+  assert.ok(matchesFilter(dy('event', 'https://async-px.dynamicyield.com/dpx'), 'events'));
+  assert.ok(!matchesFilter(dy('engagement', 'https://async-px.dynamicyield.com/var'), 'events'), 'impression reports are not');
+  assert.ok(!matchesFilter(dy('batch', 'https://async-px.dynamicyield.com/batch'), 'events'));
+  assert.ok(matchesFilter({ k: 'note', t: 1, url: '', kind: 'user-click', data: {} }, 'events'));
+  assert.ok(!matchesFilter({ k: 'note', t: 1, url: '', kind: 'cookie-write', data: {} }, 'events'));
   assert.equal(formatOffset(85.4), '+85 ms');
   assert.equal(formatOffset(1240), '+1.24 s');
   assert.equal(formatOffset(-12), '−12 ms');
@@ -190,4 +244,23 @@ test('exports the log as one JSON file', () => {
   assert.deepEqual(file.entries, []);
   assert.equal(exportFileName('example.com', at), 'atomiser-log-example.com-2026-12-10-1403.json');
   assert.equal(exportFileName(null, at), 'atomiser-log-site-2026-12-10-1403.json');
+});
+
+test('finds the last click and what DY sent after a scripted one', () => {
+  const click = (t: number, text: string): LogEntry => ({ k: 'note', t, url: '', kind: 'user-click', data: { selector: `#b${t}`, tag: 'button', text } });
+  const log: LogEntry[] = [
+    click(100, 'Size M'),
+    click(200, 'Add to basket'),
+    { ...dy('event', 'https://async-px.dynamicyield.com/dpx'), t: 250 },
+    { k: 'note', t: 300, url: '', kind: 'load', data: {} },
+  ];
+  assert.equal(lastUserClick(log)?.data.text, 'Add to basket');
+  assert.equal(lastUserClick([]), null);
+  const later: LogEntry[] = [
+    { ...dy('recommend', 'https://rcom.dynamicyield.com/v3/recommend/8765432'), t: 1100 },
+    { ...dy('event', 'https://async-px.dynamicyield.com/dpx'), id: 'a', t: 1300 },
+    { ...dy('engagement', 'https://async-px.dynamicyield.com/var'), t: 1400 },
+    { ...dy('event', 'https://async-px.dynamicyield.com/dpx'), id: 'b', t: 7000 },
+  ];
+  assert.deepEqual(eventsAfter(later, 1000).map((e) => (e.k === 'dy' ? e.id : '')), ['a']);
 });

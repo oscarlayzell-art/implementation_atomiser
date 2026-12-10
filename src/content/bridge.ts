@@ -1,7 +1,9 @@
 // Bridge: carries the watcher's notes to the background worker, because code in the page's own
-// context can't reach the extension. It runs in Chrome's separate content-script world.
+// context can't reach the extension. It runs in Chrome's separate content-script world, and also
+// notes the TAM's own clicks so the panel can offer to repeat one as a scripted click.
 
-import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ToBridge, type WatcherNote } from '../shared/messages.ts';
+import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ToBridge, type UserClick, type WatcherNote } from '../shared/messages.ts';
+import { clickTarget, isShown, labelOf, selectorFor } from './selector.ts';
 
 (() => {
   let batch: WatcherNote[] = [];
@@ -19,13 +21,17 @@ import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ToBridge, type W
     }
   }
 
+  function add(n: WatcherNote): void {
+    batch.push(n);
+    if (timer === undefined) timer = setTimeout(flush, 100);
+  }
+
   document.addEventListener(EV_NOTE, (e) => {
     try {
-      batch.push(JSON.parse(String((e as CustomEvent).detail)) as WatcherNote);
+      add(JSON.parse(String((e as CustomEvent).detail)) as WatcherNote);
     } catch {
-      return;
+      // ignore
     }
-    if (timer === undefined) timer = setTimeout(flush, 100);
   });
   document.addEventListener(EV_PING, () => document.dispatchEvent(new CustomEvent(EV_HELLO)));
 
@@ -33,7 +39,24 @@ import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ToBridge, type W
   document.dispatchEvent(new CustomEvent(EV_HELLO));
   window.addEventListener('pagehide', flush);
 
-  // Spike only: a scripted click on an element the TAM names, to learn whether sites accept it.
+  // The TAM's own clicks (trusted ones only, so a scripted click never records itself).
+  window.addEventListener(
+    'click',
+    (e) => {
+      if (!e.isTrusted) return;
+      try {
+        const el = clickTarget(e.target);
+        if (!el) return;
+        const click: UserClick = { selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: labelOf(el) };
+        add({ kind: 'user-click', t: performance.timeOrigin + performance.now(), url: location.href, data: click });
+      } catch {
+        // never get in the way of the page
+      }
+    },
+    true,
+  );
+
+  // The scripted click test: click the element the panel names, as a script would.
   chrome.runtime.onMessage.addListener((msg: ToBridge, _sender, sendResponse: (r: ClickTestResult) => void) => {
     if (msg.type !== 'click-test') return;
     try {
@@ -42,8 +65,9 @@ import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ToBridge, type W
         sendResponse({ found: false });
         return;
       }
+      const shown = isShown(el);
       (el as HTMLElement).click();
-      sendResponse({ found: true, tag: el.tagName.toLowerCase(), text: (el.textContent ?? '').trim().slice(0, 80) });
+      sendResponse({ found: true, tag: el.tagName.toLowerCase(), text: labelOf(el), shown });
     } catch (e) {
       sendResponse({ found: false, error: String(e) });
     }

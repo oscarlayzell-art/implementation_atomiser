@@ -13,6 +13,7 @@ export type RequestKind =
   | 'event' // /dpx
   | 'engagement' // /var: engagement with DY content
   | 'monitored' // /imp, /rimp, /ac: engagement with monitored content
+  | 'batch' // /batch: impressions and engagement sent together (script 2.105 and later)
   | 'px-other'
   | 'recommend' // rcom(-eu) /recommend
   | 'choose' // Experience API Choose from the browser
@@ -91,6 +92,7 @@ export function classifyDyUrl(rawUrl: string): DyRequestInfo | null {
       : first === 'dpx' ? 'event'
       : first === 'var' ? 'engagement'
       : first === 'imp' || first === 'rimp' || first === 'ac' ? 'monitored'
+      : first === 'batch' ? 'batch'
       : 'px-other';
   } else if (base === 'rcom' || base === 'rcom-eu') {
     // Seen as /recommend/... and /v3/recommend/...: match the word wherever it sits.
@@ -121,6 +123,12 @@ export function adminUrl(sectionId: string): string {
   return `https://${domain}/bridge#/sites/${sectionId}/features`;
 }
 
+/**
+ * The cookies that identify the visitor and the session. The log keeps every change to these;
+ * other DY cookies (such as _dy_soct, rewritten hundreds of times a page) once per page.
+ */
+export const IDENTITY_COOKIES: ReadonlySet<string> = new Set(['_dyid', '_dyid_server', '_dyjsession', '_dycnst', '_dycst']);
+
 /** DY's own cookies and storage keys start with _dy or dy. */
 export function isDyName(name: string): boolean {
   return /^_?dy/i.test(name.trim());
@@ -133,6 +141,7 @@ export function tagOf(kind: RequestKind): string {
     case 'event': return 'dpx';
     case 'engagement': return 'var';
     case 'monitored': return 'imp';
+    case 'batch': return 'batch';
     case 'choose': return 'choose';
     case 'engagement-api': return 'engagement';
     case 'collect-api': return 'collect';

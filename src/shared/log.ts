@@ -11,6 +11,8 @@ export interface PageEntry {
   /** webRequest's request ID, so the page's Cookie header can be added once it is sent. */
   id?: string;
   url: string;
+  /** The URL first asked for, when the server redirected the page. */
+  redirectedFrom?: string;
   /** DY cookie names the browser sent with the page request. */
   sentDyCookies: string[];
 }
@@ -107,11 +109,15 @@ export function appendEntries(log: LogEntry[], add: LogEntry[], max = MAX_ENTRIE
   return next.length > max ? next.slice(next.length - max) : next;
 }
 
-/** Merge later facts (status, end time, cookies sent) into the entry with the same request ID. */
+/**
+ * Merge later facts (status, end time, cookies sent) into the entry with the same request ID.
+ * A page whose URL changes was redirected by the server: the first URL is kept as redirectedFrom.
+ */
 export function patchEntry(log: LogEntry[], id: string, patch: Record<string, unknown>): boolean {
   for (let i = log.length - 1; i >= 0; i--) {
     const e = log[i];
     if ((e.k === 'dy' || e.k === 'page') && e.id === id) {
+      if (e.k === 'page' && typeof patch.url === 'string' && patch.url !== e.url) e.redirectedFrom ??= e.url;
       Object.assign(e, patch);
       return true;
     }
@@ -123,6 +129,27 @@ export function patchEntry(log: LogEntry[], id: string, patch: Record<string, un
 export interface PageGroup {
   page: PageEntry | null;
   entries: LogEntry[];
+}
+
+/** How long after a new page starts a beacon from the page before it can still arrive. */
+export const UNLOAD_WINDOW_MS = 5000;
+
+function obj(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+/** The page a DY request says it was sent from: dpx bodies carry url, batch bodies md.rurl. */
+export function sentFromUrl(e: LogEntry): string | null {
+  if (e.k !== 'dy') return null;
+  const v = obj(e.body?.value);
+  if (!v) return null;
+  if (typeof v.url === 'string') return v.url;
+  const rurl = obj(v.md)?.rurl;
+  return typeof rurl === 'string' ? rurl : null;
+}
+
+function sameUrl(a: string, b: string): boolean {
+  return a.split('#')[0] === b.split('#')[0];
 }
 
 export function groupByPage(log: LogEntry[]): PageGroup[] {
@@ -138,6 +165,21 @@ export function groupByPage(log: LogEntry[]): PageGroup[] {
     }
   }
   if (current.page || current.entries.length) groups.push(current);
+
+  // Leaving a page, DY sends its last events (such as a click on a product tile) as beacons that
+  // land after the next page has started. Their body names the page they came from: put them there.
+  for (let i = 1; i < groups.length; i++) {
+    const prev = groups[i - 1];
+    const cur = groups[i];
+    if (!prev.page || !cur.page) continue;
+    const stay: LogEntry[] = [];
+    for (const e of cur.entries) {
+      const from = e.t - cur.page.t < UNLOAD_WINDOW_MS ? sentFromUrl(e) : null;
+      if (from && sameUrl(from, prev.page.url) && !sameUrl(from, cur.page.url)) prev.entries.push(e);
+      else stay.push(e);
+    }
+    cur.entries = stay;
+  }
   return groups;
 }
 

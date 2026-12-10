@@ -3,7 +3,8 @@
 // sendBeacon and cookie writes. It changes nothing the page sees: every hook passes straight
 // through to the original, and nothing here may throw into the page.
 
-import { isDyHost, isDyName } from '../shared/dy.ts';
+import { CookieFilter, parseCookieWrite } from '../shared/cookies.ts';
+import { DY_HOSTS, isDyHost, isDyName } from '../shared/dy.ts';
 import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared/messages.ts';
 
 (() => {
@@ -18,6 +19,8 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
   const MAX_RESPONSE = 32 * 1024;
   const timeOrigin = performance.timeOrigin;
   const now = (): number => timeOrigin + performance.now();
+  /** Which DY cookie writes get a note. A new page on a single-page site resets it. */
+  const cookieFilter = new CookieFilter();
 
   // ---- Sending notes to the bridge, which may start after this script. ----------------------
   const queue: WatcherNote[] = [];
@@ -107,7 +110,10 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
         enumerable: true,
         get: () => dy,
         set: (v: unknown) => {
-          const how = dy === undefined ? 'created' : v === dy ? 'set again (same object)' : 'replaced';
+          // DY's script assigns the same object again hundreds of times a page: only a new
+          // object is news.
+          if (v === dy) return;
+          const how = dy === undefined ? 'created' : 'replaced';
           dy = v;
           note('dy-object', { how, by: callers() });
           instrumentDY(v);
@@ -177,15 +183,28 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     for (const r of records) for (const n of r.addedNodes) inspectNode(n);
   }).observe(document, { childList: true, subtree: true });
 
+  const KNOWN_HOSTS: ReadonlySet<string> = new Set(DY_HOSTS);
+  function knownHost(url: string): boolean {
+    try {
+      return KNOWN_HOSTS.has(new URL(url, location.href).hostname);
+    } catch {
+      return false;
+    }
+  }
+
   try {
     new PerformanceObserver((list) => {
       for (const e of list.getEntries() as PerformanceResourceTiming[]) {
         if (!dyUrl(e.name)) continue;
+        // Chrome's request log already has every call to a known DY host, except scripts the
+        // browser served from its memory cache. Timing is kept for those and for unknown hosts.
+        if (knownHost(e.name) && e.initiatorType !== 'script') continue;
         note('resource', {
           url: e.name,
           initiatorType: e.initiatorType,
           startTime: Math.round(e.startTime),
           responseEnd: Math.round(e.responseEnd),
+          duration: Math.round(e.duration * 10) / 10,
           transferSize: e.transferSize,
         });
       }
@@ -202,15 +221,23 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
   }, { once: true });
 
   // ---- URL changes on single-page sites ------------------------------------------------------
+  let lastPath = location.pathname;
+  function urlChanged(how: string): void {
+    note('url-change', { how, url: location.href });
+    if (location.pathname !== lastPath) {
+      lastPath = location.pathname;
+      cookieFilter.newPage();
+    }
+  }
   for (const method of ['pushState', 'replaceState'] as const) {
     const original = history[method];
     history[method] = function (this: History, ...args: Parameters<History['pushState']>) {
       const result = original.apply(this, args);
-      note('url-change', { how: method, url: location.href });
+      urlChanged(method);
       return result;
     };
   }
-  window.addEventListener('popstate', () => note('url-change', { how: 'popstate', url: location.href }));
+  window.addEventListener('popstate', () => urlChanged('popstate'));
 
   // ---- fetch, XHR and sendBeacon to DY hosts ------------------------------------------------
   function bodyText(body: unknown): string | null {
@@ -231,6 +258,11 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     return text.length > MAX_RESPONSE ? `${text.slice(0, MAX_RESPONSE)}… (cut)` : text;
   }
 
+  /** An answer from a known DY host is worth a note when it says something or went wrong. */
+  function worthNoting(known: boolean, status: number, text: string): boolean {
+    return !known || !!text || status < 200 || status >= 300;
+  }
+
   const originalFetch = window.fetch;
   window.fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const promise = originalFetch.call(this, input, init);
@@ -239,12 +271,15 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
       if (dyUrl(url)) {
         const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
         const started = now();
-        note('fetch', { url, method, body: bodyText(init?.body) });
+        const known = knownHost(url);
+        if (!known) note('fetch', { url, method, body: bodyText(init?.body) });
         promise.then(
           (res) => {
             const copy = res.clone();
             copy.text().then(
-              (text) => note('fetch-response', { url, method, status: res.status, ms: Math.round(now() - started), body: cut(text) }),
+              (text) => {
+                if (worthNoting(known, res.status, text)) note('fetch-response', { url, method, status: res.status, ms: Math.round(now() - started), body: cut(text) });
+              },
               () => note('fetch-response', { url, method, status: res.status }),
             );
           },
@@ -273,7 +308,8 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
       const info = xhrInfo.get(this);
       if (info && dyUrl(info.url)) {
         const started = now();
-        note('xhr', { ...info, body: bodyText(body) });
+        const known = knownHost(info.url);
+        if (!known) note('xhr', { ...info, body: bodyText(body) });
         this.addEventListener('loadend', () => {
           let text = '';
           try {
@@ -281,7 +317,7 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
           } catch {
             text = '';
           }
-          note('xhr-response', { ...info, status: this.status, ms: Math.round(now() - started), body: cut(text) });
+          if (worthNoting(known, this.status, text)) note('xhr-response', { ...info, status: this.status, ms: Math.round(now() - started), body: cut(text) });
         });
       }
     } catch {
@@ -296,7 +332,7 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
       const ok = originalBeacon(url, data);
       try {
         const href = new URL(String(url), location.href).href;
-        if (dyUrl(href)) note('beacon', { url: href, queued: ok, body: bodyText(data) });
+        if (dyUrl(href) && (!ok || !knownHost(href))) note('beacon', { url: href, queued: ok, body: bodyText(data) });
       } catch {
         // ignore
       }
@@ -305,6 +341,8 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
   }
 
   // ---- Cookie writes by page scripts ----------------------------------------------------------
+  // DY's script rewrites some cookies (such as _dy_soct) hundreds of times a page. Identity
+  // cookies are noted on every change of value; other DY cookies once per page (cookieFilter).
   try {
     const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
     if (desc?.get && desc.set) {
@@ -318,8 +356,10 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
         },
         set(v: string) {
           try {
-            const name = String(v).split('=')[0].trim();
-            if (isDyName(name)) note('cookie-write', { raw: String(v), by: callers() });
+            const w = parseCookieWrite(String(v));
+            if (w && isDyName(w.name) && cookieFilter.keep(w.name, w.domain, w.path, w.value, w.deleted)) {
+              note('cookie-write', { raw: String(v), by: callers() });
+            }
           } catch {
             // ignore
           }

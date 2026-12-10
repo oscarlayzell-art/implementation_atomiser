@@ -4,7 +4,7 @@ import { daysToExpiry, type SetCookie } from '../shared/decode.ts';
 import { DY_HOSTS, classifyDyUrl, sectionIdFromScriptUrl, regionOfSection, tagOf, type Region } from '../shared/dy.ts';
 import type { CookieInfo, DyRequestEntry, LogEntry } from '../shared/log.ts';
 
-export type TagStyle = 'dpx' | 'uia' | 'api' | 'plain';
+export type TagStyle = 'dpx' | 'uia' | 'api' | 'click' | 'plain';
 
 export interface Summary {
   tag: string;
@@ -79,6 +79,45 @@ export function describeChoose(body: unknown): string {
   return `Choose: ${parts.join(' · ')}`;
 }
 
+/** What a /batch beacon carried: counts of each item type, such as imp ×9. */
+export function describeBatch(body: unknown): string {
+  const data = obj(body)?.data;
+  if (!Array.isArray(data) || !data.length) return 'Batch';
+  const counts = new Map<string, number>();
+  for (const item of data) {
+    const type = String(obj(item)?.type ?? '?');
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+  }
+  return `Batch: ${[...counts].map(([t, n]) => `${t} ×${n}`).join(', ')}`;
+}
+
+/** What a /var beacon reported: its type (t) and the experience and variation it names. */
+export function describeVar(body: unknown): string {
+  const o = obj(body);
+  if (!o) return 'Engagement with DY content';
+  let variations = '';
+  try {
+    const va = typeof o.va === 'string' ? JSON.parse(o.va) : o.va;
+    variations = Array.isArray(va) ? va.join(', ') : '';
+  } catch {
+    variations = String(o.va ?? '');
+  }
+  const parts = [o.e ? `experience ${String(o.e)}` : null, variations ? `variation ${variations}` : null].filter(Boolean);
+  return `var${o.t ? ` ${String(o.t)}` : ''}${parts.length ? `: ${parts.join(', ')}` : ''}`;
+}
+
+/** What an /imp beacon reported: how many experiences it lists. */
+export function describeImp(body: unknown): string {
+  const o = obj(body);
+  let exps: unknown = o?.exps;
+  try {
+    if (typeof exps === 'string') exps = JSON.parse(exps);
+  } catch {
+    exps = null;
+  }
+  return Array.isArray(exps) ? `imp: ${exps.length} experience${exps.length === 1 ? '' : 's'}` : 'Engagement with monitored content';
+}
+
 /** What an Engagement request reported, from its JSON body. */
 export function describeEngagement(body: unknown): string {
   const list = obj(body)?.engagements;
@@ -131,8 +170,9 @@ function dyRequest(e: DyRequestEntry): Summary {
     }
     case 'choose': text = describeChoose(e.body?.value); break;
     case 'engagement-api': text = describeEngagement(e.body?.value); break;
-    case 'engagement': text = 'Engagement with DY content'; break;
-    case 'monitored': text = 'Engagement with monitored content'; break;
+    case 'engagement': text = describeVar(e.body?.value); break;
+    case 'monitored': text = describeImp(e.body?.value); break;
+    case 'batch': text = describeBatch(e.body?.value); break;
     case 'script-dynamic':
     case 'script-static': text = `${fileOf(e.url)}${e.fromCache ? ' (from cache)' : ''}`; break;
     case 'recommend': text = 'Recommendations'; break;
@@ -153,7 +193,7 @@ export function summarize(e: LogEntry, now = Date.now()): Summary {
       return {
         tag: 'page',
         style: 'plain',
-        text: 'Page load',
+        text: e.redirectedFrom ? `Page load, redirected from ${pathOf(e.redirectedFrom)}` : 'Page load',
         sub: e.sentDyCookies.length ? `sent ${e.sentDyCookies.join(', ')}` : 'sent no DY cookies',
       };
     case 'dy':
@@ -229,7 +269,17 @@ function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
     case 'script-load': return { tag: 'script', style: 'plain', text: `${fileOf(String(d.src))} loaded` };
     case 'script-error': return { tag: 'script', style: 'plain', text: `${fileOf(String(d.src))} failed to load` };
     case 'link': return { tag: 'link', style: 'plain', text: `${String(d.rel)} to ${hostOf(String(d.href))}` };
-    case 'resource': return { tag: 'timing', style: 'plain', text: `${hostOf(String(d.url))}${pathOf(String(d.url)).slice(0, 50)}`, sub: `${String(d.initiatorType)} · ${String(d.startTime)}–${String(d.responseEnd)} ms` };
+    case 'resource': {
+      // A script that took no time and no bytes came from the browser's memory cache, which
+      // Chrome's request log never sees: this note is then its only record.
+      const cached = d.initiatorType === 'script' && Number(d.duration ?? Number(d.responseEnd) - Number(d.startTime)) < 1 && Number(d.transferSize) === 0;
+      return {
+        tag: 'timing',
+        style: 'plain',
+        text: `${fileOf(String(d.url))} ${cached ? 'came from the memory cache' : 'timing'}`,
+        sub: `${String(d.initiatorType)} · ${String(d.startTime)}–${String(d.responseEnd)} ms · ${hostOf(String(d.url))}`,
+      };
+    }
     case 'fetch':
     case 'xhr':
     case 'beacon': return { tag: kind, style: 'plain', text: `${String(d.method ?? 'POST')} ${hostOf(String(d.url))}${pathOf(String(d.url))}`, sub: d.body ? String(d.body).slice(0, 120) : undefined };
@@ -240,9 +290,21 @@ function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
     case 'url-change': return { tag: 'url', style: 'plain', text: `URL changed (${String(d.how)})`, sub: String(d.url) };
     case 'dom-ready': return { tag: 'page', style: 'plain', text: 'DOM ready' };
     case 'load': return { tag: 'page', style: 'plain', text: `Page loaded${d.hasDY ? '' : ', no DY object'}${d.hasDYO ? ', DYO present' : ''}` };
-    case 'click-test': return { tag: 'click', style: 'plain', text: d.found ? `Clicked ${String(d.tag)} "${String(d.text ?? '')}"` : `Nothing found for ${String(d.selector)}`, sub: d.error ? String(d.error) : undefined };
+    case 'user-click': return { tag: 'you', style: 'click', text: `You clicked ${clickName(d)}`, sub: d.selector ? String(d.selector) : 'no unique selector' };
+    case 'click-test':
+      return {
+        tag: 'script',
+        style: 'click',
+        text: d.found ? `Scripted click on ${clickName(d)}${d.shown === false ? ' (hidden element)' : ''}` : `Scripted click: nothing matches ${String(d.selector)}`,
+        sub: d.error ? String(d.error) : String(d.selector ?? ''),
+      };
     default: return { tag: kind, style: 'plain', text: JSON.stringify(data).slice(0, 120) };
   }
+}
+
+function clickName(d: Record<string, unknown>): string {
+  const text = String(d.text ?? '').trim();
+  return `${String(d.tag ?? 'element')}${text ? ` "${text}"` : ''}`;
 }
 
 /** What a response the page received said, as far as the spike can tell. */
@@ -311,11 +373,14 @@ export interface PageFacts {
   pageviews: number;
   events: number;
   chooses: number;
+  /** The page's dpx events by name, in the order first seen, such as [['Add to Cart', 3]]. */
+  eventNames: Array<[string, number]>;
 }
 
 /** Quick facts for one page load, shown above the log. */
 export function pageFacts(entries: LogEntry[]): PageFacts {
-  const facts: PageFacts = { sectionId: null, region: null, scripts: [], context: null, hostRegions: [], pageviews: 0, events: 0, chooses: 0 };
+  const facts: PageFacts = { sectionId: null, region: null, scripts: [], context: null, hostRegions: [], pageviews: 0, events: 0, chooses: 0, eventNames: [] };
+  const names = new Map<string, number>();
   for (const e of entries) {
     if (e.k === 'dy') {
       if (!facts.hostRegions.includes(e.region)) facts.hostRegions.push(e.region);
@@ -325,14 +390,25 @@ export function pageFacts(entries: LogEntry[]): PageFacts {
         if (!facts.scripts.includes(f)) facts.scripts.push(f);
       }
       if (e.kind === 'pageview') facts.pageviews++;
-      if (e.kind === 'event') facts.events++;
+      if (e.kind === 'event') {
+        facts.events++;
+        const name = guessEventName(e.body?.value) ?? guessEventName(e.params) ?? 'unnamed';
+        names.set(name, (names.get(name) ?? 0) + 1);
+      }
       if (e.kind === 'choose') facts.chooses++;
     } else if (e.k === 'note') {
       const d = obj(e.data);
-      if (e.kind === 'script-tag') facts.sectionId ??= sectionIdFromScriptUrl(String(d?.src ?? ''));
+      if (e.kind === 'script-tag') {
+        // Chrome's request log misses scripts served from the memory cache; the tag is always seen.
+        const src = String(d?.src ?? '');
+        facts.sectionId ??= sectionIdFromScriptUrl(src);
+        const info = classifyDyUrl(src);
+        if (info && (info.kind === 'script-dynamic' || info.kind === 'script-static') && !facts.scripts.includes(fileOf(src))) facts.scripts.push(fileOf(src));
+      }
       if ((e.kind === 'context' || e.kind === 'context-changed') && obj(d?.value)?.type) facts.context = String(obj(d?.value)?.type);
     }
   }
   facts.region = facts.sectionId ? regionOfSection(facts.sectionId) : null;
+  facts.eventNames = [...names];
   return facts;
 }

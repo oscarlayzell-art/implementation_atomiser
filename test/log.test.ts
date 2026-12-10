@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendEntries, groupByPage, logKey, patchEntry, sinceStart, type LogEntry } from '../src/shared/log.ts';
+import { appendEntries, groupByPage, logKey, patchEntry, sentFromUrl, sinceStart, type DyRequestEntry, type LogEntry } from '../src/shared/log.ts';
 
 const page = (t: number, id: string): LogEntry => ({ k: 'page', t, id, url: `https://shop.example.com/${id}`, sentDyCookies: [] });
 const note = (t: number, kind: string): LogEntry => ({ k: 'note', t, url: 'https://shop.example.com/', kind, data: {} });
@@ -38,4 +38,41 @@ test('groups the log by page load, in time order', () => {
   assert.equal(sinceStart(note(25, 'x'), groups[2].page), '+5 ms');
   assert.equal(sinceStart(note(25, 'x'), null), '');
   assert.deepEqual(groupByPage([]), []);
+});
+
+test('keeps one page when the server redirects it, with the first URL', () => {
+  const log: LogEntry[] = [page(1, 'p1')];
+  patchEntry(log, 'p1', { url: 'https://shop.example.com/en/' });
+  patchEntry(log, 'p1', { url: 'https://shop.example.com/en/home' });
+  const p = log[0];
+  assert.ok(p.k === 'page');
+  assert.equal(p.url, 'https://shop.example.com/en/home');
+  assert.equal(p.redirectedFrom, 'https://shop.example.com/p1');
+  patchEntry(log, 'p1', { sentDyCookies: ['_dyid'] });
+  assert.equal(p.redirectedFrom, 'https://shop.example.com/p1', 'other patches leave it alone');
+});
+
+function beacon(t: number, id: string, value: unknown): DyRequestEntry {
+  return {
+    k: 'dy', t, id, url: 'https://async-px-eu.dynamicyield.com/dpx', method: 'POST', kind: 'event', host: 'async-px-eu.dynamicyield.com',
+    path: '/dpx', region: 'EU', type: 'ping', params: {}, body: { format: 'json', value, text: '', bytes: 0, truncated: false },
+  };
+}
+
+test('puts beacons sent while leaving a page back on that page', () => {
+  const plp = 'https://shop.example.com/p1';
+  const pdp = 'https://shop.example.com/p2';
+  assert.equal(sentFromUrl(beacon(1, 'x', { url: plp })), plp);
+  assert.equal(sentFromUrl(beacon(1, 'x', { md: { rurl: pdp }, data: [] })), pdp);
+  assert.equal(sentFromUrl(beacon(1, 'x', 'text')), null);
+  const groups = groupByPage([
+    page(1000, 'p1'),
+    note(1100, 'start'),
+    page(5000, 'p2'),
+    beacon(5200, 'tile-click', { name: 'PLP tile click', url: `${plp}#grid` }),
+    beacon(5900, 'pdp-view', { name: 'PDP View', url: pdp }),
+    beacon(11000, 'late', { name: 'Late', url: plp }),
+  ]);
+  assert.deepEqual(groups[0].entries.map((e) => (e.k === 'dy' ? e.id : e.k)), ['note', 'tile-click']);
+  assert.deepEqual(groups[1].entries.map((e) => (e.k === 'dy' ? e.id : e.k)), ['pdp-view', 'late'], 'own page and too late stay');
 });
