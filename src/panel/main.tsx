@@ -1,0 +1,567 @@
+// Side panel for milestone 0: allow the site, reload so the watcher starts before DY's script,
+// then a live, plain log of what DY did on each page load. No checks or verdicts yet: those
+// come in milestone 1, reading this same log.
+
+import { render, type ComponentChildren } from 'preact';
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { adminUrl } from '../shared/dy.ts';
+import { groupByPage, logKey, type LogEntry, type PageGroup } from '../shared/log.ts';
+import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground } from '../shared/messages.ts';
+import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
+import { isNoise, pageFacts, summarize } from './summary.ts';
+import {
+  FILTERS,
+  detailText,
+  entryKey,
+  exportFileName,
+  exportText,
+  groupKey,
+  matchesFilter,
+  offsetLabel,
+  clock,
+  panelState,
+  pathOf,
+  type Filter,
+} from './view.ts';
+
+const NAME = 'Implementation Atomiser';
+const VERSION = chrome.runtime.getManifest().version;
+const ROW_LIMIT = 400;
+
+type StorageListener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => void;
+
+interface TabInfo {
+  tabId: number;
+  url: string | null;
+}
+
+function send<T>(msg: ToBackground): Promise<T> {
+  return chrome.runtime.sendMessage(msg) as Promise<T>;
+}
+
+async function readTab(windowId: number): Promise<TabInfo | null> {
+  const [tab] = await chrome.tabs.query({ active: true, windowId });
+  if (tab?.id === undefined) return null;
+  let url = tab.url || tab.pendingUrl || null;
+  if (!url) {
+    // Chrome only shares the URL of a site the extension may read; the toolbar click lends it.
+    const key = targetKey(windowId);
+    const target = (await chrome.storage.session.get(key))[key] as ActiveTarget | undefined;
+    if (target?.tabId === tab.id) url = target.url;
+  }
+  return { tabId: tab.id, url };
+}
+
+// ---- Hooks -----------------------------------------------------------------------------------
+
+function useWindowId(): number | null {
+  const [id, setId] = useState<number | null>(null);
+  useEffect(() => {
+    void chrome.windows.getCurrent().then((w) => setId(w.id ?? null));
+  }, []);
+  return id;
+}
+
+/** The tab the panel follows: the active tab in the panel's own window. */
+function useActiveTab(windowId: number | null): TabInfo | null {
+  const [tab, setTab] = useState<TabInfo | null>(null);
+  useEffect(() => {
+    if (windowId === null) return;
+    let alive = true;
+    const refresh = (): void => {
+      void readTab(windowId).then((t) => alive && setTab(t));
+    };
+    const onActivated = (info: chrome.tabs.OnActivatedInfo): void => {
+      if (info.windowId === windowId) refresh();
+    };
+    const onUpdated = (_id: number, change: chrome.tabs.OnUpdatedInfo): void => {
+      if (change.url || change.status) refresh();
+    };
+    const onStorage: StorageListener = (changes, area) => {
+      if (area === 'session' && changes[targetKey(windowId)]) refresh();
+    };
+    refresh();
+    chrome.tabs.onActivated.addListener(onActivated);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.storage.onChanged.addListener(onStorage);
+    chrome.permissions.onAdded.addListener(refresh);
+    chrome.permissions.onRemoved.addListener(refresh);
+    return () => {
+      alive = false;
+      chrome.tabs.onActivated.removeListener(onActivated);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.storage.onChanged.removeListener(onStorage);
+      chrome.permissions.onAdded.removeListener(refresh);
+      chrome.permissions.onRemoved.removeListener(refresh);
+    };
+  }, [windowId]);
+  return tab;
+}
+
+/** Whether the TAM has allowed the extension on this site. Null while checking. */
+function useAllowed(host: string | null): boolean | null {
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+  useEffect(() => {
+    setAllowed(null);
+    if (!host) return;
+    let alive = true;
+    const check = (): void => {
+      void chrome.permissions.contains({ origins: sitePatterns(host) }).then((ok) => alive && setAllowed(ok));
+    };
+    check();
+    chrome.permissions.onAdded.addListener(check);
+    chrome.permissions.onRemoved.addListener(check);
+    return () => {
+      alive = false;
+      chrome.permissions.onAdded.removeListener(check);
+      chrome.permissions.onRemoved.removeListener(check);
+    };
+  }, [host]);
+  return allowed;
+}
+
+/** The tab's log, live from session storage. */
+function useLog(tabId: number | null): LogEntry[] {
+  const [log, setLog] = useState<LogEntry[]>([]);
+  useEffect(() => {
+    setLog([]);
+    if (tabId === null) return;
+    const key = logKey(tabId);
+    let alive = true;
+    void chrome.storage.session.get(key).then((r) => alive && setLog((r[key] ?? []) as LogEntry[]));
+    const onStorage: StorageListener = (changes, area) => {
+      if (area === 'session' && changes[key]) setLog((changes[key].newValue ?? []) as LogEntry[]);
+    };
+    chrome.storage.onChanged.addListener(onStorage);
+    return () => {
+      alive = false;
+      chrome.storage.onChanged.removeListener(onStorage);
+    };
+  }, [tabId]);
+  return log;
+}
+
+function useNow(every: number): number {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), every);
+    return () => clearInterval(t);
+  }, [every]);
+  return now;
+}
+
+// ---- Copy and download -------------------------------------------------------------------------
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  }
+}
+
+function downloadText(text: string, fileName: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// ---- Pieces ----------------------------------------------------------------------------------
+
+function Logo() {
+  return (
+    <div class="logo" aria-hidden="true">
+      {Array.from({ length: 9 }, (_, i) => (
+        <i key={i} />
+      ))}
+    </div>
+  );
+}
+
+function StateCard(props: { title: string; text: string; children?: ComponentChildren }) {
+  return (
+    <section class="state" aria-live="polite">
+      <h2>{props.title}</h2>
+      <p>{props.text}</p>
+      {props.children}
+    </section>
+  );
+}
+
+function Facts({ group }: { group: PageGroup }) {
+  const f = pageFacts(group.entries);
+  return (
+    <section class="facts-wrap" aria-label="This page load">
+      <div class="facts">
+        <span class="dsi-fact">
+          Section <b>{f.sectionId ?? 'not seen yet'}</b>
+        </span>
+        {f.region && (
+          <span class="dsi-fact">
+            ID says <b>{f.region}</b>
+          </span>
+        )}
+        {f.hostRegions.length > 0 && (
+          <span class="dsi-fact">
+            Hosts <b>{f.hostRegions.join(', ')}</b>
+          </span>
+        )}
+        {f.context && (
+          <span class="dsi-fact">
+            Context <b>{f.context}</b>
+          </span>
+        )}
+        <span class="dsi-fact">
+          uia <b>{f.pageviews}</b>
+        </span>
+        <span class="dsi-fact">
+          dpx <b>{f.events}</b>
+        </span>
+        <span class="dsi-fact">
+          Choose <b>{f.chooses}</b>
+        </span>
+      </div>
+      {f.sectionId && (
+        <a class="admin-link" href={adminUrl(f.sectionId)} target="_blank" rel="noreferrer">
+          Open section {f.sectionId} in DY admin
+        </a>
+      )}
+    </section>
+  );
+}
+
+function Row({ e, group, open, onToggle }: { e: LogEntry; group: PageGroup; open: boolean; onToggle: () => void }) {
+  const s = summarize(e);
+  const tagClass = s.style === 'plain' ? 'dsi-tag' : `dsi-tag dsi-tag--${s.style}`;
+  return (
+    <li>
+      <button type="button" class="row" aria-expanded={open} onClick={onToggle}>
+        <time>{offsetLabel(e, group.page)}</time>
+        <span class={tagClass}>{s.tag}</span>
+        <span class="text">
+          {s.text}
+          {s.sub && <small>{s.sub}</small>}
+        </span>
+      </button>
+      {open && (
+        <div class="detail">
+          <pre class="dsi-code">{detailText(e)}</pre>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function PageSection(props: {
+  group: PageGroup;
+  number: number;
+  latest: boolean;
+  open: boolean;
+  onToggle: () => void;
+  filter: Filter;
+  openRows: Set<string>;
+  onToggleRow: (key: string) => void;
+}) {
+  const { group, number, latest, open, filter } = props;
+  const [showAll, setShowAll] = useState(false);
+  const rows = group.entries.filter((e) => !isNoise(e, filter === 'notes') && matchesFilter(e, filter));
+  const shown = showAll ? rows : rows.slice(0, ROW_LIMIT);
+  const label = group.page ? (latest ? 'Latest page' : `Page ${number}`) : 'Before a page load';
+  const where = group.page ? pathOf(group.page.url) : '';
+  return (
+    <section class="page">
+      <button type="button" class="page-head" aria-expanded={open} onClick={props.onToggle}>
+        <span class="dsi-label">{label}</span>
+        <span class="url">{where}</span>
+        <span class="count">
+          {group.page ? `${clock(group.page.t)} · ` : ''}
+          {rows.length}
+        </span>
+        <svg class="chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+      {open &&
+        (rows.length ? (
+          <>
+            <ul class="rows">
+              {shown.map((e, i) => {
+                const key = entryKey(e);
+                return (
+                  <Row
+                    key={`${key}#${i}`}
+                    e={e}
+                    group={group}
+                    open={props.openRows.has(key)}
+                    onToggle={() => props.onToggleRow(key)}
+                  />
+                );
+              })}
+            </ul>
+            {rows.length > shown.length && (
+              <button type="button" class="btn" onClick={() => setShowAll(true)}>
+                Show all {rows.length} rows
+              </button>
+            )}
+          </>
+        ) : (
+          <p class="empty">Nothing for this filter on this page yet.</p>
+        ))}
+    </section>
+  );
+}
+
+// ---- The panel -------------------------------------------------------------------------------
+
+function App() {
+  const windowId = useWindowId();
+  const tab = useActiveTab(windowId);
+  const host = tab?.url ? hostOf(tab.url) : null;
+  const site = host ? siteOf(host) : null;
+  const allowed = useAllowed(host);
+  const log = useLog(tab?.tabId ?? null);
+  const now = useNow(2000);
+
+  const [filter, setFilter] = useState<Filter>('all');
+  const [openRows, setOpenRows] = useState<Set<string>>(new Set());
+  const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
+  const [status, setStatus] = useState('');
+  const [selector, setSelector] = useState('');
+
+  const groups = useMemo(() => groupByPage(log), [log]);
+  const state = panelState(host, allowed, groups, now);
+  const latest = groups.length ? groups[groups.length - 1] : null;
+  const counts = useMemo(() => {
+    const c: Record<Filter, number> = { all: 0, dy: 0, cookies: 0, notes: 0 };
+    for (const e of log) {
+      if (e.k === 'page') continue;
+      for (const f of FILTERS) if (!isNoise(e, f.id === 'notes') && matchesFilter(e, f.id)) c[f.id]++;
+    }
+    return c;
+  }, [log]);
+
+  useEffect(() => {
+    if (!status) return;
+    const t = setTimeout(() => setStatus(''), 6000);
+    return () => clearTimeout(t);
+  }, [status]);
+
+  function toggleRow(key: string): void {
+    setOpenRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  async function allowAndReload(): Promise<void> {
+    if (!host || !tab) return;
+    // Called straight from the click: Chrome only shows its prompt during a user gesture.
+    const ok = await chrome.permissions.request({ origins: sitePatterns(host) }).catch(() => false);
+    if (!ok) {
+      setStatus(`Not allowed on ${site}. Nothing was changed.`);
+      return;
+    }
+    await send<boolean>({ type: 'sync' }).catch(() => false);
+    await chrome.tabs.reload(tab.tabId);
+  }
+
+  async function reload(): Promise<void> {
+    if (!tab) return;
+    await send<boolean>({ type: 'sync' }).catch(() => false);
+    await chrome.tabs.reload(tab.tabId);
+  }
+
+  async function clear(): Promise<void> {
+    if (!tab) return;
+    await send<boolean>({ type: 'clear', tabId: tab.tabId }).catch(() => false);
+    setOpenRows(new Set());
+    setStatus('Log cleared for this tab.');
+  }
+
+  async function copy(): Promise<void> {
+    const ok = await copyText(exportText(VERSION, tab?.url ?? null, log));
+    setStatus(ok ? `Copied ${log.length} entries as JSON.` : 'Copy failed. Use Download instead.');
+  }
+
+  function download(): void {
+    downloadText(exportText(VERSION, tab?.url ?? null, log), exportFileName(site));
+    setStatus('Saved the log to your Downloads folder.');
+  }
+
+  async function removeAccess(): Promise<void> {
+    if (!host) return;
+    const ok = await chrome.permissions.remove({ origins: sitePatterns(host) }).catch(() => false);
+    setStatus(ok ? `${NAME} no longer runs on ${site}.` : `Couldn't remove access to ${site}.`);
+  }
+
+  async function clickTest(ev: Event): Promise<void> {
+    ev.preventDefault();
+    const sel = selector.trim();
+    if (!tab || !sel) return;
+    const r = await send<ClickTestResult>({ type: 'click-test', tabId: tab.tabId, selector: sel }).catch(
+      (e: unknown): ClickTestResult => ({ found: false, error: String(e) }),
+    );
+    setStatus(
+      r.found
+        ? `Clicked ${r.tag}${r.text ? ` "${r.text}"` : ''}. Watch the log for the DY event that should follow.`
+        : r.error
+          ? `Couldn't click: ${r.error}`
+          : `Nothing on the page matches ${sel}.`,
+    );
+  }
+
+  const ordered = [...groups].reverse();
+
+  return (
+    <div class="app">
+      <header class="head">
+        <Logo />
+        <div class="site">
+          <h1>{site ?? NAME}</h1>
+          <span>{site ? `${NAME} · spike ${VERSION}` : `Spike ${VERSION}`}</span>
+        </div>
+        {state === 'watching' && <span class="dsi-live">Watching</span>}
+      </header>
+
+      {state === 'no-site' && (
+        <StateCard
+          title="Open a customer site"
+          text={`Go to the site you want to inspect and click the ${NAME} icon in the toolbar. The panel follows the tab you're on.`}
+        />
+      )}
+
+      {state === 'ask' && site && (
+        <StateCard
+          title={`Allow on ${site}?`}
+          text={`It reads DY's requests, the DY cookies and the page's DY settings on ${site}${site.includes('.') && !/^[\d.]+$/.test(site) ? ' and its subdomains' : ''}. It watches only, and nothing leaves this browser. Chrome will ask you to confirm, then the page reloads so the watcher starts before DY's script.`}
+        >
+          <button type="button" class="btn btn--primary" onClick={() => void allowAndReload()}>
+            Allow on {site} and reload
+          </button>
+        </StateCard>
+      )}
+
+      {state === 'reload' && (
+        <StateCard
+          title="Reload to start watching"
+          text="The watcher has to start before DY's script, so it needs a fresh page load. If this keeps showing after a reload, the watcher can't run on this page: export the log and send it over."
+        >
+          <button type="button" class="btn btn--primary" onClick={() => void reload()}>
+            Reload the page
+          </button>
+        </StateCard>
+      )}
+
+      {latest && state === 'watching' && <Facts group={latest} />}
+
+      {log.length > 0 && (
+        <>
+          <div class="filters" role="group" aria-label="Show">
+            {FILTERS.map((f) => (
+              <button
+                type="button"
+                key={f.id}
+                class="dsi-filter"
+                aria-pressed={filter === f.id}
+                onClick={() => setFilter(f.id)}
+              >
+                {f.label} <span class="dsi-mono">{counts[f.id]}</span>
+              </button>
+            ))}
+          </div>
+
+          <div class="pages">
+            {ordered.map((g, i) => {
+              const key = groupKey(g);
+              return (
+                <PageSection
+                  key={key}
+                  group={g}
+                  number={groups.length - i}
+                  latest={i === 0}
+                  open={pageOpen.get(key) ?? i === 0}
+                  onToggle={() => setPageOpen((prev) => new Map(prev).set(key, !(prev.get(key) ?? i === 0)))}
+                  filter={filter}
+                  openRows={openRows}
+                  onToggleRow={toggleRow}
+                />
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {state === 'watching' && log.length === 0 && <p class="empty">Waiting for the page to load…</p>}
+
+      <footer class="foot">
+        <p class="note status" role="status">
+          {status}
+        </p>
+        {log.length > 0 && (
+          <div class="actions">
+            <button type="button" class="btn" onClick={() => void copy()}>
+              Copy log
+            </button>
+            <button type="button" class="btn" onClick={download}>
+              Download log
+            </button>
+            <button type="button" class="btn" onClick={() => void clear()}>
+              Clear log
+            </button>
+          </div>
+        )}
+        {allowed && state !== 'no-site' && (
+          <details class="experiments">
+            <summary>Spike test: a scripted click</summary>
+            <p class="note">
+              Clicks the first element that matches a CSS selector, to learn whether this site accepts clicks from the
+              extension (the re-check will need them). Then look for the DY event in the log.
+            </p>
+            <form class="click-test" onSubmit={(ev) => void clickTest(ev)}>
+              <label for="selector">CSS selector</label>
+              <input
+                id="selector"
+                value={selector}
+                placeholder="button.add-to-cart"
+                spellcheck={false}
+                autocomplete="off"
+                onInput={(ev) => setSelector((ev.target as HTMLInputElement).value)}
+              />
+              <button type="submit" class="btn">
+                Click it
+              </button>
+            </form>
+          </details>
+        )}
+        <p class="note">
+          Watches only. The log stays in this browser and is cleared when the tab closes.
+          {allowed && site && (
+            <>
+              {' '}
+              <button type="button" class="link" onClick={() => void removeAccess()}>
+                Stop running on {site}
+              </button>
+            </>
+          )}
+        </p>
+      </footer>
+    </div>
+  );
+}
+
+render(<App />, document.getElementById('app')!);

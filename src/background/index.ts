@@ -1,0 +1,388 @@
+// Background worker: watches DY requests and the customer site's DY cookies, keeps each tab's
+// log in session storage, and carries messages between the panel and the page.
+// It never calls DY or any other API itself.
+
+import { decodeRequestBody, parseSetCookie, queryParams, type WebRequestBody } from '../shared/decode.ts';
+import { classifyDyUrl, isDyHostPattern, isDyName } from '../shared/dy.ts';
+import {
+  appendEntries,
+  logKey,
+  patchEntry,
+  type CookieInfo,
+  type LogEntry,
+} from '../shared/log.ts';
+import { targetKey, type ClickTestResult, type ToBackground, type WatcherNote } from '../shared/messages.ts';
+import { hostOf, hostOnSite, patternSite, siteOf } from '../shared/site.ts';
+
+// ---------------------------------------------------------------------------------------------
+// State that has to survive the worker being stopped lives in session storage.
+
+/** The page each watched tab is on: tabId -> page URL. */
+let tabPages = new Map<number, string>();
+/** Sites the TAM has allowed (example.com covers its subdomains), and the patterns granted for them. */
+let allowed = new Set<string>();
+let allowedPatterns: string[] = [];
+
+async function loadAllowed(): Promise<void> {
+  const { origins = [] } = await chrome.permissions.getAll();
+  allowedPatterns = origins.filter((p) => !isDyHostPattern(p) && patternSite(p) !== null);
+  allowed = new Set(allowedPatterns.map(patternSite).filter((s): s is string => !!s));
+}
+
+async function init(): Promise<void> {
+  const saved = await chrome.storage.session.get('tabPages');
+  const entries = (saved.tabPages ?? []) as Array<[number, string]>;
+  tabPages = new Map(entries);
+  await loadAllowed();
+}
+
+const ready = init();
+
+function saveTabPages(): void {
+  void chrome.storage.session.set({ tabPages: [...tabPages.entries()] });
+}
+
+function isAllowedUrl(url: string | undefined): boolean {
+  const host = url ? hostOf(url) : null;
+  if (!host) return false;
+  for (const site of allowed) if (hostOnSite(host, site)) return true;
+  return false;
+}
+
+/** The page a request belongs to, if that tab is on a site the TAM allowed. */
+function watchedPage(tabId: number, initiator?: string): string | null {
+  if (tabId < 0) return null;
+  const page = tabPages.get(tabId);
+  if (page && isAllowedUrl(page)) return page;
+  if (initiator && isAllowedUrl(initiator)) return initiator;
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Writing the log. Entries are buffered briefly and written in one go, one write at a time.
+
+const pending = new Map<number, LogEntry[]>();
+const pendingPatches = new Map<number, Array<{ id: string; patch: Record<string, unknown> }>>();
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
+let flushing: Promise<void> = Promise.resolve();
+
+function push(tabId: number, entry: LogEntry): void {
+  const list = pending.get(tabId) ?? [];
+  list.push(entry);
+  pending.set(tabId, list);
+  schedule();
+}
+
+function patch(tabId: number, id: string, p: Record<string, unknown>): void {
+  // Still waiting to be written? Change it in place.
+  if (patchEntry(pending.get(tabId) ?? [], id, p)) return;
+  const list = pendingPatches.get(tabId) ?? [];
+  list.push({ id, patch: p });
+  pendingPatches.set(tabId, list);
+  schedule();
+}
+
+function schedule(): void {
+  if (flushTimer === undefined) flushTimer = setTimeout(() => {
+    flushTimer = undefined;
+    flushing = flushing.then(flush, flush);
+  }, 250);
+}
+
+async function flush(): Promise<void> {
+  const tabs = new Set([...pending.keys(), ...pendingPatches.keys()]);
+  for (const tabId of tabs) {
+    const add = pending.get(tabId) ?? [];
+    const patches = pendingPatches.get(tabId) ?? [];
+    pending.delete(tabId);
+    pendingPatches.delete(tabId);
+    const key = logKey(tabId);
+    const current = ((await chrome.storage.session.get(key))[key] ?? []) as LogEntry[];
+    let next = appendEntries(current, add);
+    for (const { id, patch: p } of patches) patchEntry(next, id, p);
+    try {
+      await chrome.storage.session.set({ [key]: next });
+    } catch {
+      // Over the 10 MB session quota: keep the newer half of the journey.
+      next = next.slice(Math.floor(next.length / 2));
+      await chrome.storage.session.set({ [key]: next }).catch(() => undefined);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The toolbar button opens the panel and tells it which tab to inspect.
+
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
+  void syncContentScripts();
+});
+chrome.runtime.onStartup.addListener(() => void syncContentScripts());
+
+chrome.action.onClicked.addListener((tab) => {
+  // Open first, while Chrome still counts this as the TAM's click.
+  void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => undefined);
+  if (tab.id !== undefined && tab.url) {
+    void chrome.storage.session.set({ [targetKey(tab.windowId)]: { tabId: tab.id, url: tab.url, at: Date.now() } });
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The watcher and bridge run only on sites the TAM allowed, from before any page script.
+
+let syncing: Promise<void> = Promise.resolve();
+
+/** One sync at a time, so two quick permission changes can't register the scripts twice. */
+function syncContentScripts(): Promise<void> {
+  syncing = syncing.then(doSync).catch((e: unknown) => console.warn('Implementation Atomiser: script sync failed', e));
+  return syncing;
+}
+
+async function doSync(): Promise<void> {
+  await loadAllowed();
+  const matches = allowedPatterns;
+  const existing = await chrome.scripting.getRegisteredContentScripts();
+  const ids = existing.map((s) => s.id);
+  if (!matches.length) {
+    if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
+    return;
+  }
+  const scripts: chrome.scripting.RegisteredContentScript[] = [
+    { id: 'ia-watcher', matches, js: ['watcher.js'], runAt: 'document_start', world: 'MAIN', allFrames: false, persistAcrossSessions: true },
+    { id: 'ia-bridge', matches, js: ['bridge.js'], runAt: 'document_start', allFrames: false, persistAcrossSessions: true },
+  ];
+  if (ids.includes('ia-watcher') && ids.includes('ia-bridge')) {
+    await chrome.scripting.updateContentScripts(scripts);
+  } else {
+    if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
+    await chrome.scripting.registerContentScripts(scripts);
+  }
+}
+
+chrome.permissions.onAdded.addListener(() => void syncContentScripts());
+chrome.permissions.onRemoved.addListener(() => void syncContentScripts());
+void ready.then(syncContentScripts);
+
+// ---------------------------------------------------------------------------------------------
+// Requests. Chrome only reports a request when the extension may see both the host called and
+// the page that called it, so sites the TAM never allowed stay invisible.
+
+const ALL: chrome.webRequest.RequestFilter = { urls: ['<all_urls>'] };
+
+function headerValues(headers: chrome.webRequest.HttpHeader[] | undefined, name: string): string[] {
+  return (headers ?? []).filter((h) => h.name.toLowerCase() === name).map((h) => h.value ?? '');
+}
+
+function cookieNames(headers: chrome.webRequest.HttpHeader[] | undefined): string[] {
+  return headerValues(headers, 'cookie')
+    .flatMap((v) => v.split(';'))
+    .map((c) => c.split('=')[0].trim())
+    .filter(Boolean);
+}
+
+chrome.webRequest.onBeforeRequest.addListener(
+  (details): undefined => {
+    // Decode now: the body's bytes are only lent to this listener.
+    const info = classifyDyUrl(details.url);
+    const body = info ? decodeRequestBody(details.requestBody as WebRequestBody | undefined) : null;
+    void (async () => {
+      await ready;
+      if (details.type === 'main_frame' && details.tabId >= 0) {
+        if (isAllowedUrl(details.url)) {
+          tabPages.set(details.tabId, details.url);
+          push(details.tabId, { k: 'page', t: details.timeStamp, id: details.requestId, url: details.url, sentDyCookies: [] });
+        } else {
+          tabPages.delete(details.tabId);
+        }
+        saveTabPages();
+        return;
+      }
+      if (!info || !watchedPage(details.tabId, details.initiator)) return;
+      push(details.tabId, {
+        k: 'dy',
+        t: details.timeStamp,
+        id: details.requestId,
+        url: details.url,
+        method: details.method,
+        kind: info.kind,
+        host: info.host,
+        path: info.path,
+        region: info.region,
+        type: details.type,
+        params: queryParams(details.url),
+        body,
+      });
+    })();
+  },
+  ALL,
+  ['requestBody'],
+);
+
+chrome.webRequest.onSendHeaders.addListener(
+  (details) => {
+    void (async () => {
+      await ready;
+      if (details.type === 'main_frame') {
+        if (details.tabId >= 0 && isAllowedUrl(details.url)) {
+          patch(details.tabId, details.requestId, { sentDyCookies: cookieNames(details.requestHeaders).filter(isDyName) });
+        }
+        return;
+      }
+      if (!classifyDyUrl(details.url) || !watchedPage(details.tabId, details.initiator)) return;
+      const sent = cookieNames(details.requestHeaders);
+      if (sent.length) patch(details.tabId, details.requestId, { sentCookies: sent });
+    })();
+  },
+  ALL,
+  ['requestHeaders', 'extraHeaders'],
+);
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (details): undefined => {
+    void (async () => {
+      await ready;
+      const page = watchedPage(details.tabId, details.initiator);
+      if (!page && !(details.type === 'main_frame' && isAllowedUrl(details.url))) return;
+      const cookies = headerValues(details.responseHeaders, 'set-cookie')
+        .flatMap((v) => v.split('\n'))
+        .map(parseSetCookie)
+        .filter((c): c is NonNullable<typeof c> => !!c);
+      if (classifyDyUrl(details.url)) {
+        if (cookies.length) patch(details.tabId, details.requestId, { setCookies: cookies });
+        return;
+      }
+      // The customer's own responses: only DY cookies, and only from the same site as the page.
+      const dyCookies = cookies.filter((c) => isDyName(c.name));
+      if (!dyCookies.length) return;
+      const pageHost = new URL(page ?? details.url).hostname;
+      if (siteOf(new URL(details.url).hostname) !== siteOf(pageHost)) return;
+      push(details.tabId, {
+        k: 'site-set-cookie',
+        t: details.timeStamp,
+        url: details.url,
+        type: details.type,
+        status: details.statusCode,
+        cookies: dyCookies,
+      });
+    })();
+  },
+  ALL,
+  ['responseHeaders', 'extraHeaders'],
+);
+
+chrome.webRequest.onCompleted.addListener(
+  (details) => {
+    void (async () => {
+      await ready;
+      if (!classifyDyUrl(details.url) || !watchedPage(details.tabId, details.initiator)) return;
+      patch(details.tabId, details.requestId, { status: details.statusCode, fromCache: details.fromCache, tEnd: details.timeStamp });
+    })();
+  },
+  ALL,
+);
+
+chrome.webRequest.onErrorOccurred.addListener(
+  (details) => {
+    void (async () => {
+      await ready;
+      if (!classifyDyUrl(details.url) || !watchedPage(details.tabId, details.initiator)) return;
+      patch(details.tabId, details.requestId, { error: details.error, tEnd: details.timeStamp });
+    })();
+  },
+  ALL,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Cookies: a snapshot of the DY cookies once a page has loaded, and every change after that.
+
+function toInfo(c: chrome.cookies.Cookie): CookieInfo {
+  return {
+    name: c.name,
+    value: c.value,
+    domain: c.domain,
+    path: c.path,
+    secure: c.secure,
+    httpOnly: c.httpOnly,
+    sameSite: c.sameSite,
+    session: c.session,
+    expirationDate: c.expirationDate,
+  };
+}
+
+async function snapshotCookies(tabId: number, url: string): Promise<void> {
+  if (!isAllowedUrl(url)) return;
+  const all = await chrome.cookies.getAll({ url }).catch(() => [] as chrome.cookies.Cookie[]);
+  push(tabId, { k: 'cookies', t: Date.now(), url, cookies: all.filter((c) => isDyName(c.name)).map(toInfo) });
+}
+
+chrome.cookies.onChanged.addListener((change) => {
+  if (!isDyName(change.cookie.name)) return;
+  // Chrome reports an overwrite as a removal followed by the new value: the new value is enough.
+  if (change.removed && change.cause === 'overwrite') return;
+  void (async () => {
+    await ready;
+    const domain = change.cookie.domain.replace(/^\./, '');
+    for (const [tabId, page] of tabPages) {
+      if (!isAllowedUrl(page)) continue;
+      const host = new URL(page).hostname;
+      if (siteOf(host) !== siteOf(domain)) continue;
+      push(tabId, { k: 'cookie-change', t: Date.now(), cookie: toInfo(change.cookie), removed: change.removed, cause: change.cause });
+    }
+  })();
+});
+
+// ---------------------------------------------------------------------------------------------
+// Messages from the bridge and the panel.
+
+chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) => {
+  if (msg.type === 'notes') {
+    const tabId = sender.tab?.id;
+    if (tabId === undefined) return;
+    void (async () => {
+      await ready;
+      if (sender.tab?.url && isAllowedUrl(sender.tab.url) && !tabPages.has(tabId)) {
+        tabPages.set(tabId, sender.tab.url);
+        saveTabPages();
+      }
+      for (const n of msg.notes as WatcherNote[]) {
+        push(tabId, { k: 'note', t: n.t, url: n.url, kind: n.kind, data: n.data });
+        if (n.kind === 'load') {
+          void snapshotCookies(tabId, n.url);
+          setTimeout(() => void snapshotCookies(tabId, n.url), 4000);
+        }
+      }
+    })();
+    return;
+  }
+  if (msg.type === 'sync') {
+    // The panel waits for this before reloading a newly allowed page, so the watcher is in place.
+    void syncContentScripts().then(() => sendResponse(true));
+    return true;
+  }
+  if (msg.type === 'clear') {
+    pending.delete(msg.tabId);
+    pendingPatches.delete(msg.tabId);
+    void chrome.storage.session.remove(logKey(msg.tabId)).then(() => sendResponse(true));
+    return true;
+  }
+  if (msg.type === 'click-test') {
+    void chrome.tabs
+      .sendMessage(msg.tabId, { type: 'click-test', selector: msg.selector })
+      .then((result: ClickTestResult) => result)
+      .catch((e: unknown): ClickTestResult => ({ found: false, error: String(e) }))
+      .then((result) => {
+        push(msg.tabId, { k: 'note', t: Date.now(), url: tabPages.get(msg.tabId) ?? '', kind: 'click-test', data: { selector: msg.selector, ...result } });
+        sendResponse(result);
+      });
+    return true;
+  }
+  return;
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  pending.delete(tabId);
+  pendingPatches.delete(tabId);
+  tabPages.delete(tabId);
+  saveTabPages();
+  void chrome.storage.session.remove(logKey(tabId));
+});

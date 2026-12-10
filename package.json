@@ -1,0 +1,25 @@
+{
+  "name": "implementation_atomiser",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Implementation Atomiser: a Chrome side panel that shows how Dynamic Yield runs on a site. Internal tool for DY TAMs.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "preact": "^10.29.8"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

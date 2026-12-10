@@ -1,0 +1,333 @@
+// Page watcher. Runs in the page's own context, before any page script, only on sites the TAM
+// allowed. It notes when the context, consent and each DY script arrive, and watches fetch, XHR,
+// sendBeacon and cookie writes. It changes nothing the page sees: every hook passes straight
+// through to the original, and nothing here may throw into the page.
+
+import { isDyHost, isDyName } from '../shared/dy.ts';
+import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared/messages.ts';
+
+(() => {
+  const w = window as unknown as Record<string, unknown>;
+  if (w[CHANNEL]) return;
+  try {
+    Object.defineProperty(window, CHANNEL, { value: true });
+  } catch {
+    return;
+  }
+
+  const MAX_RESPONSE = 32 * 1024;
+  const timeOrigin = performance.timeOrigin;
+  const now = (): number => timeOrigin + performance.now();
+
+  // ---- Sending notes to the bridge, which may start after this script. ----------------------
+  const queue: WatcherNote[] = [];
+  let bridgeReady = false;
+
+  function clone(value: unknown): unknown {
+    try {
+      return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    } catch {
+      return String(value);
+    }
+  }
+
+  // Keep our own references, in case the page replaces these later.
+  const dispatch = EventTarget.prototype.dispatchEvent;
+  const Custom = CustomEvent;
+  const stringify = JSON.stringify;
+  function send(note: WatcherNote): void {
+    try {
+      dispatch.call(document, new Custom(EV_NOTE, { detail: stringify(note) }));
+    } catch {
+      // never throw into the page
+    }
+  }
+
+  function note(kind: string, data: unknown): void {
+    const n: WatcherNote = { kind, t: now(), url: location.href, data: clone(data) };
+    if (bridgeReady) send(n);
+    else queue.push(n);
+  }
+
+  document.addEventListener(EV_HELLO, () => {
+    bridgeReady = true;
+    for (const n of queue.splice(0)) send(n);
+  });
+  dispatch.call(document, new Custom(EV_PING));
+
+  note('start', { timeOrigin, readyState: document.readyState, referrer: document.referrer });
+
+  /** Where a write came from: the first script URLs on the stack that aren't this watcher. */
+  function callers(): string[] {
+    const stack = new Error().stack ?? '';
+    const urls = stack.match(/(https?:\/\/[^\s)]+?):\d+:\d+/g) ?? [];
+    return urls.filter((u) => !u.startsWith('chrome-extension://')).slice(0, 3);
+  }
+
+  // ---- DY object, context and consent ---------------------------------------------------------
+  function watchProp(obj: Record<string, unknown>, prop: string, kind: string): void {
+    const d = Object.getOwnPropertyDescriptor(obj, prop);
+    if (d && !d.configurable) return;
+    let value: unknown = d ? (d.get ? d.get.call(obj) : d.value) : undefined;
+    if (value !== undefined) note(kind, { value, how: 'already set' });
+    try {
+      Object.defineProperty(obj, prop, {
+        configurable: true,
+        enumerable: true,
+        get: () => value,
+        set: (v: unknown) => {
+          value = v;
+          note(kind, { value: v, by: callers() });
+        },
+      });
+    } catch {
+      // Leave the object as it was.
+    }
+  }
+
+  const instrumented = new WeakSet<object>();
+  function instrumentDY(obj: unknown): void {
+    if (!obj || typeof obj !== 'object' || instrumented.has(obj)) return;
+    instrumented.add(obj);
+    const o = obj as Record<string, unknown>;
+    watchProp(o, 'recommendationContext', 'context');
+    watchProp(o, 'userActiveConsent', 'consent');
+  }
+
+  try {
+    const d = Object.getOwnPropertyDescriptor(window, 'DY');
+    if (!d || d.configurable) {
+      let dy: unknown = d ? (d.get ? d.get.call(window) : d.value) : undefined;
+      if (dy !== undefined) {
+        note('dy-object', { how: 'already set' });
+        instrumentDY(dy);
+      }
+      Object.defineProperty(window, 'DY', {
+        configurable: true,
+        enumerable: true,
+        get: () => dy,
+        set: (v: unknown) => {
+          const how = dy === undefined ? 'created' : v === dy ? 'set again (same object)' : 'replaced';
+          dy = v;
+          note('dy-object', { how, by: callers() });
+          instrumentDY(v);
+        },
+      });
+    }
+  } catch {
+    // Fall back to polling below.
+  }
+
+  // Contexts can also change in place, which no setter sees, so compare now and then.
+  let lastContext = '';
+  let lastConsent = '';
+  function poll(): void {
+    try {
+      const dy = w.DY as Record<string, unknown> | undefined;
+      const ctx = JSON.stringify(dy?.recommendationContext ?? null);
+      if (ctx !== lastContext) {
+        if (lastContext) note('context-changed', { value: dy?.recommendationContext });
+        lastContext = ctx;
+      }
+      const consent = JSON.stringify(dy?.userActiveConsent ?? null);
+      if (consent !== lastConsent) {
+        if (lastConsent) note('consent-changed', { value: dy?.userActiveConsent });
+        lastConsent = consent;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  setInterval(poll, 500);
+
+  // ---- Script tags, preconnects and their timing ---------------------------------------------
+  function dyUrl(url: string): boolean {
+    try {
+      return isDyHost(new URL(url, location.href).hostname);
+    } catch {
+      return false;
+    }
+  }
+
+  function inspectNode(node: Node): void {
+    if (node instanceof HTMLScriptElement) {
+      if (!node.src || !dyUrl(node.src)) return;
+      const head = document.head;
+      note('script-tag', {
+        src: node.src,
+        async: node.async,
+        defer: node.defer,
+        type: node.type,
+        inHead: !!head && node.parentNode === head,
+        headIndex: head ? Array.prototype.indexOf.call(head.children, node) : -1,
+        headCount: head ? head.children.length : 0,
+        by: callers(),
+      });
+      node.addEventListener('load', () => note('script-load', { src: node.src }));
+      node.addEventListener('error', () => note('script-error', { src: node.src }));
+    } else if (node instanceof HTMLLinkElement) {
+      const rel = (node.rel || '').toLowerCase();
+      if ((rel.includes('preconnect') || rel.includes('dns-prefetch') || rel.includes('preload')) && dyUrl(node.href)) {
+        note('link', { rel, href: node.href, inHead: node.parentNode === document.head });
+      }
+    }
+  }
+
+  new MutationObserver((records) => {
+    for (const r of records) for (const n of r.addedNodes) inspectNode(n);
+  }).observe(document, { childList: true, subtree: true });
+
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries() as PerformanceResourceTiming[]) {
+        if (!dyUrl(e.name)) continue;
+        note('resource', {
+          url: e.name,
+          initiatorType: e.initiatorType,
+          startTime: Math.round(e.startTime),
+          responseEnd: Math.round(e.responseEnd),
+          transferSize: e.transferSize,
+        });
+      }
+    }).observe({ type: 'resource', buffered: true });
+  } catch {
+    // Older Chrome: timings come from webRequest instead.
+  }
+
+  document.addEventListener('DOMContentLoaded', () => note('dom-ready', {}), { once: true });
+  window.addEventListener('load', () => {
+    poll();
+    const dy = w.DY as Record<string, unknown> | undefined;
+    note('load', { hasDY: !!dy, hasDYO: !!w.DYO, dyKeys: dy ? Object.keys(dy).slice(0, 40) : [] });
+  }, { once: true });
+
+  // ---- URL changes on single-page sites ------------------------------------------------------
+  for (const method of ['pushState', 'replaceState'] as const) {
+    const original = history[method];
+    history[method] = function (this: History, ...args: Parameters<History['pushState']>) {
+      const result = original.apply(this, args);
+      note('url-change', { how: method, url: location.href });
+      return result;
+    };
+  }
+  window.addEventListener('popstate', () => note('url-change', { how: 'popstate', url: location.href }));
+
+  // ---- fetch, XHR and sendBeacon to DY hosts ------------------------------------------------
+  function bodyText(body: unknown): string | null {
+    if (body == null) return null;
+    if (typeof body === 'string') return body;
+    if (body instanceof URLSearchParams) return body.toString();
+    if (body instanceof FormData) {
+      const parts: string[] = [];
+      body.forEach((v, k) => parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(typeof v === 'string' ? v : '[file]')}`));
+      return parts.join('&');
+    }
+    if (body instanceof Blob) return `[Blob ${body.type || 'no type'}, ${body.size} bytes]`;
+    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return `[binary, ${(body as ArrayBuffer).byteLength} bytes]`;
+    return String(body);
+  }
+
+  function cut(text: string): string {
+    return text.length > MAX_RESPONSE ? `${text.slice(0, MAX_RESPONSE)}… (cut)` : text;
+  }
+
+  const originalFetch = window.fetch;
+  window.fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const promise = originalFetch.call(this, input, init);
+    try {
+      const url = input instanceof Request ? input.url : String(input);
+      if (dyUrl(url)) {
+        const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        const started = now();
+        note('fetch', { url, method, body: bodyText(init?.body) });
+        promise.then(
+          (res) => {
+            const copy = res.clone();
+            copy.text().then(
+              (text) => note('fetch-response', { url, method, status: res.status, ms: Math.round(now() - started), body: cut(text) }),
+              () => note('fetch-response', { url, method, status: res.status }),
+            );
+          },
+          (err: unknown) => note('fetch-error', { url, method, error: String(err) }),
+        );
+      }
+    } catch {
+      // never break the page's fetch
+    }
+    return promise;
+  } as typeof window.fetch;
+
+  const xhrInfo = new WeakMap<XMLHttpRequest, { method: string; url: string }>();
+  const originalOpen = XMLHttpRequest.prototype.open;
+  const originalSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
+    try {
+      xhrInfo.set(this, { method: String(method).toUpperCase(), url: new URL(String(url), location.href).href });
+    } catch {
+      // ignore
+    }
+    return (originalOpen as (...a: unknown[]) => void).call(this, method, url, ...rest);
+  } as typeof XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
+    try {
+      const info = xhrInfo.get(this);
+      if (info && dyUrl(info.url)) {
+        const started = now();
+        note('xhr', { ...info, body: bodyText(body) });
+        this.addEventListener('loadend', () => {
+          let text = '';
+          try {
+            text = this.responseType === '' || this.responseType === 'text' ? this.responseText : `[${this.responseType}]`;
+          } catch {
+            text = '';
+          }
+          note('xhr-response', { ...info, status: this.status, ms: Math.round(now() - started), body: cut(text) });
+        });
+      }
+    } catch {
+      // ignore
+    }
+    return originalSend.call(this, body);
+  };
+
+  if (navigator.sendBeacon) {
+    const originalBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = (url: string | URL, data?: BodyInit | null): boolean => {
+      const ok = originalBeacon(url, data);
+      try {
+        const href = new URL(String(url), location.href).href;
+        if (dyUrl(href)) note('beacon', { url: href, queued: ok, body: bodyText(data) });
+      } catch {
+        // ignore
+      }
+      return ok;
+    };
+  }
+
+  // ---- Cookie writes by page scripts ----------------------------------------------------------
+  try {
+    const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+    if (desc?.get && desc.set) {
+      const get = desc.get;
+      const set = desc.set;
+      Object.defineProperty(document, 'cookie', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return get.call(document);
+        },
+        set(v: string) {
+          try {
+            const name = String(v).split('=')[0].trim();
+            if (isDyName(name)) note('cookie-write', { raw: String(v), by: callers() });
+          } catch {
+            // ignore
+          }
+          set.call(document, v);
+        },
+      });
+    }
+  } catch {
+    // ignore
+  }
+})();
