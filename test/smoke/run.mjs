@@ -196,6 +196,10 @@ try {
   check(ctxState('Same SKU as the Add to Cart on this page') === 'differs' && text.includes('Add to Cart sent productId SKU-2, but the context said SKU-123.'),
     `Context: the SKU-2 adds differ from the product page's SKU (${ctxChecks.map((c) => c.join('=')).join(', ')})`);
   check(ctxState('DY received the context the page set') === 'ok' && ctxState('type is a DY page type, in capitals') === 'ok' && ctxState('data is an array with one SKU') === 'ok', 'Context format and page view as expected');
+  // An ok check keeps its detail folded: read it from the row.
+  const orderDetail = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).first().locator('.check-detail').textContent();
+  check(ctxState('Reached DY before the next page context') === 'ok' && /DY got (it|each) while PRODUCT · SKU-123 was the latest page context\./.test(orderDetail ?? ''),
+    `Context: the adds reached DY while the product context was the latest (${orderDetail})`);
   check(text.includes('This SKU was opened from Clothing › Socks') && (await panel.locator('.node--current').innerText().catch(() => '')).includes('Socks'), 'Category map: SKU-123 under Clothing › Socks');
   check(text.includes('Home › Socks › Merino socks') && text.includes('en-GB'), "Reference: the page's breadcrumb and html lang");
   check(/CATEGORY\s+Clothing › Socks/.test(text) && /PRODUCT\s+SKU-123/.test(text), 'Context changes list the category page and the product page');
@@ -218,7 +222,9 @@ try {
   const leavingDetail = await panel.locator('.ev-row-wrap', { hasText: 'Leaving' }).first().locator('.ev-detail').innerText().catch(() => '');
   check(evRow('Leaving')?.[2] === 'differs' && leavingDetail.includes('Not delivered: net::ERR_CONNECTION_REFUSED'), `Events: the custom Leaving event from the category page, refused here (${evRow('Leaving')?.join(' / ')})`);
   await panel.locator('.ev-row', { hasText: 'Leaving' }).first().click();
-  check(text.includes('Sync Cart on every page load') && text.includes('The same currency on every revenue event'), 'Events: checks across the visit');
+  const visitOrder = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).first().locator('.check-detail').textContent();
+  check(text.includes('Sync Cart on every page load') && text.includes('The same currency on every revenue event') && visitOrder === 'All 2 Add to Cart events reached DY before the next page context.',
+    `Events: checks across the visit, the Add to Cart order among them (${visitOrder})`);
   await panel.locator('.ev-row', { hasText: 'productId SKU-123' }).first().click();
   await wait(200);
   const detailText = await panel.locator('.ev-detail').first().innerText();
@@ -297,6 +303,12 @@ try {
   for (const kind of ['start', 'context', 'consent', 'script-tag', 'fetch-response', 'load']) {
     check(has((e) => e.k === 'note' && e.kind === kind) >= 1, `page note: ${kind}`);
   }
+  // Each batch of notes arrives with the page's clock against the browser's, and its page document.
+  const pageNotes = log.filter((e) => e.k === 'note' && e.kind !== 'click-test');
+  const leads = pageNotes.map((e) => e.cs);
+  const docsSeen = new Set(pageNotes.map((e) => e.doc));
+  check(leads.every((x) => typeof x === 'number' && Math.abs(x) < 1000) && pageNotes.every((e) => typeof e.doc === 'string') && docsSeen.size >= 2,
+    `notes carry the page clock's lead and their page document (leads ${Math.min(...leads)} to ${Math.max(...leads)} ms, ${docsSeen.size} documents)`);
   const startT = productEntries.find((e) => e.k === 'note' && e.kind === 'start')?.t ?? Infinity;
   const tagT = productEntries.find((e) => e.k === 'note' && e.kind === 'script-tag')?.t ?? -Infinity;
   check(startT < tagT, 'watcher started before the DY script tag');

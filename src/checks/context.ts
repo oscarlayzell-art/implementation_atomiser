@@ -12,12 +12,17 @@ import {
   ctxMoments,
   ctxText,
   dpxEvent,
+  eventOrder,
+  FIX_ORDER,
   isDpx,
   loadedAt,
+  ORDER,
   pageFactsOf,
   pageViews,
   PAGE_TYPES,
+  productCtxAt,
   sameCtx,
+  tabViews,
   type Ctx,
   type CtxMoment,
 } from './signals.ts';
@@ -208,12 +213,10 @@ function cartSkus(cart: unknown): string[] {
   return Array.isArray(cart) ? cart.map((x) => dataOf(x).productId).filter((x) => x !== undefined && x !== null).map(String) : [];
 }
 
-function signalChecks(log: LogEntry[], group: PageGroup, moments: CtxMoment[]): Check[] {
+function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, moments: CtxMoment[]): Check[] {
   const out: Check[] = [];
   const events = group.entries.filter(isDpx).map((e) => ({ e, ev: dpxEvent(e) }));
   const views = pageViews(group);
-  // The context in force when an event fired: as the page set it, else as DY last received it.
-  const ctxWhen = (t: number): Ctx | null => ctxAt(moments, t) ?? (views.filter((x) => x.e.t <= t && x.ctx).at(-1)?.ctx ?? null);
   const types = new Set([...moments.map((m) => m.ctx.type), ...views.map((x) => x.ctx?.type)]);
 
   // Each page view should carry a context the page set: anything else came from somewhere else.
@@ -229,10 +232,11 @@ function signalChecks(log: LogEntry[], group: PageGroup, moments: CtxMoment[]): 
 
   if (types.has('PRODUCT')) {
     const SKU = 'Same SKU as the Add to Cart on this page';
+    // Against the product page's own context, even where the page switched to CART as it added.
     const adds = events
       .filter((x) => x.ev.dyType === 'add-to-cart-v1')
-      .map((x) => ({ id: x.ev.props?.productId, ctx: ctxWhen(x.e.t) }))
-      .filter((x) => x.ctx?.type === 'PRODUCT');
+      .map((x) => ({ id: x.ev.props?.productId, ctx: productCtxAt(moments, views, x.e.t) }))
+      .filter((x) => x.ctx !== null);
     const off = adds.filter((x) => String(x.id ?? '') !== ctxData(x.ctx)[0]);
     const skus = [...new Set(adds.map((x) => ctxData(x.ctx)[0]))];
     out.push(
@@ -242,6 +246,24 @@ function signalChecks(log: LogEntry[], group: PageGroup, moments: CtxMoment[]): 
           ? check('context.sku', SKU, 'differs', `Add to Cart sent productId ${list([...new Set(off.map((x) => (x.id === undefined ? '(none)' : String(x.id))))])}, but the context said ${list([...new Set(off.map((x) => ctxData(x.ctx)[0] ?? '(none)'))])}.`, FIX_SKU)
           : check('context.sku', SKU, 'ok', `Add to Cart sent productId ${list(skus)}, the same SKU as the context${adds.length > 1 ? `, ${adds.length} times` : ''}.`),
     );
+  }
+
+  // DY credits an Add to Cart to the campaigns of the page context it last received.
+  const added = events.filter((x) => x.ev.dyType === 'add-to-cart-v1');
+  if (added.length) {
+    const all = tabViews(groups);
+    const orders = added.map((x) => eventOrder(all, groups, group, x.e, 'Add to Cart'));
+    const late = orders.filter((o) => o.status === 'differs');
+    const closest = orders.filter((o) => o.spare !== null).sort((a, b) => a.spare! - b.spare!)[0];
+    out.push(late.length
+      ? check('context.order', ORDER, 'differs', `${added.length > 1 ? `${late.length} of ${added.length} Add to Cart events. ` : ''}${late[0].detail}`, FIX_ORDER)
+      : orders.some((o) => o.status === 'unknown')
+        ? check('context.order', ORDER, 'unknown', orders.find((o) => o.status === 'unknown')!.detail)
+        : check('context.order', ORDER, 'ok', added.length === 1
+          ? `Add to Cart: ${orders[0].detail}`
+          : closest
+            ? `All ${added.length} Add to Cart events. The closest: ${closest.detail}`
+            : `All ${added.length} Add to Cart events. ${orders[0].detail.replace('DY got it', 'DY got each')}`));
   }
 
   const cartAt = [...moments.map((m) => ({ t: m.t, ctx: m.ctx })), ...views.map((x) => ({ t: x.e.t, ctx: x.ctx }))]
@@ -441,7 +463,7 @@ export function contextReport(log: LogEntry[]): ContextReport {
     timeline: group ? timelineOf(group, moments) : [],
     timing: group ? timingChecks(group, moments) : [],
     format,
-    signals: group ? signalChecks(log, group, moments) : [],
+    signals: group ? signalChecks(log, groups, group, moments) : [],
     reachedFrom,
     map,
     categories,

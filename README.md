@@ -52,9 +52,11 @@ is watching.
   cart page; `lng` looks like `en_GB` when it is sent.
 - **As set on the page:** the context as code, and the script that set it.
 - **Checked against DY's other signals:** every page view carried a context the page set; each Add
-  to Cart on a product page sent the context's SKU; a cart context matches Sync Cart and the SKUs
-  added in this visit (less any Remove from Cart); on a single-page site, the context changed with
-  each URL change.
+  to Cart on a product page sent the product context's SKU (even where the page switches to a CART
+  context as it adds); each Add to Cart reached DY before the next page context did, because DY
+  credits an event to the campaigns of the context it last received; a cart context matches Sync
+  Cart and the SKUs added in this visit (less any Remove from Cart); on a single-page site, the
+  context changed with each URL change.
 - **Category map:** the category paths DY received as you browse, as a tree, with each product
   page opened from them. For reference, the page's breadcrumb (from its structured data, else its
   breadcrumb nav) and `<html lang>`. Then every context in the tab, newest first.
@@ -65,7 +67,9 @@ next step, and the raw request. The suggested version 1 events are checked again
 
 - **Add to Cart:** value, productId (a string), quantity and the optional cart are there and of the
   right type (numbers not sent as text); value is price times quantity of the items added, not the
-  whole cart; productId is the product page's SKU.
+  whole cart; productId is the product page's SKU; DY got it before the next page context (an
+  in-place switch to CART, or the next page's page view), or DY credits the wrong campaigns. Across
+  the visit, how many did, and the closest call.
 - **Purchase:** uniqueTransactionId sent, at most 64 characters, and one Purchase per order; value
   against the cart's items (shipping, tax or a discount can explain a difference, so that one is
   "not known"); every SKU in the cart was added in this visit.
@@ -96,6 +100,15 @@ next step, and the raw request. The suggested version 1 events are checked again
 **Log** is the spike's view: every DY request, cookie and page note for each page load, the event
 names, and the scripted click test. A uia page view leads with its `ctx`, and a dpx event with its
 `props`; the rest of the request is underneath when the row is opened.
+
+### Timing
+
+Network requests are timed by the browser. The watcher's notes are timed by the page's own clock,
+which can run seconds apart from the browser's: on one live site, three page loads in a row ran
+6.7 s ahead, so their notes landed on the wrong page loads. From 0.2.1 the bridge sends each batch
+with the page's clock as it leaves, the background compares that with its own on arrival, and the
+panel puts each page document's notes on the browser's clock with one shift per document (so the
+gaps between its own notes stay exact). Exported logs keep the notes as stored, with that reading.
 
 ## What it reads, and where that goes
 

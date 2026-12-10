@@ -3,7 +3,10 @@
 /** A note from the page watcher, carried by the bridge. */
 export interface WatcherNote {
   kind: string;
-  /** Milliseconds since the epoch (performance.timeOrigin + performance.now()). */
+  /**
+   * Milliseconds since the epoch on the page's own clock (performance.timeOrigin + performance.now()).
+   * That clock can run seconds apart from the browser's: the background puts notes on the browser's.
+   */
   t: number;
   url: string;
   data: unknown;
@@ -21,7 +24,8 @@ export const EV_PING = '__atomiser__:ping';
 export const EV_HELLO = '__atomiser__:hello';
 
 export type ToBackground =
-  | { type: 'notes'; notes: WatcherNote[] }
+  /** sentAt: the page's clock as the batch left; doc: an ID for the page document that sent it. */
+  | { type: 'notes'; notes: WatcherNote[]; sentAt?: number; doc?: string }
   | { type: 'sync' }
   | { type: 'clear'; tabId: number }
   | { type: 'click-test'; tabId: number; selector: string };

@@ -5,7 +5,7 @@
 
 import { daysToExpiry, parseSetCookie } from '../shared/decode.ts';
 import { isDyHost, isDyName } from '../shared/dy.ts';
-import { groupByPage, type CookieInfo, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
+import { fromPageClock, groupByPage, type CookieInfo, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { isIpOrLocal, siteOf } from '../shared/site.ts';
 import { callerLabel, formatMs, hostText, lifeLabel } from '../shared/text.ts';
 import { clockOf, isFullLoad, scriptRanAt, setByPage } from './setup.ts';
@@ -274,7 +274,7 @@ export function consentSteps(group: PageGroup): ConsentStep[] {
     if (prev && sameConsent(prev.value, d.value)) continue;
     const how = howOf(d.how);
     const callers = Array.isArray(d.by) ? d.by : [];
-    const since = how === 'seen' && typeof d.since === 'number' ? Math.max(d.since, prev?.t ?? 0) : undefined;
+    const since = how === 'seen' && typeof d.since === 'number' ? Math.max(fromPageClock(n, d.since), prev?.t ?? 0) : undefined;
     steps.push({
       t: n.t,
       at: rel(n.t),

@@ -6,6 +6,8 @@ import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ToBridge, type U
 import { clickTarget, isShown, labelOf, selectorFor } from './selector.ts';
 
 (() => {
+  // One ID per page document, so the background can tell this page's notes from another's.
+  const doc = `${Math.round(performance.timeOrigin).toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   let batch: WatcherNote[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -15,7 +17,8 @@ import { clickTarget, isShown, labelOf, selectorFor } from './selector.ts';
     const notes = batch;
     batch = [];
     try {
-      chrome.runtime.sendMessage({ type: 'notes', notes }).catch(() => undefined);
+      // The page's clock as the batch leaves: the background compares it with its own on arrival.
+      chrome.runtime.sendMessage({ type: 'notes', notes, sentAt: performance.timeOrigin + performance.now(), doc }).catch(() => undefined);
     } catch {
       // The extension was reloaded or removed: this page's bridge has nobody left to talk to.
     }

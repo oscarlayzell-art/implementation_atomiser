@@ -5,10 +5,10 @@
 // Each fix is the check catalogue's "Next step" (plan doc, tab 2).
 
 import { groupByPage, sentFromUrl, type DyRequestEntry, type LogEntry } from '../shared/log.ts';
-import { formatOffset } from '../shared/text.ts';
+import { formatGap, formatOffset } from '../shared/text.ts';
 import { formatChecks } from './context.ts';
 import { clockOf, isFullLoad, notesOf } from './setup.ts';
-import { ctxData, ctxMoments, ctxText, dpxEvent, isDpx, isUia, pageViews, sameCtx, type Ctx, type CtxMoment, type DyEvent } from './signals.ts';
+import { ctxData, ctxMoments, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type EventOrder } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 const FIX_NUMBERS = 'Send numbers without quotes';
@@ -295,13 +295,6 @@ function addedBy(events: Array<{ t: number; dyType: string | null; id: unknown }
   return { skus, adds };
 }
 
-/** The context in force at time t on a load: as the page set it, else as DY last received it. */
-function ctxWhen(moments: CtxMoment[], views: Array<{ e: DyRequestEntry; ctx: Ctx | null }>, t: number): Ctx | null {
-  let c: Ctx | null = null;
-  for (const m of moments) if (m.t <= t) c = m.ctx;
-  return c ?? views.filter((x) => x.e.t <= t && x.ctx).at(-1)?.ctx ?? null;
-}
-
 function finish(r: Omit<EventRow, 'status' | 'differs' | 'checked' | 'fix'>, custom: boolean): EventRow {
   const all: Array<{ status: CheckStatus | null; fix?: string }> = [...r.props, ...r.checks];
   const ran = all.filter((x) => x.status !== null && x.status !== 'na');
@@ -330,6 +323,8 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   const timeline = dpxAll.map((e) => ({ t: e.t, dyType: decoded.get(e)!.dyType, id: decoded.get(e)!.props?.productId }));
   const out: EventGroup[] = [];
   const syncLoads: Array<{ group: EventGroup; has: boolean }> = [];
+  const allViews = tabViews(groups);
+  const orders: EventOrder[] = [];
 
   for (const group of groups) {
     const dpx = group.entries.filter(isDpx);
@@ -377,12 +372,17 @@ export function eventsReport(log: LogEntry[]): EventsReport {
         props = schemaRows(std.kind, p);
         if (std.kind === 'cart') {
           addValue(props, p);
-          // The SKU added on a product page is the SKU in its context.
-          const ctx = ctxWhen(moments, views, e.t);
-          if (ctx?.type === 'PRODUCT' && typeof p.productId === 'string') {
+          // The SKU added on a product page is the SKU in its context (not a CART it switched to).
+          const ctx = productCtxAt(moments, views, e.t);
+          if (ctx && typeof p.productId === 'string') {
             const sku = ctxData(ctx)[0];
             if (p.productId === sku) refine(props, 'productId', "The product page's SKU", 'ok');
             else refine(props, 'productId', `The context says ${sku ?? 'no SKU'}`, 'differs', FIX_SKU);
+          }
+          if (ev.dyType === 'add-to-cart-v1') {
+            const order = eventOrder(allViews, groups, group, e, 'Add to Cart');
+            orders.push(order);
+            checks.push(check('event.order', ORDER, order.status, order.detail, order.status === 'differs' ? FIX_ORDER : undefined));
           }
         } else if (std.kind === 'purchase' || std.kind === 'sync') {
           cartValue(props, std.kind, p);
@@ -454,6 +454,15 @@ export function eventsReport(log: LogEntry[]): EventsReport {
     tabChecks.push(without.length
       ? check('event.sync', SYNC, 'differs', `Sent on ${syncLoads.length - without.length} of ${plural(syncLoads.length, 'page load')}. Missing on ${list([...new Set(without.map((x) => x.group.path))].slice(0, 4))}.`, FIX_SYNC)
       : check('event.sync', SYNC, 'ok', `Sent on all ${plural(syncLoads.length, 'page load')}.`));
+  }
+  if (orders.length) {
+    const late = orders.filter((o) => o.status === 'differs').length;
+    const closest = orders.filter((o) => o.spare !== null).sort((a, b) => a.spare! - b.spare!)[0];
+    tabChecks.push(late
+      ? check('event.order', ORDER, 'differs', `${orders.length === 1 ? 'The Add to Cart' : `${late} of ${orders.length} Add to Cart events`} reached DY after the next page context, so DY credits ${late === 1 ? 'it' : 'them'} to that context's campaigns.`, FIX_ORDER)
+      : orders.some((o) => o.status === 'unknown')
+        ? check('event.order', ORDER, 'unknown', `${orders.length === 1 ? 'The Add to Cart' : `${orders.filter((o) => o.status === 'unknown').length} of ${orders.length} Add to Cart events`} had no page view before ${orders.length === 1 ? 'it' : 'them'} in the log.`)
+        : check('event.order', ORDER, 'ok', `${orders.length === 1 ? 'The Add to Cart' : `All ${orders.length} Add to Cart events`} reached DY before the next page context${closest ? `, the closest ${formatGap(closest.spare!)} before it` : ''}.`));
   }
   const revenue = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && REVENUE.has(ev.dyType));
   if (revenue.length) {

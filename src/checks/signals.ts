@@ -3,8 +3,8 @@
 // set it, from the watcher's notes. Checks compare DY's signals with each other, never with
 // guesses from the page.
 
-import type { DyRequestEntry, LogEntry, NoteEntry, PageGroup } from '../shared/log.ts';
-import { callerLabel } from '../shared/text.ts';
+import { fromPageClock, samePath, sentFromUrl, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
+import { callerLabel, formatGap } from '../shared/text.ts';
 import { clockOf, setByPage } from './setup.ts';
 import { dataOf } from './types.ts';
 
@@ -49,6 +49,13 @@ export function ctxText(c: Ctx | null): string {
   const data = ctxData(c);
   const joiner = c.type === 'CATEGORY' ? ' › ' : ', ';
   return `${c.type ?? '?'}${data.length ? ` · ${data.join(joiner)}` : ''}`;
+}
+
+/** A context in a few words: a cart as its count of SKUs. */
+export function ctxShort(c: Ctx | null): string {
+  if (c?.type !== 'CART') return ctxText(c);
+  const n = ctxData(c).length;
+  return `CART · ${n} SKU${n === 1 ? '' : 's'}`;
 }
 
 export function sameCtx(a: Ctx | null, b: Ctx | null): boolean {
@@ -115,7 +122,7 @@ export function ctxMoments(group: PageGroup): CtxMoment[] {
     const callers = dataOf(n.data).by;
     const first = Array.isArray(callers) && callers.length ? String(callers[0]) : null;
     const source = n.kind === 'context-changed' && !first ? 'seen' : setByPage(n) ? 'page' : 'dy';
-    const looked = Number(dataOf(n.data).since);
+    const looked = fromPageClock(n, Number(dataOf(n.data).since));
     // Watchers before 0.1.1 didn't note the last look: the previous value is the bound then.
     const prev = out.at(-1);
     const since = source !== 'seen' ? null : Number.isFinite(looked) ? rel(Math.max(looked, prev?.t ?? looked)) : prev ? prev.at : null;
@@ -135,8 +142,73 @@ export function ctxMoments(group: PageGroup): CtxMoment[] {
   return out;
 }
 
+/**
+ * The product context in force when an event fired on a load: the latest PRODUCT context the page
+ * set by then, else the latest one DY received. A switch to CART as the item is added doesn't hide it.
+ */
+export function productCtxAt(moments: CtxMoment[], views: PageView[], t: number): Ctx | null {
+  const set = moments.filter((m) => m.t <= t && m.ctx.type === 'PRODUCT').at(-1)?.ctx;
+  return set ?? views.filter((v) => v.e.t <= t && v.ctx?.type === 'PRODUCT').at(-1)?.ctx ?? null;
+}
+
+export type PageView = { e: DyRequestEntry; at: number; ctx: Ctx | null };
+
+/** Every page view in the log, in the order DY got them, with the page load each belongs to. */
+export type TabViews = Array<PageView & { group: number }>;
+
+export function tabViews(groups: PageGroup[]): TabViews {
+  return groups.flatMap((g, group) => pageViews(g).map((v) => ({ ...v, group }))).sort((a, b) => a.e.t - b.e.t);
+}
+
+export const ORDER = 'Reached DY before the next page context';
+export const FIX_ORDER = 'Send the event on the page where it happened, before the page sets its next context';
+
+export interface EventOrder {
+  status: 'ok' | 'differs' | 'unknown';
+  detail: string;
+  /** For an event DY got in time: how long before the next page view. */
+  spare: number | null;
+}
+
+/**
+ * Which page context DY had last received when an event was sent. DY credits an event to the
+ * campaigns of that context, so an event that reaches DY after the next one (the next page's, or a
+ * switch in place such as to CART as an item is added) credits the wrong campaigns. Page views and
+ * events are both timed by the browser as they leave, so the order is the order DY was sent them.
+ */
+export function eventOrder(views: TabViews, groups: PageGroup[], group: PageGroup, e: DyRequestEntry, what: string): EventOrder {
+  const gi = groups.indexOf(group);
+  const before = views.filter((v) => v.e.t <= e.t);
+  const last = before.at(-1);
+  const next = views.find((v) => v.e.t > e.t) ?? null;
+  if (!last) return { status: 'unknown', detail: `No page view before this ${what} in the log, so which context DY credited it to is unknown.`, spare: null };
+  const ago = formatGap(e.t - last.e.t);
+  if (last.group > gi) {
+    return { status: 'differs', detail: `DY got the next page's context, ${ctxShort(last.ctx)}, ${ago} before this ${what}, so DY credits it to that page's campaigns.`, spare: null };
+  }
+  const own = before.filter((v) => v.group === gi);
+  if (!own.length) {
+    return { status: 'differs', detail: `This page's own page view hadn't reached DY yet: the latest context DY had was ${ctxShort(last.ctx)}, from the page before, so DY credits it to that page's campaigns.`, spare: null };
+  }
+  // The page the event came from: its first page view, on a site that changes its URL in place too.
+  const url = sentFromUrl(e);
+  const home = (url ? own.find((v) => { const u = sentFromUrl(v.e); return !!u && samePath(u, url); }) : undefined) ?? own[0];
+  if (!sameCtx(last.ctx, home.ctx)) {
+    return { status: 'differs', detail: `DY got a new page context, ${ctxShort(last.ctx)}, ${ago} before this ${what}, so DY credits it to that context's campaigns, not to ${ctxShort(home.ctx)}'s.`, spare: null };
+  }
+  const spare = next ? next.e.t - e.t : null;
+  let detail = `DY got it while ${ctxShort(home.ctx)} was the latest page context${next ? `, ${formatGap(spare!)} before the next page view (${ctxShort(next.ctx)})` : ''}.`;
+  // A near miss: the page itself had switched by then; only DY's page view for it came later.
+  const switched = ctxMoments(group).filter((m) => m.t <= e.t).at(-1);
+  if (switched && next && !sameCtx(switched.ctx, home.ctx) && sameCtx(switched.ctx, next.ctx)) {
+    const ahead = e.t - switched.t;
+    detail += ` The page itself switched to ${switched.ctx.type} ${ahead >= 10 ? `${formatGap(ahead)} before the event` : 'at about the same moment'}.`;
+  }
+  return { status: 'ok', detail, spare };
+}
+
 /** The uia page views of a load, with the context each carried. */
-export function pageViews(group: PageGroup): Array<{ e: DyRequestEntry; at: number; ctx: Ctx | null }> {
+export function pageViews(group: PageGroup): PageView[] {
   const { rel } = clockOf(group);
   return group.entries.filter(isUia).sort((a, b) => a.t - b.t).map((e) => ({ e, at: rel(e.t), ctx: uiaCtx(e) }));
 }

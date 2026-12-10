@@ -143,6 +143,25 @@ test('a cart context found by looking is dated from the page view that carried i
   assert.equal(find(sync, 'context.cart')?.fix, 'Build the cart context and Sync Cart from the same cart data');
 });
 
+test('an Add to Cart DY gets after the next page context differs, as DY credits that context', () => {
+  const url = `${SITE}/p/sku-1`;
+  const cart = { type: 'CART', data: ['SKU-9', 'SKU-1'] };
+  const add = (t0: number) => dpx(t0 + 5000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: 'SKU-1', quantity: 1, value: 10 }, url);
+
+  // In time, just: the page had switched to CART 1 ms before, but that page view left 135 ms after.
+  const near = contextReport(one({ extra: [(t0) => ctxSeen(t0 + 4999, cart, t0 + 4950, url), add, (t0) => uia(t0 + 5135, cart, url)] }));
+  assert.equal(find(near, 'context.sku')?.status, 'ok', "checked against the product page's SKU, not the CART it switched to");
+  assert.equal(find(near, 'context.order')?.status, 'ok');
+  assert.equal(find(near, 'context.order')?.detail, 'Add to Cart: DY got it while PRODUCT · SKU-1 was the latest page context, 135 ms before the next page view (CART · 2 SKUs). The page itself switched to CART at about the same moment.');
+
+  // Late: DY got the CART page view 40 ms before the Add to Cart.
+  const late = contextReport(one({ extra: [(t0) => ctxSeen(t0 + 4980, cart, t0 + 4900, url), (t0) => uia(t0 + 4960, cart, url), add] }));
+  assert.equal(find(late, 'context.sku')?.status, 'ok');
+  assert.equal(find(late, 'context.order')?.status, 'differs');
+  assert.equal(find(late, 'context.order')?.detail, "DY got a new page context, CART · 2 SKUs, 40 ms before this Add to Cart, so DY credits it to that context's campaigns, not to PRODUCT · SKU-1's.");
+  assert.equal(find(late, 'context.order')?.fix, 'Send the event on the page where it happened, before the page sets its next context');
+});
+
 test('a page view whose context the page never set differs', () => {
   const r = contextReport(one({ views: [PRODUCT, { type: 'PRODUCT', data: ['1'] }] }));
   assert.equal(find(r, 'context.received')?.status, 'differs');

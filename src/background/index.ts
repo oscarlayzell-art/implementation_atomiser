@@ -373,8 +373,12 @@ chrome.cookies.onChanged.addListener((change) => {
 
 chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) => {
   if (msg.type === 'notes') {
+    // On arrival, before anything else: how far ahead the page's clock looks against ours.
+    const arrived = Date.now();
     const tabId = sender.tab?.id;
     if (tabId === undefined) return;
+    const cs = typeof msg.sentAt === 'number' && Number.isFinite(msg.sentAt) ? Math.round((msg.sentAt - arrived) * 10) / 10 : null;
+    const doc = typeof msg.doc === 'string' ? msg.doc.slice(0, 40) : null;
     void (async () => {
       await ready;
       if (sender.tab?.url && isAllowedUrl(sender.tab.url) && !tabPages.has(tabId)) {
@@ -382,7 +386,11 @@ chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) =
         saveTabPages();
       }
       for (const n of msg.notes as WatcherNote[]) {
-        push(tabId, { k: 'note', t: n.t, url: n.url, kind: n.kind, data: n.data });
+        // A page's clock can run seconds apart from the browser's (seen 6.7 s on a live site), which
+        // would put its notes on the wrong page load. Shift them onto the browser's clock, the one
+        // network requests are timed by; the panel refines the shift per page document (alignNotes).
+        const clock = cs !== null && doc ? { t: n.t - cs, cs, doc } : { t: n.t };
+        push(tabId, { k: 'note', ...clock, url: n.url, kind: n.kind, data: n.data });
         if (n.kind === 'load') {
           void snapshotCookies(tabId, n.url);
           setTimeout(() => void snapshotCookies(tabId, n.url), 4000);

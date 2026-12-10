@@ -193,3 +193,26 @@ test('rows are newest first, in page loads newest first', () => {
   assert.equal(r.pages, 2);
   assert.equal(r.since, T0 + 200);
 });
+
+test('an Add to Cart counts only if DY gets it before the next page context', () => {
+  const cart = { type: 'CART', data: ['SKU-9', 'SKU-1'] };
+  const url = `${SITE}/p/sku-1`;
+  // Before the cart context's page view: fine, 43 ms to spare.
+  const inTime = eventsReport(productLoad([[1000, 'Add to Cart', ADD]]).concat(uia(T0 + 1043, cart, url)));
+  const ok = row(inTime, 'Add to Cart').checks.find((c) => c.id === 'event.order')!;
+  assert.equal(ok.status, 'ok');
+  assert.equal(ok.detail, 'DY got it while PRODUCT · SKU-1 was the latest page context, 43 ms before the next page view (CART · 2 SKUs).');
+  assert.equal(inTime.checks.find((c) => c.id === 'event.order')?.detail, 'The Add to Cart reached DY before the next page context, the closest 43 ms before it.');
+
+  // Sent as the shopper left, after the next page's page view: DY credits the next page.
+  const next = load({ t0: T0 + 5000, url: `${SITE}/c/men`, contextValue: { type: 'CATEGORY', data: ['Men'] } })
+    .filter((e) => !(e.k === 'dy' && e.kind === 'pageview' && !e.body))
+    .concat(uia(T0 + 5600, { type: 'CATEGORY', data: ['Men'] }, `${SITE}/c/men`));
+  const late = eventsReport([...productLoad([]), ...next, dpx(T0 + 5700, 'Add to Cart', ADD, url)]);
+  const lateRow = row(late, 'Add to Cart');
+  assert.equal(lateRow.status, 'differs');
+  const order = lateRow.checks.find((c) => c.id === 'event.order')!;
+  assert.equal(order.detail, "DY got the next page's context, CATEGORY · Men, 100 ms before this Add to Cart, so DY credits it to that page's campaigns.");
+  assert.equal(order.fix, 'Send the event on the page where it happened, before the page sets its next context');
+  assert.equal(late.checks.find((c) => c.id === 'event.order')?.detail, "The Add to Cart reached DY after the next page context, so DY credits it to that context's campaigns.");
+});

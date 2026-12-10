@@ -85,10 +85,17 @@ export interface CookieChangeEntry {
 /** What the page watcher saw inside the page. */
 export interface NoteEntry {
   k: 'note';
+  /** On the browser's clock, like every other entry (see alignNotes). */
   t: number;
   url: string;
   kind: string;
   data: unknown;
+  /**
+   * How far ahead the page's own clock was (ms; t + cs is the page's time for the note). Set from
+   * 0.2.1, with doc, the page document the note came from.
+   */
+  cs?: number;
+  doc?: string;
 }
 
 export type LogEntry =
@@ -127,6 +134,67 @@ export function patchEntry(log: LogEntry[], id: string, patch: Record<string, un
   return false;
 }
 
+/** A page clock that moves by more than this has been set again: it isn't a slow message. */
+export const CLOCK_JUMP_MS = 1000;
+
+/**
+ * Put the watcher's notes on the browser's clock, the one network requests are timed by.
+ *
+ * A page's own clock (both Date and performance) can run seconds apart from the browser's, and
+ * differently in each of Chrome's page processes. So each batch of notes arrives with how far ahead
+ * the page's clock looked (cs: the page's time as it was sent, less the browser's time as it
+ * arrived), which is the page's lead less however long the message took. Per page document, the
+ * largest of these is the closest to the truth, and one lead for the whole document keeps the order
+ * and gaps between its own notes exactly as the page saw them. A lead that rises by more than
+ * CLOCK_JUMP_MS, or falls by that much for two batches running, means the page's clock was set
+ * again: a new lead from there. One low batch alone was only a slow message.
+ */
+export function alignNotes(log: LogEntry[]): LogEntry[] {
+  const docs = new Map<string, NoteEntry[]>();
+  for (const e of log) {
+    if (e.k !== 'note' || typeof e.cs !== 'number' || !e.doc) continue;
+    const list = docs.get(e.doc);
+    if (list) list.push(e);
+    else docs.set(e.doc, [e]);
+  }
+  if (!docs.size) return log;
+  const moved = new Map<NoteEntry, NoteEntry>();
+  // In the order the batches arrived (the log's own order): a clock set back would muddle any other.
+  for (const ordered of docs.values()) {
+    const epochs: NoteEntry[][] = [];
+    let current: NoteEntry[] = [];
+    let lead = -Infinity;
+    for (let i = 0; i < ordered.length; i++) {
+      const s = ordered[i].cs!;
+      if (current.length && s !== ordered[i - 1].cs) {
+        // A new batch: was the page's clock set again?
+        const next = ordered.slice(i).find((n) => n.cs !== s);
+        const up = s > lead + CLOCK_JUMP_MS;
+        const down = s < lead - CLOCK_JUMP_MS && next !== undefined && next.cs! < lead - CLOCK_JUMP_MS;
+        if (up || down) {
+          epochs.push(current);
+          current = [];
+          lead = -Infinity;
+        }
+      }
+      current.push(ordered[i]);
+      // A slow message makes a batch look further behind than the page was, so the largest lead wins.
+      lead = Math.max(lead, s);
+    }
+    epochs.push(current);
+    for (const epoch of epochs) {
+      const top = Math.max(...epoch.map((n) => n.cs!));
+      for (const n of epoch) if (n.cs !== top) moved.set(n, { ...n, t: n.t + n.cs! - top, cs: top });
+    }
+  }
+  return moved.size ? log.map((e) => (e.k === 'note' && moved.get(e)) || e) : log;
+}
+
+/** A time a note carries in its data, on the page's own clock, put on the browser's like the note. */
+export function fromPageClock(n: NoteEntry, pageTime: number): number {
+  return pageTime - (n.cs ?? 0);
+}
+
 /** Split the log into page loads, the way the panel and the checks read it. */
 export interface PageGroup {
   page: PageEntry | null;
@@ -155,7 +223,7 @@ function sameUrl(a: string, b: string): boolean {
 }
 
 /** Origin and path, without the query: a page that changes its query (sort, filters) is the same page. */
-function samePath(a: string, b: string): boolean {
+export function samePath(a: string, b: string): boolean {
   const key = (u: string) => {
     try {
       const x = new URL(u);

@@ -52,6 +52,12 @@ export function formatOffset(ms: number): string {
   return abs < 1000 ? `${sign}${Math.round(abs)} ms` : `${sign}${(abs / 1000).toFixed(2)} s`;
 }
 
+/** A gap between two moments: 43 ms, 1.2 s. */
+export function formatGap(ms: number): string {
+  const abs = Math.abs(ms);
+  return abs < 1000 ? `${Math.round(abs)} ms` : `${(abs / 1000).toFixed(1)} s`;
+}
+
 /** Time since the page load started, to the millisecond: +36 ms, +1,260 ms. */
 export function formatMs(ms: number): string {
   const sign = ms < 0 ? '−' : '+';

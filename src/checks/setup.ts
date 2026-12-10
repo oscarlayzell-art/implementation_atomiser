@@ -3,7 +3,7 @@
 // each fix is that catalogue's "Next step".
 
 import { classifyDyUrl, isDyHost, regionOfHost, regionOfSection, sectionIdFromScriptUrl, type Region } from '../shared/dy.ts';
-import type { DyRequestEntry, LogEntry, NoteEntry, PageGroup } from '../shared/log.ts';
+import { fromPageClock, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { callerLabel, formatMs, hostText, sizeLabel } from '../shared/text.ts';
 import { check, dataOf, type Check } from './types.ts';
 
@@ -155,7 +155,8 @@ export function beforeText(before: { tags: number; blocking: number }): string {
 export function clockOf(group: PageGroup): { t0: number; rel: (t: number) => number; timeOrigin: number | null } {
   const start = notesOf(group.entries, 'start')[0];
   const t0 = group.page?.t ?? start?.t ?? group.entries[0]?.t ?? 0;
-  const timeOrigin = Number(dataOf(start?.data).timeOrigin) || null;
+  const origin = Number(dataOf(start?.data).timeOrigin);
+  const timeOrigin = start && origin ? fromPageClock(start, origin) : null;
   return { t0, rel: (t: number) => Math.round(t - t0), timeOrigin };
 }
 

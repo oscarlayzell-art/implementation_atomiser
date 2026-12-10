@@ -6,7 +6,7 @@ import { render, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { currentLoad } from '../checks/setup.ts';
 import { adminUrl } from '../shared/dy.ts';
-import { groupByPage, logKey, type LogEntry, type PageGroup } from '../shared/log.ts';
+import { alignNotes, groupByPage, logKey, type LogEntry, type PageGroup } from '../shared/log.ts';
 import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground } from '../shared/messages.ts';
 import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
 import { ContextPage } from './context-page.tsx';
@@ -579,7 +579,9 @@ function App() {
   const host = tab?.url ? hostOf(tab.url) : null;
   const site = host ? siteOf(host) : null;
   const allowed = useAllowed(host);
-  const log = useLog(tab?.tabId ?? null);
+  // As stored, for export; and with the page's notes on the browser's clock, for reading.
+  const raw = useLog(tab?.tabId ?? null);
+  const log = useMemo(() => alignNotes(raw), [raw]);
   const now = useNow(2000);
 
   const [page, setPage] = useRemembered<PageId>('ia:page', 'setup');
@@ -635,12 +637,12 @@ function App() {
   }
 
   async function copy(): Promise<void> {
-    const ok = await copyText(exportText(VERSION, tab?.url ?? null, log));
+    const ok = await copyText(exportText(VERSION, tab?.url ?? null, raw));
     setStatus(ok ? `Copied ${log.length} entries as JSON.` : 'Copy failed. Use Download instead.');
   }
 
   function download(): void {
-    downloadText(exportText(VERSION, tab?.url ?? null, log), exportFileName(site));
+    downloadText(exportText(VERSION, tab?.url ?? null, raw), exportFileName(site));
     setStatus('Saved the log to your Downloads folder.');
   }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendEntries, groupByPage, logKey, patchEntry, sentFromUrl, sinceStart, type DyRequestEntry, type LogEntry } from '../src/shared/log.ts';
+import { alignNotes, appendEntries, fromPageClock, groupByPage, logKey, patchEntry, sentFromUrl, sinceStart, type DyRequestEntry, type LogEntry, type NoteEntry } from '../src/shared/log.ts';
 
 const page = (t: number, id: string): LogEntry => ({ k: 'page', t, id, url: `https://shop.example.com/${id}`, sentDyCookies: [] });
 const note = (t: number, kind: string): LogEntry => ({ k: 'note', t, url: 'https://shop.example.com/', kind, data: {} });
@@ -93,4 +93,64 @@ test('finds the page a beacon left past a replaced page request, and after a sor
   assert.deepEqual(groups[0].entries.map((e) => (e.k === 'dy' ? e.id : e.k)), ['note', 'tile-click']);
   assert.equal(groups[1].entries.length, 0);
   assert.equal(groups[2].page?.url, pdp);
+});
+
+// A batch of notes as the background stores it from 0.2.1: page times, the page's clock as the
+// batch left, and the browser's clock as it arrived.
+function batch(doc: string, sentAt: number, arrived: number, notes: Array<[number, string]>): NoteEntry[] {
+  const cs = sentAt - arrived;
+  return notes.map(([pt, kind]) => ({ k: 'note', t: pt - cs, cs, doc, url: 'https://www.example.com/', kind, data: {} }));
+}
+
+const T = Date.parse('2026-12-10T12:00:00Z');
+const AHEAD = 6700;
+
+test('puts a page whose clock runs ahead back on the browser clock, with one lead for the page', () => {
+  const log: LogEntry[] = [
+    { k: 'page', t: T, id: 'p1', url: 'https://www.example.com/', sentDyCookies: [] },
+    // Real times +300 and +301 ms, sent in two batches: the first took 2 ms to arrive, the second 40.
+    ...batch('a', T + AHEAD + 300.5, T + 302.5, [[T + AHEAD + 300, 'start']]),
+    ...batch('a', T + AHEAD + 410, T + 450, [[T + AHEAD + 301, 'context']]),
+    { k: 'page', t: T + 5000, id: 'p2', url: 'https://www.example.com/next', sentDyCookies: [] },
+  ];
+  const aligned = alignNotes(log);
+  const notes = aligned.filter((e): e is NoteEntry => e.k === 'note');
+  assert.deepEqual(notes.map((n) => n.t - T), [302, 303]);
+  assert.deepEqual(notes.map((n) => n.cs), [AHEAD - 2, AHEAD - 2]);
+  const groups = groupByPage(aligned);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups[0].entries.map((e) => (e as NoteEntry).kind), ['start', 'context']);
+  // A time carried in a note's data moves with it.
+  assert.equal(fromPageClock(notes[0], T + AHEAD), T + 2);
+  // Unaligned, the same notes landed on the next page.
+  assert.deepEqual(groupByPage(log.map((e) => (e.k === 'note' ? { ...e, t: e.t + e.cs! } : e)))[1].entries.length, 2);
+});
+
+test('starts a new lead when the page clock is set again, but not for one slow message', () => {
+  const log: LogEntry[] = [
+    // Page b: on time, then its clock jumps 6.7 s ahead.
+    ...batch('b', T + 100, T + 102, [[T + 90, 'start']]),
+    ...batch('b', T + 1000, T + 1001, [[T + 999, 'click']]),
+    ...batch('b', T + AHEAD + 2000, T + 2003, [[T + AHEAD + 1990, 'click']]),
+    // Page c: one message held up 2.7 s, the rest quick.
+    ...batch('c', T + AHEAD + 100, T + 100, [[T + AHEAD + 90, 'start']]),
+    ...batch('c', T + AHEAD + 200, T + 2900, [[T + AHEAD + 190, 'context']]),
+    ...batch('c', T + AHEAD + 3000, T + 3001, [[T + AHEAD + 2990, 'load']]),
+    // Page d: its clock set back for good.
+    ...batch('d', T + AHEAD + 100, T + 101, [[T + AHEAD + 90, 'start']]),
+    ...batch('d', T + 500, T + 510, [[T + 499, 'click']]),
+    ...batch('d', T + 900, T + 905, [[T + 899, 'click']]),
+  ];
+  const at = (doc: string) => alignNotes(log).filter((e): e is NoteEntry => e.k === 'note' && e.doc === doc).map((n) => n.t - T);
+  assert.deepEqual(at('b'), [91, 1000, 1993]);
+  assert.deepEqual(at('c'), [90, 190, 2990]);
+  assert.deepEqual(at('d'), [91, 504, 904]);
+});
+
+test('leaves notes from before 0.2.1 as they are, and aligning twice changes nothing', () => {
+  const old: LogEntry[] = [{ k: 'note', t: T, url: 'https://www.example.com/', kind: 'start', data: {} }];
+  assert.equal(alignNotes(old), old);
+  const log = [...batch('e', T + 50, T + 52, [[T + 40, 'start']]), ...batch('e', T + 90, T + 120, [[T + 80, 'load']])];
+  const once = alignNotes(log);
+  assert.deepEqual(alignNotes(once), once);
 });

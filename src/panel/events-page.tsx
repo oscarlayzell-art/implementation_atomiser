@@ -139,7 +139,8 @@ function Row({ row, open, onToggle }: { row: EventRow; open: boolean; onToggle: 
 
 function Detail({ row }: { row: EventRow }) {
   const [raw, setRaw] = useState(false);
-  const firstFix = [...row.props, ...row.checks].find((x) => x.status === 'differs' && x.fix);
+  // The table's next step sits under the table; each check below it carries its own.
+  const firstFix = row.props.find((x) => x.status === 'differs' && x.fix);
   return (
     <div class="ev-detail">
       <div class="ev-detail-head">
@@ -180,17 +181,17 @@ function Detail({ row }: { row: EventRow }) {
       ) : (
         <p class="note">{row.source === 'uia' ? 'This page view carried no context.' : 'This event carried no properties.'}</p>
       )}
+      {firstFix && (
+        <p class="ev-next">
+          <span class="dsi-label">Next step</span> {firstFix.fix}
+        </p>
+      )}
       {row.checks.length > 0 && (
         <ul class="checks checks--bare">
           {row.checks.map((c, i) => (
             <CheckRow key={`${c.id}:${i}`} c={c} />
           ))}
         </ul>
-      )}
-      {firstFix && (
-        <p class="ev-next">
-          <span class="dsi-label">Next step</span> {firstFix.fix}
-        </p>
       )}
       <button type="button" class="link" aria-expanded={raw} onClick={() => setRaw(!raw)}>
         {raw ? 'Hide' : 'Show'} raw {row.source} request
