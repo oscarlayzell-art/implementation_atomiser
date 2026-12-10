@@ -1,0 +1,222 @@
+// The Events page: every dpx event and uia page view in this tab, newest first, each checked
+// against DY's schema and DY's other signals, from src/checks/events.ts.
+
+import { useMemo, useState } from 'preact/hooks';
+import { eventsReport, type EventGroup, type EventRow, type EventStatus, type PropRow } from '../checks/events.ts';
+import type { LogEntry } from '../shared/log.ts';
+import { CheckRow, PageHeader, StatusIcon } from './parts.tsx';
+import { clock, detailText } from './view.ts';
+
+type EventFilter = 'all' | 'dpx' | 'uia' | 'differs';
+
+const FILTERS: Array<{ id: EventFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'dpx', label: 'dpx' },
+  { id: 'uia', label: 'uia' },
+  { id: 'differs', label: 'Differs' },
+];
+
+function shows(r: EventRow, f: EventFilter): boolean {
+  return f === 'all' || (f === 'differs' ? r.status === 'differs' : r.source === f);
+}
+
+export function EventsPage({ log, onClear }: { log: LogEntry[]; onClear: () => void }) {
+  const r = useMemo(() => eventsReport(log), [log]);
+  const [filter, setFilter] = useState<EventFilter>('all');
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const counts: Record<EventFilter, number> = { all: r.counts.all, dpx: r.counts.dpx, uia: r.counts.uia, differs: r.counts.differs };
+  const toggle = (id: string): void =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const groups = r.groups.map((g) => ({ g, rows: g.rows.filter((x) => shows(x, filter)) })).filter((x) => x.rows.length || (filter === 'all' && x.g.checks.some((c) => c.status === 'differs')));
+  return (
+    <>
+      <PageHeader
+        title="Events"
+        aside={
+          <button type="button" class="icon-btn" aria-label="Clear the log" title="Clear the log" onClick={onClear}>
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />
+            </svg>
+          </button>
+        }
+      >
+        Every dpx event and uia page view in this tab, newest first, kept across pages until you clear it.
+      </PageHeader>
+
+      <div class="filters" role="group" aria-label="Show">
+        {FILTERS.map((f) => (
+          <button type="button" key={f.id} class="dsi-filter" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
+            {f.label} <span class="dsi-mono">{counts[f.id]}</span>
+          </button>
+        ))}
+      </div>
+
+      {r.checks.length > 0 && (
+        <section class="block" aria-label="Across this visit">
+          <div class="block-head">
+            <h2>Across this visit</h2>
+          </div>
+          <ul class="checks">
+            {r.checks.map((c) => (
+              <CheckRow key={c.id} c={c} />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {groups.length ? (
+        groups.map(({ g, rows }) => <Group key={`${g.t}:${g.path}`} g={g} rows={rows} open={open} onToggle={toggle} />)
+      ) : (
+        <p class="empty">{r.counts.all ? 'Nothing for this filter yet.' : 'No DY events or page views in this tab yet.'}</p>
+      )}
+
+      {r.counts.all > 0 && r.since !== null && (
+        <p class="note events-foot">
+          {r.counts.all} {r.counts.all === 1 ? 'event' : 'events'} on {r.pages} {r.pages === 1 ? 'page' : 'pages'} since {clock(r.since)}.
+        </p>
+      )}
+    </>
+  );
+}
+
+function Group({ g, rows, open, onToggle }: { g: EventGroup; rows: EventRow[]; open: Set<string>; onToggle: (id: string) => void }) {
+  const loadChecks = g.checks.filter((c) => c.status !== 'ok');
+  return (
+    <section class="ev-group" aria-label={`${g.path}, ${g.type ?? 'no context'}`}>
+      <div class="ev-group-head">
+        <span class="ev-path dsi-mono" title={g.url}>
+          {g.path}
+        </span>
+        <span class="ev-meta dsi-mono">
+          {g.type ?? '—'} · {g.cut ? 'start not in the log' : clock(g.t)}
+        </span>
+      </div>
+      {loadChecks.length > 0 && (
+        <ul class="checks checks--bare ev-load-checks">
+          {loadChecks.map((c) => (
+            <CheckRow key={c.id} c={c} />
+          ))}
+        </ul>
+      )}
+      <ul class="ev-rows">
+        {rows.map((row) => (
+          <Row key={row.id} row={row} open={open.has(row.id)} onToggle={() => onToggle(row.id)} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+const STATUS_TEXT: Record<EventStatus, string> = { ok: 'as expected', differs: 'differs', custom: 'custom', unknown: 'not checked' };
+
+function Row({ row, open, onToggle }: { row: EventRow; open: boolean; onToggle: () => void }) {
+  return (
+    <li class="ev-row-wrap">
+      <button type="button" class="ev-row" aria-expanded={open} onClick={onToggle}>
+        <time class="ev-time dsi-mono">{clock(row.t)}</time>
+        <span class={`dsi-tag dsi-tag--${row.source}`}>{row.source}</span>
+        <span class="ev-name">
+          <span class="ev-title">{row.label ?? row.name}</span>
+          <span class="ev-summary dsi-mono">
+            <time class="ev-time-inline">{clock(row.t)} · </time>
+            {row.summary}
+          </span>
+        </span>
+        <span class={`ev-status ev-status--${row.status}`}>
+          {(row.status === 'ok' || row.status === 'differs') && <StatusIcon status={row.status} size={11} />}
+          <span class="ev-status-word">{STATUS_TEXT[row.status]}</span>
+        </span>
+      </button>
+      {open && <Detail row={row} />}
+    </li>
+  );
+}
+
+function Detail({ row }: { row: EventRow }) {
+  const [raw, setRaw] = useState(false);
+  const firstFix = [...row.props, ...row.checks].find((x) => x.status === 'differs' && x.fix);
+  return (
+    <div class="ev-detail">
+      <div class="ev-detail-head">
+        <span class="dsi-mono muted-2">
+          {row.source === 'uia' ? (
+            <>
+              ctx <span class="ink">{row.props.find((p) => p.key === 'type')?.sent.replace(/"/g, '') ?? 'none'}</span>
+            </>
+          ) : row.dyType ? (
+            <>
+              dyType <span class="ink">{row.dyType}</span>
+            </>
+          ) : (
+            <>
+              Custom event <span class="ink">{row.name}</span>
+            </>
+          )}
+        </span>
+        <span class={row.differs ? 'differs-ink' : 'muted'}>
+          {row.checked ? (row.differs ? `${row.differs} of ${row.checked} differ${row.differs === 1 ? 's' : ''}` : `All ${row.checked} as expected`) : 'Nothing to check'}
+        </span>
+      </div>
+      {row.props.length > 0 ? (
+        <table class="dsi-table props">
+          <thead>
+            <tr>
+              <th scope="col">Property</th>
+              <th scope="col">Sent</th>
+              <th scope="col">Check</th>
+            </tr>
+          </thead>
+          <tbody>
+            {row.props.map((p, i) => (
+              <Prop key={`${p.key}:${i}`} p={p} />
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p class="note">{row.source === 'uia' ? 'This page view carried no context.' : 'This event carried no properties.'}</p>
+      )}
+      {row.checks.length > 0 && (
+        <ul class="checks checks--bare">
+          {row.checks.map((c, i) => (
+            <CheckRow key={`${c.id}:${i}`} c={c} />
+          ))}
+        </ul>
+      )}
+      {firstFix && (
+        <p class="ev-next">
+          <span class="dsi-label">Next step</span> {firstFix.fix}
+        </p>
+      )}
+      <button type="button" class="link" aria-expanded={raw} onClick={() => setRaw(!raw)}>
+        {raw ? 'Hide' : 'Show'} raw {row.source} request
+      </button>
+      {raw && <pre class="dsi-code ev-raw">{detailText(row.entry)}</pre>}
+    </div>
+  );
+}
+
+function Prop({ p }: { p: PropRow }) {
+  return (
+    <tr class={p.sub ? 'prop--sub' : undefined}>
+      <th scope="row" class="dsi-mono">
+        {p.key}
+      </th>
+      <td class={`dsi-mono${p.status === 'differs' ? ' differs-ink' : ''}`}>{p.sent}</td>
+      <td>
+        {p.status ? (
+          <span class={`inline-check inline-check--${p.status}`}>
+            <StatusIcon status={p.status} size={11} />
+            <span>{p.check}</span>
+          </span>
+        ) : (
+          <span class="muted">{p.check}</span>
+        )}
+      </td>
+    </tr>
+  );
+}

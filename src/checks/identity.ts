@@ -1,6 +1,6 @@
 // The Identity page: _dyid against _dyid_server, and consent timing. Cookies outlive page loads,
 // so this reads the whole visit in the tab's log, not one page load.
-// Rules: Oscar's identification write-up and the check catalogue (plan doc, tab 2); each fix is
+// Rules: the TAM identification write-up and the check catalogue (plan doc, tab 2); each fix is
 // that catalogue's "Next step".
 
 import { daysToExpiry, parseSetCookie } from '../shared/decode.ts';

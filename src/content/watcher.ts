@@ -404,7 +404,62 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     // Older Chrome: timings come from webRequest instead.
   }
 
-  document.addEventListener('DOMContentLoaded', () => note('dom-ready', { head: headMap() }), { once: true });
+  /** The breadcrumb's names from the page's structured data (BreadcrumbList), else its breadcrumb nav. */
+  function breadcrumb(): string[] {
+    const clean = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const fromLd = (v: unknown, depth: number): string[] | null => {
+      if (!v || typeof v !== 'object' || depth > 4) return null;
+      if (Array.isArray(v)) {
+        for (const x of v) {
+          const found = fromLd(x, depth + 1);
+          if (found) return found;
+        }
+        return null;
+      }
+      const o = v as Record<string, unknown>;
+      const type = o['@type'];
+      if ((type === 'BreadcrumbList' || (Array.isArray(type) && type.includes('BreadcrumbList'))) && Array.isArray(o.itemListElement)) {
+        const items = (o.itemListElement as Array<Record<string, unknown>>)
+          .filter((x) => x && typeof x === 'object')
+          .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0))
+          .map((x) => clean(x.name ?? (x.item && typeof x.item === 'object' ? (x.item as Record<string, unknown>).name : '')))
+          .filter(Boolean);
+        return items.length ? items.slice(0, 12) : null;
+      }
+      return fromLd(o['@graph'], depth + 1);
+    };
+    try {
+      const blocks = Array.prototype.slice.call(document.querySelectorAll('script[type="application/ld+json"]'), 0, 20) as HTMLScriptElement[];
+      for (const el of blocks) {
+        try {
+          const found = fromLd(JSON.parse(el.textContent || ''), 0);
+          if (found) return found;
+        } catch {
+          // Not valid JSON: try the next block.
+        }
+      }
+      const nav = document.querySelector('nav[aria-label*="breadcrumb" i], [class*="breadcrumb" i], [id*="breadcrumb" i]');
+      if (!nav) return [];
+      const parts = Array.prototype.slice.call(nav.querySelectorAll('li'), 0, 12) as Element[];
+      const nodes = parts.length ? parts : (Array.prototype.slice.call(nav.querySelectorAll('a'), 0, 12) as Element[]);
+      return nodes.map((el) => clean(el.textContent)).filter((x) => x && !/^[>/›»|]+$/.test(x));
+    } catch {
+      return [];
+    }
+  }
+
+  /** The page's own facts, shown for reference only: <html lang> and the breadcrumb. */
+  function pageFacts(): { lang: string; breadcrumb: string[] } {
+    let lang = '';
+    try {
+      lang = (document.documentElement.getAttribute('lang') || '').slice(0, 20);
+    } catch {
+      // nothing to add
+    }
+    return { lang, breadcrumb: breadcrumb() };
+  }
+
+  document.addEventListener('DOMContentLoaded', () => note('dom-ready', { head: headMap(), page: pageFacts() }), { once: true });
 
   /** DY's IDs kept in local storage as well as in cookies, to compare with them. */
   function localIds(): Record<string, string> {

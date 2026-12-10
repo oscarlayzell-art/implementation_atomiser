@@ -3,7 +3,7 @@
 
 /**
  * ok: as DY's guidance says. differs: not as DY's guidance says. unknown: the log can't tell yet.
- * na: doesn't apply to this site. No severity: Oscar asked for no flags for now.
+ * na: doesn't apply to this site. No severity: no flags for now, as agreed in the plan.
  */
 export type CheckStatus = 'ok' | 'differs' | 'unknown' | 'na';
 

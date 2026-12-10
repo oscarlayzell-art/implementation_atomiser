@@ -154,6 +154,37 @@ function sameUrl(a: string, b: string): boolean {
   return a.split('#')[0] === b.split('#')[0];
 }
 
+/** Origin and path, without the query: a page that changes its query (sort, filters) is the same page. */
+function samePath(a: string, b: string): boolean {
+  const key = (u: string) => {
+    try {
+      const x = new URL(u);
+      return x.origin + x.pathname;
+    } catch {
+      return u.split(/[?#]/)[0];
+    }
+  };
+  return key(a) === key(b);
+}
+
+/** Every URL a page load had: the one it loaded, and each one a single-page site moved to. */
+function urlsOf(g: PageGroup): string[] {
+  const out = g.page ? [g.page.url] : [];
+  for (const e of g.entries) {
+    if (e.k === 'note' && e.kind === 'url-change') {
+      const url = obj(e.data)?.url;
+      if (typeof url === 'string') out.push(url);
+    }
+  }
+  return out;
+}
+
+/** Whether a URL belongs to a page load: exactly, else by its path. */
+function isFrom(url: string, g: PageGroup): boolean {
+  const urls = urlsOf(g);
+  return urls.some((u) => sameUrl(url, u)) || urls.some((u) => samePath(url, u));
+}
+
 export function groupByPage(log: LogEntry[]): PageGroup[] {
   const groups: PageGroup[] = [];
   let current: PageGroup = { page: null, entries: [] };
@@ -169,15 +200,28 @@ export function groupByPage(log: LogEntry[]): PageGroup[] {
   if (current.page || current.entries.length) groups.push(current);
 
   // Leaving a page, DY sends its last events (such as a click on a product tile) as beacons that
-  // land after the next page has started. Their body names the page they came from: put them there.
+  // land after the next page has started. Their body names the page they came from: put them there,
+  // looking back past a page request Chrome replaced before it loaded.
   for (let i = 1; i < groups.length; i++) {
-    const prev = groups[i - 1];
     const cur = groups[i];
-    if (!prev.page || !cur.page) continue;
+    if (!cur.page) continue;
     const stay: LogEntry[] = [];
     for (const e of cur.entries) {
       const from = e.t - cur.page.t < UNLOAD_WINDOW_MS ? sentFromUrl(e) : null;
-      if (from && sameUrl(from, prev.page.url) && !sameUrl(from, cur.page.url)) prev.entries.push(e);
+      let home: PageGroup | null = null;
+      if (from && !isFrom(from, cur)) {
+        for (let j = i - 1; j >= 0; j--) {
+          const prev = groups[j];
+          if (!prev.page) break;
+          if (isFrom(from, prev)) {
+            home = prev;
+            break;
+          }
+          // Look further back only past a page the watcher never saw start.
+          if (prev.entries.some((x) => x.k === 'note' && x.kind === 'start')) break;
+        }
+      }
+      if (home) home.entries.push(e);
       else stay.push(e);
     }
     cur.entries = stay;

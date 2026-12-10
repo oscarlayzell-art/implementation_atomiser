@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { eventsReport, type EventRow, type EventsReport } from '../src/checks/events.ts';
+import type { LogEntry } from '../src/shared/log.ts';
+import { SITE, T0, dpx, load, page, uia, type LoadOptions } from './fixtures.ts';
+
+const PRODUCT = { type: 'PRODUCT', data: ['SKU-1'] };
+const ADD = { dyType: 'add-to-cart-v1', value: 20, currency: 'GBP', productId: 'SKU-1', quantity: 2, cart: [{ productId: 'SKU-9', quantity: 1, itemPrice: 5 }, { productId: 'SKU-1', quantity: 2, itemPrice: 10 }] };
+
+/** A product page load whose uia carries its context, with events at ms from the start. */
+function productLoad(events: Array<[number, string, Record<string, unknown> | null]>, o: LoadOptions & { ctx?: unknown; views?: unknown[] } = {}): LogEntry[] {
+  const url = o.url ?? `${SITE}/p/sku-1`;
+  const ctx = o.ctx ?? PRODUCT;
+  const t0 = o.t0 ?? T0;
+  return load({ contextValue: ctx, url, ...o })
+    .filter((e) => !(e.k === 'dy' && e.kind === 'pageview' && !e.body))
+    .concat((o.views ?? [ctx]).map((v, i) => uia(t0 + 200 + i * 300, v, url)))
+    .concat(events.map(([ms, name, props]) => dpx(t0 + ms, name, props, url)));
+}
+
+function rows(r: EventsReport): EventRow[] {
+  return r.groups.flatMap((g) => g.rows);
+}
+
+function row(r: EventsReport, name: string): EventRow {
+  const found = rows(r).find((x) => x.name === name || x.label === name);
+  assert.ok(found, `no row ${name}`);
+  return found;
+}
+
+function prop(x: EventRow, key: string) {
+  return x.props.find((p) => p.key === key);
+}
+
+test('an Add to Cart as DY defines it passes, and its value is price times quantity of the items added', () => {
+  const r = eventsReport(productLoad([[5000, 'Add to Cart', ADD]]));
+  const add = row(r, 'Add to Cart');
+  assert.equal(add.status, 'ok');
+  assert.equal(add.label, 'Add to Cart');
+  assert.equal(add.summary, 'productId SKU-1 · quantity 2 · value 20 · 2 items');
+  assert.equal(prop(add, 'value')?.check, 'Price × quantity: 10 × 2');
+  assert.equal(prop(add, 'productId')?.check, "The product page's SKU");
+  assert.equal(add.differs, 0);
+  assert.ok(add.checked >= 6);
+  assert.deepEqual(r.counts, { all: 2, dpx: 1, uia: 1, differs: 0 });
+  assert.equal(row(r, 'Page view').status, 'ok');
+  assert.equal(prop(row(r, 'Page view'), 'type')?.check, 'PRODUCT');
+});
+
+test('Add to Cart: the whole cart as value, numbers as text, a missing quantity and another SKU each differ', () => {
+  const whole = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, value: 25 }]])), 'Add to Cart');
+  assert.equal(whole.status, 'differs');
+  assert.equal(prop(whole, 'value')?.check, 'The whole cart (25), not the items added (20)');
+  assert.equal(whole.fix, 'Send price times quantity of the items added');
+
+  const text = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, value: '20.00' }]])), 'Add to Cart');
+  assert.equal(prop(text, 'value')?.status, 'differs');
+  assert.equal(prop(text, 'value')?.check, 'Text, not a number');
+  assert.equal(prop(text, 'value')?.sent, '"20.00"');
+  assert.equal(text.fix, 'Send numbers without quotes');
+
+  const { quantity: _q, ...noQty } = ADD;
+  const missing = row(eventsReport(productLoad([[5000, 'Add to Cart', noQty]])), 'Add to Cart');
+  assert.equal(prop(missing, 'quantity')?.check, 'Missing');
+  assert.equal(missing.status, 'differs');
+
+  const variant = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, productId: 'SKU-1-RED', cart: [{ productId: 'SKU-1-RED', quantity: 2, itemPrice: 10 }] }]])), 'Add to Cart');
+  assert.equal(prop(variant, 'productId')?.check, 'The context says SKU-1');
+  assert.equal(prop(variant, 'productId')?.fix, 'Check both SKUs in the feed. Picking another variant before adding explains a difference');
+
+  const numberId = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, productId: 1 }]])), 'Add to Cart');
+  assert.equal(prop(numberId, 'productId')?.check, 'A number, not a string');
+
+  const items = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, cart: [{ productId: 'SKU-1', quantity: '2' }] }]])), 'Add to Cart');
+  assert.equal(prop(items, 'cart')?.check, 'item 1 incomplete');
+  assert.equal(prop(items, 'item 1')?.check, 'quantity is text, no itemPrice');
+});
+
+test('Purchase: an order number, sent once, with SKUs this visit added', () => {
+  const cart = [{ productId: 'SKU-1', quantity: 2, itemPrice: 10 }];
+  const buy = { dyType: 'purchase-v1', value: 20, currency: 'GBP', uniqueTransactionId: 'ORDER-1', cart };
+  const log = [
+    ...productLoad([[5000, 'Add to Cart', { ...ADD, cart }]]),
+    ...productLoad([[400, 'Purchase', buy]], { t0: T0 + 60_000, ctx: { type: 'OTHER', data: ['confirmation'] }, url: `${SITE}/thanks` }),
+  ];
+  const ok = row(eventsReport(log), 'Purchase');
+  assert.equal(ok.status, 'ok');
+  assert.equal(prop(ok, 'value')?.check, 'The items add up to it (20)');
+  assert.equal(ok.checks.find((c) => c.id === 'event.skus')?.status, 'ok');
+
+  const twice = eventsReport([
+    ...productLoad([[5000, 'Add to Cart', { ...ADD, cart }]]),
+    ...productLoad([[400, 'Purchase', buy], [3000, 'Purchase', { ...buy, uniqueTransactionId: 'ORDER-2' }]], { t0: T0 + 60_000, ctx: { type: 'OTHER' }, url: `${SITE}/thanks` }),
+  ]);
+  const second = rows(twice).filter((x) => x.label === 'Purchase')[0];
+  assert.equal(second.checks.find((c) => c.id === 'purchase.once')?.status, 'differs');
+  assert.match(second.checks.find((c) => c.id === 'purchase.once')!.detail, /with another uniqueTransactionId, so DY counts the revenue again/);
+
+  const { uniqueTransactionId: _id, ...noId } = buy;
+  const none = row(eventsReport(productLoad([[400, 'Purchase', { ...noId, cart: [{ productId: 'SKU-7', quantity: 1, itemPrice: 20 }] }]])), 'Purchase');
+  assert.equal(prop(none, 'uniqueTransactionId')?.check, 'Missing, so a reload counts the revenue twice');
+  assert.equal(none.fix, 'Send the order number as uniqueTransactionId');
+  assert.equal(none.checks.find((c) => c.id === 'event.skus')?.status, 'unknown', 'no Add to Cart in this visit');
+
+  const shipping = row(eventsReport(productLoad([[400, 'Purchase', { ...buy, value: 24.99 }]])), 'Purchase');
+  assert.equal(prop(shipping, 'value')?.status, 'unknown', 'shipping or a discount can explain it');
+});
+
+test('Sync Cart: the whole cart as value, SKUs from this visit, and on every page load once the site uses it', () => {
+  const cart = [{ productId: 'SKU-1', quantity: 2, itemPrice: 10 }, { productId: 'SKU-OLD', quantity: 1, itemPrice: 5 }];
+  const sync = { dyType: 'sync-cart-v1', value: 25, cart };
+  const log = [
+    ...productLoad([[150, 'Sync Cart', sync], [5000, 'Add to Cart', { ...ADD, cart }]]),
+    ...productLoad([], { t0: T0 + 60_000, ctx: { type: 'HOMEPAGE' }, url: `${SITE}/` }),
+  ];
+  const r = eventsReport(log);
+  const s = row(r, 'Sync Cart');
+  assert.equal(prop(s, 'value')?.status, 'ok');
+  assert.equal(s.checks.find((c) => c.id === 'event.skus')?.status, 'unknown', 'Sync Cart fired before this visit added anything');
+  const tab = r.checks.find((c) => c.id === 'event.sync');
+  assert.equal(tab?.status, 'differs');
+  assert.equal(tab?.detail, 'Sent on 1 of 2 page loads. Missing on /.');
+  assert.equal(tab?.fix, 'Fire sync-cart-v1 on every page load');
+  assert.equal(r.groups[0].checks.find((c) => c.id === 'event.sync')?.status, 'differs', 'the home page load is marked');
+
+  const wrong = row(eventsReport(productLoad([[150, 'Sync Cart', { ...sync, value: 20 }]])), 'Sync Cart');
+  assert.equal(prop(wrong, 'value')?.check, 'The items add up to 25');
+  assert.equal(wrong.fix, "Send the whole cart's value: price times quantity of every item");
+});
+
+test('Login, Signup, Newsletter and Identify need a CUID, with one CUID type', () => {
+  const r = eventsReport(productLoad([
+    [1000, 'Login', { dyType: 'login-v1', cuid: 'abc123', cuidType: 'he' }],
+    [2000, 'Newsletter', { dyType: 'newsletter-subscription-v1', cuid: 'abc123', cuidType: 'customer_id' }],
+    [3000, 'Signup', { dyType: 'signup-v1' }],
+    [4000, 'Identify', { dyType: 'identify-v1', cuid: 'a/b' }],
+  ]));
+  assert.equal(row(r, 'Login').status, 'ok');
+  assert.equal(row(r, 'Login').summary, 'cuidType he · cuid sent');
+  assert.equal(prop(row(r, 'Signup'), 'cuid')?.check, 'Missing: DY records a login with no one logged in');
+  assert.equal(row(r, 'Signup').fix, 'Send the CUID, with one CUID type across the section');
+  assert.equal(prop(row(r, 'Identify User'), 'cuid')?.check, "Contains /, which DY doesn't accept");
+  assert.equal(prop(row(r, 'Identify User'), 'cuidType')?.check, 'Not sent, so DY uses the type id');
+  const types = r.checks.find((c) => c.id === 'event.cuidType');
+  assert.equal(types?.status, 'differs');
+  assert.equal(types?.detail, 'he, customer_id and id (default) in this visit.');
+});
+
+test('custom events are listed with their properties, unchecked', () => {
+  const r = eventsReport(productLoad([[5000, 'PDP View', { productId: 'SKU-1' }], [6000, '35% page scroll', null]]));
+  const custom = row(r, 'PDP View');
+  assert.equal(custom.status, 'custom');
+  assert.equal(custom.summary, 'productId SKU-1');
+  assert.deepEqual(custom.props.map((p) => [p.key, p.sent, p.status]), [['productId', '"SKU-1"', null]]);
+  assert.equal(row(r, '35% page scroll').summary, 'No properties');
+  assert.equal(r.counts.differs, 0);
+});
+
+test('the same event twice within a second differs', () => {
+  const r = eventsReport(productLoad([[5000, 'Add to Cart', ADD], [5300, 'Add to Cart', ADD]]));
+  const [later, first] = rows(r).filter((x) => x.label === 'Add to Cart');
+  assert.equal(first.checks.find((c) => c.id === 'event.twice'), undefined);
+  assert.equal(later.checks.find((c) => c.id === 'event.twice')?.detail, 'The same event, with the same properties, was sent 300 ms earlier.');
+  assert.equal(later.fix, 'Look for a duplicate listener or a second tag');
+});
+
+test('page views: one per page load and context, none missing', () => {
+  const two = eventsReport(productLoad([], { views: [PRODUCT, { type: 'PRODUCT', data: ['1'] }] }));
+  const views = two.groups[0].checks.find((c) => c.id === 'event.views');
+  assert.equal(views?.status, 'differs');
+  assert.equal(views?.detail, '2 page views for 1 context on this page load. The one at +500 ms carried PRODUCT · 1, which the page never set.');
+
+  const none = eventsReport(productLoad([], { views: [] }));
+  assert.equal(none.groups[0].checks.find((c) => c.id === 'event.views')?.detail, 'No uia page view on this page load.');
+
+  // A page request Chrome replaced before it loaded has no watcher and no page views: not a load.
+  const replaced = eventsReport([page(T0 - 100, `${SITE}/p/sku-1`), ...productLoad([])]);
+  assert.equal(replaced.groups.length, 1);
+});
+
+test('mixed currencies across revenue events differ', () => {
+  const r = eventsReport(productLoad([[5000, 'Add to Cart', ADD], [9000, 'Add to Cart', { ...ADD, currency: undefined, quantity: 1, value: 10 }]]));
+  const cur = r.checks.find((c) => c.id === 'event.currency');
+  assert.equal(cur?.status, 'differs');
+  assert.equal(cur?.detail, 'GBP on 1 of 2 revenue events; the others send no currency.');
+});
+
+test('rows are newest first, in page loads newest first', () => {
+  const log = [...productLoad([[5000, 'Add to Cart', ADD]]), ...productLoad([], { t0: T0 + 60_000, ctx: { type: 'HOMEPAGE' }, url: `${SITE}/` })];
+  const r = eventsReport(log);
+  assert.deepEqual(r.groups.map((g) => [g.path, g.type]), [['/', 'HOMEPAGE'], ['/p/sku-1', 'PRODUCT']]);
+  assert.deepEqual(r.groups[1].rows.map((x) => x.label ?? x.name), ['Add to Cart', 'Page view']);
+  assert.equal(r.pages, 2);
+  assert.equal(r.since, T0 + 200);
+});

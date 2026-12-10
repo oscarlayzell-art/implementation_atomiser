@@ -2,10 +2,12 @@
 
 A Chrome side panel for Dynamic Yield TAMs that shows how DY runs on a customer site.
 
-This is milestone 1: **Setup** and **Identity**, two pages of checks, plus the **Log** from the
-spike. Every check reads the same per-tab log, so the checks run the same way on a live tab, an
-exported log and the test logs. Each check says **as expected**, **differs** (with the next step
-from the check catalogue), **not known yet** or **doesn't apply**. There are no severities yet.
+This is milestone 2: **Setup**, **Context**, **Events** and **Identity**, four pages of checks,
+plus the **Log** from the spike. Every check reads the same per-tab log, so the checks run the
+same way on a live tab, an exported log and the test logs. Each check says **as expected**,
+**differs** (with the next step from the check catalogue), **not known yet** or **doesn't apply**.
+There are no severities yet. Checks compare DY with DY: the context with the events and page
+views DY received. Facts read from the page, such as its breadcrumb, are shown for reference only.
 
 ## Load it in Chrome
 
@@ -38,6 +40,43 @@ is watching.
   one section ID; `DY` and `DYO` on the page. Click a row for what the log showed.
 - A load timeline (ms from the page start) and each script's status, size and time.
 
+**Context** is about what DY was told on the page load shown, and how it fits the visit:
+
+- **During this load:** when the page set the context, when DY's scripts ran, each uia page view
+  and each Add to Cart, Sync Cart or Purchase, in ms from the page start. Then whether the context
+  was set before `api_dynamic.js` ran, by the page and not as an `OTHER` from DY, and once while
+  the page loaded. A change after the page loaded (a mini cart, a single-page route) is fine and
+  listed: DY counts each change as a page view.
+- **Format:** the type is one of DY's page types in capitals; data is an array of strings, with
+  one SKU on a product page, the full path on a category page and the cart's SKUs (or `[]`) on a
+  cart page; `lng` looks like `en_GB` when it is sent.
+- **As set on the page:** the context as code, and the script that set it.
+- **Checked against DY's other signals:** every page view carried a context the page set; each Add
+  to Cart on a product page sent the context's SKU; a cart context matches Sync Cart and the SKUs
+  added in this visit (less any Remove from Cart); on a single-page site, the context changed with
+  each URL change.
+- **Category map:** the category paths DY received as you browse, as a tree, with each product
+  page opened from them. For reference, the page's breadcrumb (from its structured data, else its
+  breadcrumb nav) and `<html lang>`. Then every context in the tab, newest first.
+
+**Events** lists every dpx event and uia page view in the tab, newest first, grouped by page load,
+with filters for dpx, uia and Differs. Open a row for each property as sent, what was checked, the
+next step, and the raw request. The suggested version 1 events are checked against DY's schemas:
+
+- **Add to Cart:** value, productId (a string), quantity and the optional cart are there and of the
+  right type (numbers not sent as text); value is price times quantity of the items added, not the
+  whole cart; productId is the product page's SKU.
+- **Purchase:** uniqueTransactionId sent, at most 64 characters, and one Purchase per order; value
+  against the cart's items (shipping, tax or a discount can explain a difference, so that one is
+  "not known"); every SKU in the cart was added in this visit.
+- **Sync Cart:** value is the whole cart; SKUs added in this visit; sent on every page load once
+  the site sends it at all.
+- **Login, Signup, Newsletter, Identify User:** a CUID, without `/` and at most 250 characters,
+  and one CUID type across the visit.
+- For every event: the same event sent twice within a second, and requests that never reached DY.
+  Page views: one per page load and per context change. Revenue events: one currency throughout.
+  Custom events are listed with their properties, unchecked.
+
 **Identity** reads the whole visit in the tab, because cookies outlive page loads:
 
 - `_dyid` and `_dyid_server` side by side, who set each, and whether the values match, with DY's
@@ -67,7 +106,8 @@ names, and the scripted click test. A uia page view leads with its `ctx`, and a 
 - **Inside the page:** when `DY.recommendationContext` and `DY.userActiveConsent` are set or
   changed and by which script (a change made where no hook sees it is found by looking every
   100 ms while the page loads, then every half second), DY script tags (where they sit in `<head>`, their attributes, and which script
-  added them, if one did), a one-letter map of what else is in `<head>`, DY cookie writes, the
+  added them, if one did), a one-letter map of what else is in `<head>`, the page's `<html lang>`
+  and breadcrumb (for reference), DY cookie writes, the
   names of DY's local and session storage keys and DY's copy of `_dyid` in local storage, the answers DY's hosts give to fetch and XHR
   calls, and your own clicks (the element and a CSS selector for it, never what you type).
 
@@ -83,7 +123,9 @@ The Log opens on **Events**: page views, dpx events, recommendations, API calls 
 - The page's own copies of requests that Chrome's request log already has are left out.
 
 Two things that look odd but are right: DY's beacons sent as you leave a page (such as a click on
-a product tile) arrive after the next page has started, and are shown on the page they came from.
+a product tile) arrive after the next page has started, and are shown on the page they came from
+(also when a sort or filter changed that page's URL, or Chrome replaced the next page's first
+request).
 And scripts the browser serves from its memory cache never reach Chrome's request log, so a
 repeat visit may show `api_dynamic.js` only as a script tag and a timing note.
 
@@ -123,15 +165,18 @@ npm run smoke      # the build in Chrome against a stand-in shop (see below)
 - `src/content/watcher.ts` runs in the page's own context from `document_start`, before DY's script.
 - `src/content/bridge.ts` carries the watcher's notes to the worker, notes your clicks and runs
   the scripted click (`selector.ts` names the clicked element).
-- `src/checks/` the checks: `setup.ts` (one page load) and `identity.ts` (the whole visit). Pure
-  functions over the log, tested with crafted logs in `test/setup.test.ts` and
-  `test/identity.test.ts` (`test/fixtures.ts` builds them).
-- `src/panel/` the side panel (Preact): `setup-page.tsx`, `identity-page.tsx`, `parts.tsx`, and the
-  Log in `main.tsx`. `summary.ts` and `view.ts` are pure and tested.
+- `src/checks/` the checks: `setup.ts` (one page load), `context.ts` (the load shown, and the
+  visit for the category map), `events.ts` and `identity.ts` (the whole visit), with `signals.ts`
+  decoding what DY received (uia `ctx`, dpx `props`). Pure functions over the log, tested with
+  crafted logs in `test/*.test.ts` (`test/fixtures.ts` builds them).
+- `src/panel/` the side panel (Preact): `setup-page.tsx`, `context-page.tsx`, `events-page.tsx`,
+  `identity-page.tsx`, `parts.tsx`, and the Log in `main.tsx`. `summary.ts` and `view.ts` are pure
+  and tested.
 - `src/shared/dy.ts` holds everything known about DY's hosts and paths, so a change on DY's side
   is a one-file fix.
-- `test/smoke/run.mjs` loads `dist/` in Chrome for Testing, opens a stand-in shop on localhost and
-  checks the log and every page of the panel at 440 and 360 pixels wide, with screenshots in
+- `test/smoke/run.mjs` loads `dist/` in Chrome for Testing, opens a stand-in shop on localhost (a
+  category page, then a product page) and checks the log and every page of the panel at 440 and
+  360 pixels wide, with screenshots in
   `test/smoke/out/`. It answers DY's hosts itself, so nothing is sent to DY. It needs
   Playwright (`PLAYWRIGHT_DIR`, default the global npm folder) and a Chrome that accepts
   `--load-extension` (`CHROME_PATH`, default `/usr/bin/google-chrome`).

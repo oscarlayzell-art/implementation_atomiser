@@ -1,5 +1,5 @@
 // The Setup page: how DY is installed on one page load. Reads the log only.
-// Rules come from DY's install guide and Oscar's review of the check catalogue (plan doc, tab 2);
+// Rules come from DY's install guide and the TAM review of the check catalogue (plan doc, tab 2);
 // each fix is that catalogue's "Next step".
 
 import { classifyDyUrl, isDyHost, regionOfHost, regionOfSection, sectionIdFromScriptUrl, type Region } from '../shared/dy.ts';

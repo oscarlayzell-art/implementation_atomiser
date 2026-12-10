@@ -177,3 +177,25 @@ export function scriptWrites(t: number, raw: string, by: string, url = `${SITE}/
 export function snapshot(t: number, cookies: CookieInfo[]): LogEntry {
   return { k: 'cookies', t, url: `${SITE}/`, cookies };
 }
+
+const PX = 'https://async-px-eu.dynamicyield.com';
+
+function jsonBody(value: unknown) {
+  const text = JSON.stringify(value);
+  return { format: 'json' as const, value, text, bytes: text.length, truncated: false };
+}
+
+/** A uia page view carrying a context, as DY's script posts it. */
+export function uia(t: number, ctx: unknown, url = `${SITE}/`): DyRequestEntry {
+  return req(t, `${PX}/uia?cnst=1&sec=${SECTION}`, { method: 'POST', type: 'xmlhttprequest', status: 200, tEnd: t + 40, body: jsonBody({ ctx, url, title: 'Example' }) });
+}
+
+/** A dpx event as DY's script beacons it: props travel as a JSON string. */
+export function dpx(t: number, name: string, props: Record<string, unknown> | null, url = `${SITE}/`): DyRequestEntry {
+  return req(t, `${PX}/dpx?cnst=1`, { method: 'POST', type: 'ping', status: 200, tEnd: t + 30, body: jsonBody({ name, url, props: props === null ? undefined : JSON.stringify(props) }) });
+}
+
+/** A context change found by the watcher's poll (an in-place change, its caller unseen). */
+export function ctxSeen(t: number, value: unknown, since: number, url = `${SITE}/`): NoteEntry {
+  return note(t, 'context-changed', { value, how: 'seen', since }, url);
+}

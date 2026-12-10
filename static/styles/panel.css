@@ -232,3 +232,114 @@ button { font: inherit; }
 .code-line { font-size: 11.5px; color: var(--ink-2); overflow-wrap: anywhere; }
 .consent-story { margin: 0; font-size: 12px; line-height: 1.5; color: var(--ink-2); }
 .consent-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+
+/* ---- Milestone 2: Context and Events, as in the approved mockups ---- */
+.type-capsule { flex: none; padding: 4px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: 11.5px; color: var(--ink); }
+.icon-btn { width: 32px; height: 32px; flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 8px;
+  border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2); cursor: pointer; }
+.icon-btn:hover { color: var(--ink); background: var(--surface-hover); }
+.rule { height: 1px; background: var(--line); }
+.muted-2 { color: var(--ink-2); }
+.ink { color: var(--ink); }
+.checks--bare { padding: 0; border: 0; background: none; border-radius: 0; }
+
+/* During this load: a vertical line of steps. */
+.ctx-timeline { gap: 6px; padding: 12px 12px 10px; }
+.ctx-timeline > .inline-check { margin: 0; font-size: 12.5px; line-height: 1.45; }
+.steps { margin: 0; padding: 0; list-style: none; }
+.step { position: relative; display: grid; grid-template-columns: 64px 13px 1fr; column-gap: 8px; align-items: start; }
+.step-time { padding-top: 1px; font-size: 11px; color: var(--ink-3); text-align: right; white-space: nowrap; }
+.step-dot { position: relative; align-self: stretch; }
+.step-dot::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 1px; background: #3a3f3a; }
+.step:first-child .step-dot::before { top: 9px; }
+.step:last-child .step-dot::before { bottom: auto; height: 9px; }
+.step:only-child .step-dot::before { display: none; }
+.step-dot::after { content: ""; position: absolute; left: 3px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: #4a504a; }
+.step--ctx .step-dot::after { background: var(--accent); }
+.step--script .step-dot::after { background: var(--ink-3); }
+.step--uia .step-dot::after { background: #c4c3ff; }
+.step--event .step-dot::after { background: var(--dpx); }
+.step-text { min-width: 0; padding-bottom: 9px; font-size: 12.5px; line-height: 1.35; color: var(--ink-2); overflow-wrap: anywhere; }
+.step--ctx .step-text { color: var(--ink); font-weight: 500; }
+.step--uia .step-text, .step--event .step-text { color: var(--ink); }
+@media (max-width: 400px) { .step { grid-template-columns: 56px 13px 1fr; } }
+
+.ctx-code { margin: 0; padding: 12px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reached { font-size: 12px; color: var(--ink-2); }
+.reached b { font-weight: 500; color: var(--ink); }
+
+/* Category map. */
+.tree-card { padding: 6px 0; gap: 4px; }
+.tree-card > .note { margin: 4px 12px 6px; font-size: 12px; line-height: 1.45; }
+.tree { margin: 0; padding: 0; list-style: none; }
+.node { display: flex; align-items: baseline; gap: 8px; padding: 5px 12px; }
+.node-name { flex: 1; min-width: 0; font-size: 12px; color: var(--ink); overflow-wrap: anywhere; }
+.node--current .node-name { color: #c4c3ff; }
+.node-glyph { margin-right: 6px; color: #4a504a; }
+.node-tag { margin-left: 6px; padding: 1px 5px; border-radius: 4px; background: rgba(165, 163, 255, 0.14); border: 1px solid rgba(165, 163, 255, 0.28);
+  color: #c4c3ff; font-size: 10px; white-space: nowrap; }
+.node-count { flex: none; max-width: 45%; font-size: 11px; color: var(--ink-3); text-align: right; overflow-wrap: anywhere; }
+
+/* Context changes in this tab. */
+.history { margin: 0; padding: 0; list-style: none; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.history-row { display: flex; gap: 10px; padding: 9px 12px; }
+.history-row + .history-row { border-top: 1px solid var(--line); }
+.history-row time { flex: none; width: 58px; padding-top: 2px; font-size: 11px; color: var(--ink-3); }
+.history-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.history-ctx { font-size: 12px; color: var(--ink); overflow-wrap: anywhere; }
+.history-note { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.history-note .status-icon { margin-top: 3px; }
+.history-note--differs { color: #ffc27a; }
+.history-note .dsi-mono { font-size: 11px; }
+
+/* Events: a card per page load, rows newest first. */
+.ev-group { border-radius: 12px; background: var(--surface); border: 1px solid var(--line); overflow: clip; }
+.ev-group-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px; }
+.ev-path { flex: 1; min-width: 0; font-size: 12px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ev-meta { flex: none; font-size: 11px; color: var(--ink-3); }
+.ev-load-checks { padding: 0 10px 4px; }
+.ev-rows { margin: 0; padding: 0; list-style: none; }
+.ev-row-wrap { border-top: 1px solid var(--line); }
+.ev-row { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; }
+.ev-row:hover { background: var(--surface-hover); }
+.ev-row time { flex: none; width: 58px; font-size: 11px; color: var(--ink-3); }
+.ev-row .dsi-tag { flex: none; }
+.ev-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ev-title { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.ev-summary { font-size: 11px; color: var(--ink-3); overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.ev-time-inline { display: none; }
+.ev-status { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--ink-3); }
+.ev-status--ok { color: #8fe3b0; }
+.ev-status--differs { color: #ffc27a; }
+.ev-status--custom { color: var(--ink-2); }
+.ev-detail { margin: 0 10px 10px; padding: 10px; border-radius: 10px; background: var(--surface-sunken); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 10px; }
+.ev-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; flex-wrap: wrap; }
+.ev-detail .link { align-self: flex-start; font-size: 12px; text-decoration: none; }
+.ev-detail .link:hover { text-decoration: underline; }
+.ev-next { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-2); }
+.ev-next .dsi-label { margin-right: 4px; }
+.ev-raw { max-height: 320px; overflow: auto; font-size: 11.5px; }
+.dsi-table.props { font-size: 12px; table-layout: fixed; width: 100%; }
+.dsi-table.props th, .dsi-table.props td { padding: 6px 6px; vertical-align: top; overflow-wrap: anywhere; }
+.dsi-table.props thead th:nth-child(1) { width: 28%; }
+.dsi-table.props thead th:nth-child(2) { width: 30%; }
+.dsi-table.props tbody th { font-weight: 400; font-size: 11.5px; color: var(--ink-2); }
+.dsi-table.props td.dsi-mono { font-size: 11.5px; }
+.dsi-table.props .prop--sub th { padding-left: 16px; color: var(--ink-3); }
+.dsi-table.props .inline-check .status-icon { margin-top: 3px; }
+.events-foot { margin-top: auto; }
+
+/* Narrow panels: the time joins the summary, the status keeps its icon, and each property stacks. */
+@media (max-width: 400px) {
+  .ev-row .ev-time { display: none; }
+  .ev-time-inline { display: inline; }
+  .ev-status--ok .ev-status-word, .ev-status--differs .ev-status-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .dsi-table.props, .dsi-table.props tbody { display: block; }
+  .dsi-table.props thead { display: none; }
+  .dsi-table.props tr { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); column-gap: 10px; row-gap: 2px; padding: 7px 8px; }
+  .dsi-table.props tr + tr { border-top: 1px solid var(--line); }
+  .dsi-table.props th, .dsi-table.props td { padding: 0; border: 0; }
+  .dsi-table.props td:last-child { grid-column: 1 / -1; }
+  .dsi-table.props .prop--sub th { padding-left: 10px; }
+}

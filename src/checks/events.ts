@@ -1,0 +1,505 @@
+// The Events page: every event DY received in this tab (dpx) and every page view (uia). Events
+// that claim one of DY's suggested version 1 types are checked against its schema on dy.dev:
+// Add to Cart, Purchase and Sync Cart, and Login with Signup, Newsletter and Identify User, which
+// take the same customer ID. Values are compared with DY's other signals, never with the page.
+// Each fix is the check catalogue's "Next step" (plan doc, tab 2).
+
+import { groupByPage, sentFromUrl, type DyRequestEntry, type LogEntry } from '../shared/log.ts';
+import { formatOffset } from '../shared/text.ts';
+import { formatChecks } from './context.ts';
+import { clockOf, isFullLoad, notesOf } from './setup.ts';
+import { ctxData, ctxMoments, ctxText, dpxEvent, isDpx, isUia, pageViews, sameCtx, type Ctx, type CtxMoment, type DyEvent } from './signals.ts';
+import { check, dataOf, type Check, type CheckStatus } from './types.ts';
+
+const FIX_NUMBERS = 'Send numbers without quotes';
+const FIX_FIELDS = "Add the properties DY's schema for this event needs";
+const FIX_STRING = 'Send it as a string, as in the product feed';
+const FIX_ATC_VALUE = 'Send price times quantity of the items added';
+const FIX_CART_VALUE = "Send the whole cart's value: price times quantity of every item";
+const FIX_SKUS = "Use the feed's SKU in every event. Items left in the cart from an earlier visit also explain a difference";
+const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
+const FIX_TXN = 'Send the order number as uniqueTransactionId';
+const FIX_CURRENCY = 'Add currency to every revenue event';
+const FIX_SYNC = 'Fire sync-cart-v1 on every page load';
+const FIX_TWICE = 'Look for a duplicate listener or a second tag';
+const FIX_CUID = 'Send the CUID, with one CUID type across the section';
+const FIX_VIEWS = 'Check the scripts load once per page, and the context changes once per route';
+
+/** The same event again within this time is counted as sent twice. */
+const TWICE_MS = 1000;
+/** Prices within this are the same (DY rounds values to 0.01). */
+const CENT = 0.011;
+
+type Kind = 'cart' | 'purchase' | 'sync' | 'identify';
+
+/** The events this build checks, with the label DY's docs give them. */
+export const STANDARD: Record<string, { label: string; kind: Kind }> = {
+  'add-to-cart-v1': { label: 'Add to Cart', kind: 'cart' },
+  'purchase-v1': { label: 'Purchase', kind: 'purchase' },
+  'sync-cart-v1': { label: 'Sync Cart', kind: 'sync' },
+  'login-v1': { label: 'Login', kind: 'identify' },
+  'signup-v1': { label: 'Signup', kind: 'identify' },
+  'newsletter-subscription-v1': { label: 'Newsletter', kind: 'identify' },
+  'identify-v1': { label: 'Identify User', kind: 'identify' },
+};
+
+const REVENUE = new Set(['add-to-cart-v1', 'purchase-v1', 'sync-cart-v1', 'remove-from-cart-v1']);
+
+export type EventStatus = 'ok' | 'differs' | 'custom' | 'unknown';
+
+/** One property as sent, and what was checked about it. */
+export interface PropRow {
+  key: string;
+  sent: string;
+  /** What was found, such as "a number" or "the context's SKU". Empty when nothing is checked. */
+  check: string;
+  status: CheckStatus | null;
+  fix?: string;
+  /** A line inside a list, such as one item of the cart. */
+  sub?: boolean;
+}
+
+export interface EventRow {
+  id: string;
+  t: number;
+  /** Milliseconds from the start of its page load. */
+  at: number;
+  source: 'dpx' | 'uia';
+  name: string;
+  dyType: string | null;
+  /** DY's label for a standard event this build checks, such as Add to Cart. */
+  label: string | null;
+  status: EventStatus;
+  /** The properties that matter, on one line. */
+  summary: string;
+  props: PropRow[];
+  /** Checks not tied to one property, such as a repeat within a second. */
+  checks: Check[];
+  /** How many checks differ, of how many ran. */
+  differs: number;
+  checked: number;
+  /** The next step for the first check that differs. */
+  fix: string | null;
+  entry: DyRequestEntry;
+}
+
+export interface EventGroup {
+  t: number;
+  url: string;
+  path: string;
+  /** The page type DY was told on this load. */
+  type: string | null;
+  rows: EventRow[];
+  /** Page views on this load, and Sync Cart where the site uses it. */
+  checks: Check[];
+  /** The load's start is no longer in the log, which keeps the newest entries. */
+  cut: boolean;
+}
+
+export interface EventsReport {
+  /** Page loads, newest first, and rows newest first within a load. */
+  groups: EventGroup[];
+  /** Across the tab: currency, CUID type and Sync Cart on every load. */
+  checks: Check[];
+  counts: { all: number; dpx: number; uia: number; differs: number };
+  since: number | null;
+  pages: number;
+}
+
+const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
+const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+const money = (n: number): string => String(round2(n));
+const isMissing = (v: unknown): boolean => v === undefined || v === null;
+
+function pathOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+}
+
+/** A value as sent, on one short line. */
+function shown(v: unknown, max = 60): string {
+  const text = typeof v === 'string' ? JSON.stringify(v) : v === undefined ? '(not sent)' : JSON.stringify(v) ?? String(v);
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function row(key: string, v: unknown, check: string, status: CheckStatus | null, fix?: string): PropRow {
+  return { key, sent: shown(v), check, status, ...(status === 'differs' && fix ? { fix } : {}) };
+}
+
+/** A number DY needs: not text, not missing when required. Null when optional and not sent. */
+function numberRow(key: string, v: unknown, required: boolean): PropRow | null {
+  if (isMissing(v)) return required ? row(key, v, 'Missing', 'differs', FIX_FIELDS) : null;
+  if (typeof v === 'string') return row(key, v, v.trim() !== '' && Number.isFinite(Number(v)) ? 'Text, not a number' : 'Not a number', 'differs', FIX_NUMBERS);
+  if (typeof v !== 'number' || !Number.isFinite(v)) return row(key, v, 'Not a number', 'differs', FIX_NUMBERS);
+  return row(key, v, 'A number', 'ok');
+}
+
+function stringRow(key: string, v: unknown, required: boolean): PropRow | null {
+  if (isMissing(v) || v === '') return required ? row(key, v, v === '' ? 'Empty' : 'Missing', 'differs', FIX_FIELDS) : null;
+  if (typeof v !== 'string') return row(key, v, `A ${typeof v}, not a string`, 'differs', FIX_STRING);
+  return row(key, v, 'A string', 'ok');
+}
+
+interface CartItem {
+  productId: string | null;
+  quantity: number | null;
+  itemPrice: number | null;
+}
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+function cartItems(cart: unknown): CartItem[] | null {
+  if (!Array.isArray(cart)) return null;
+  return cart.map((x) => {
+    const o = dataOf(x);
+    return { productId: isMissing(o.productId) || o.productId === '' ? null : String(o.productId), quantity: num(o.quantity), itemPrice: num(o.itemPrice) };
+  });
+}
+
+/** The cart's total, when every item has a price and a quantity. */
+function cartTotal(items: CartItem[]): number | null {
+  if (!items.every((x) => x.quantity !== null && x.itemPrice !== null)) return null;
+  return round2(items.reduce((sum, x) => sum + x.itemPrice! * x.quantity!, 0));
+}
+
+/** The cart, as a line for the list and a line for each item. */
+function cartRows(cart: unknown, required: boolean): PropRow[] {
+  if (isMissing(cart)) return required ? [row('cart', cart, 'Missing', 'differs', FIX_FIELDS)] : [];
+  if (!Array.isArray(cart)) return [row('cart', cart, 'Not a list of items', 'differs', FIX_FIELDS)];
+  const out: PropRow[] = [];
+  const problems: string[] = [];
+  cart.forEach((x, i) => {
+    const o = dataOf(x);
+    const odd: string[] = [];
+    let fix = FIX_FIELDS;
+    if (isMissing(o.productId) || o.productId === '') odd.push('no productId');
+    else if (typeof o.productId !== 'string') {
+      odd.push(`productId is a ${typeof o.productId}`);
+      fix = FIX_STRING;
+    }
+    for (const key of ['quantity', 'itemPrice'] as const) {
+      if (isMissing(o[key])) odd.push(`no ${key}`);
+      else if (typeof o[key] !== 'number') {
+        odd.push(`${key} is ${typeof o[key] === 'string' ? 'text' : `a ${typeof o[key]}`}`);
+        fix = FIX_NUMBERS;
+      }
+    }
+    const text = `${isMissing(o.productId) ? '?' : String(o.productId)} × ${isMissing(o.quantity) ? '?' : String(o.quantity)} at ${isMissing(o.itemPrice) ? '?' : String(o.itemPrice)}`;
+    out.push({ key: `item ${i + 1}`, sent: text, check: odd.length ? odd.join(', ') : 'Complete', status: odd.length ? 'differs' : 'ok', ...(odd.length ? { fix } : {}), sub: true });
+    if (odd.length) problems.push(`item ${i + 1}`);
+  });
+  out.unshift({
+    key: 'cart',
+    sent: plural(cart.length, 'item'),
+    check: !cart.length ? 'Empty cart' : problems.length ? `${list(problems)} incomplete` : 'Every item complete',
+    status: problems.length ? 'differs' : 'ok',
+    ...(problems.length ? { fix: out.find((x) => x.status === 'differs')?.fix ?? FIX_FIELDS } : {}),
+  });
+  return out;
+}
+
+/** Replace a row's verdict with a more telling one, unless its type was already wrong. */
+function refine(rows: PropRow[], key: string, check: string, status: CheckStatus, fix?: string): void {
+  const r = rows.find((x) => x.key === key);
+  if (!r || r.status === 'differs') return;
+  r.check = check;
+  r.status = status;
+  if (status === 'differs' && fix) r.fix = fix;
+  else delete r.fix;
+}
+
+/** What was sent and checked, per standard event. */
+function schemaRows(kind: Kind, p: Record<string, unknown>): PropRow[] {
+  const rows: Array<PropRow | null> = [];
+  if (kind === 'identify') {
+    const cuid = p.cuid;
+    let r = stringRow('cuid', cuid, true);
+    if (r?.status === 'differs' && (isMissing(cuid) || cuid === '')) r = row('cuid', cuid, 'Missing: DY records a login with no one logged in', 'differs', FIX_CUID);
+    else if (typeof cuid === 'string' && cuid.includes('/')) r = row('cuid', cuid, 'Contains /, which DY doesn\'t accept', 'differs', FIX_CUID);
+    else if (typeof cuid === 'string' && cuid.length > 250) r = row('cuid', cuid, `${cuid.length} characters, over DY's 250`, 'differs', FIX_CUID);
+    rows.push(r);
+    rows.push(isMissing(p.cuidType) ? row('cuidType', p.cuidType, 'Not sent, so DY uses the type id', 'ok') : stringRow('cuidType', p.cuidType, false));
+    if (!isMissing(p.secondaryIdentifiers)) rows.push(row('secondaryIdentifiers', p.secondaryIdentifiers, Array.isArray(p.secondaryIdentifiers) ? 'A list' : 'Not a list', Array.isArray(p.secondaryIdentifiers) ? 'ok' : 'differs', FIX_FIELDS));
+    return rows.filter((x): x is PropRow => !!x);
+  }
+  rows.push(numberRow('value', p.value, true));
+  rows.push(isMissing(p.currency) ? null
+    : typeof p.currency === 'string' && /^[A-Z]{3}$/.test(p.currency) ? row('currency', p.currency, 'A currency code', 'ok')
+      : row('currency', p.currency, 'Not a three-letter currency code', 'differs', FIX_CURRENCY));
+  if (kind === 'cart') {
+    rows.push(stringRow('productId', p.productId, true));
+    rows.push(numberRow('quantity', p.quantity, true));
+  }
+  if (kind === 'purchase') {
+    const id = p.uniqueTransactionId;
+    rows.push(isMissing(id) || id === '' ? row('uniqueTransactionId', id, 'Missing, so a reload counts the revenue twice', 'differs', FIX_TXN)
+      : typeof id !== 'string' && typeof id !== 'number' ? row('uniqueTransactionId', id, 'Not a string', 'differs', FIX_TXN)
+        : String(id).length > 64 ? row('uniqueTransactionId', id, `${String(id).length} characters, over DY's 64`, 'differs', FIX_TXN)
+          : row('uniqueTransactionId', id, typeof id === 'number' ? 'A number; DY reads it as text' : 'A string', 'ok'));
+  }
+  const out = rows.filter((x): x is PropRow => !!x);
+  out.push(...cartRows(p.cart, kind !== 'cart'));
+  return out;
+}
+
+/** Add to Cart's value against the price and quantity it sent for the items added. */
+function addValue(rows: PropRow[], p: Record<string, unknown>): void {
+  const items = cartItems(p.cart);
+  const value = num(p.value);
+  const quantity = num(p.quantity);
+  if (value === null) return;
+  if (!items) {
+    refine(rows, 'value', 'A number; no cart sent to compare it with', 'ok');
+    return;
+  }
+  const item = items.find((x) => x.productId !== null && x.productId === String(p.productId ?? ''));
+  if (!item || item.itemPrice === null || quantity === null) {
+    refine(rows, 'value', "A number; the cart has no price for this SKU to compare with", 'unknown');
+    return;
+  }
+  const expect = round2(item.itemPrice * quantity);
+  const whole = cartTotal(items);
+  if (Math.abs(value - expect) <= CENT) refine(rows, 'value', `Price × quantity: ${money(item.itemPrice)} × ${quantity}`, 'ok');
+  else if (whole !== null && Math.abs(value - whole) <= CENT && Math.abs(whole - expect) > CENT) refine(rows, 'value', `The whole cart (${money(whole)}), not the items added (${money(expect)})`, 'differs', FIX_ATC_VALUE);
+  else refine(rows, 'value', `Price × quantity is ${money(expect)}. A discount on the item explains a difference`, 'differs', FIX_ATC_VALUE);
+}
+
+/** Purchase and Sync Cart: value against the cart's items. */
+function cartValue(rows: PropRow[], kind: Kind, p: Record<string, unknown>): void {
+  const items = cartItems(p.cart);
+  const value = num(p.value);
+  if (value === null || !items) return;
+  const total = cartTotal(items);
+  if (total === null) return;
+  if (Math.abs(value - total) <= CENT) refine(rows, 'value', `The items add up to it (${money(total)})`, 'ok');
+  else if (kind === 'sync') refine(rows, 'value', `The items add up to ${money(total)}`, 'differs', FIX_CART_VALUE);
+  else refine(rows, 'value', `The items add up to ${money(total)}. Shipping, tax or a discount explain a difference: compare with the order total on the page`, 'unknown');
+}
+
+/** The SKUs added to the cart in this visit up to a time, minus those removed since. */
+function addedBy(events: Array<{ t: number; dyType: string | null; id: unknown }>, t: number): { skus: Set<string>; adds: number } {
+  const skus = new Set<string>();
+  let adds = 0;
+  for (const ev of events) {
+    if (ev.t > t) break;
+    if (isMissing(ev.id) || ev.id === '') continue;
+    if (ev.dyType === 'add-to-cart-v1') {
+      skus.add(String(ev.id));
+      adds++;
+    } else if (ev.dyType === 'remove-from-cart-v1') skus.delete(String(ev.id));
+  }
+  return { skus, adds };
+}
+
+/** The context in force at time t on a load: as the page set it, else as DY last received it. */
+function ctxWhen(moments: CtxMoment[], views: Array<{ e: DyRequestEntry; ctx: Ctx | null }>, t: number): Ctx | null {
+  let c: Ctx | null = null;
+  for (const m of moments) if (m.t <= t) c = m.ctx;
+  return c ?? views.filter((x) => x.e.t <= t && x.ctx).at(-1)?.ctx ?? null;
+}
+
+function finish(r: Omit<EventRow, 'status' | 'differs' | 'checked' | 'fix'>, custom: boolean): EventRow {
+  const all: Array<{ status: CheckStatus | null; fix?: string }> = [...r.props, ...r.checks];
+  const ran = all.filter((x) => x.status !== null && x.status !== 'na');
+  const differs = ran.filter((x) => x.status === 'differs');
+  const status: EventStatus = differs.length ? 'differs' : custom ? 'custom' : ran.some((x) => x.status === 'unknown') || !ran.length ? 'unknown' : 'ok';
+  return { ...r, status, differs: differs.length, checked: ran.length, fix: differs.find((x) => x.fix)?.fix ?? null };
+}
+
+/** The properties that matter, on one line. */
+function summaryOf(kind: Kind | null, p: Record<string, unknown> | null): string {
+  if (!p) return 'No properties';
+  const bits = (keys: string[]) => keys.filter((k) => !isMissing(p[k])).map((k) => `${k} ${typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k])}`);
+  const items = Array.isArray(p.cart) ? [plural(p.cart.length, 'item')] : [];
+  if (kind === 'cart') return [...bits(['productId', 'quantity', 'value']), ...items].join(' · ');
+  if (kind === 'purchase') return [...bits(['uniqueTransactionId', 'value']), ...items].join(' · ');
+  if (kind === 'sync') return [...items, ...bits(['value'])].join(' · ');
+  if (kind === 'identify') return [...bits(['cuidType']), isMissing(p.cuid) || p.cuid === '' ? 'no cuid' : 'cuid sent'].join(' · ');
+  const rest = Object.keys(p).filter((k) => k !== 'dyType');
+  return rest.length ? rest.slice(0, 4).map((k) => `${k} ${typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k])}`).join(' · ').slice(0, 160) : 'No properties';
+}
+
+export function eventsReport(log: LogEntry[]): EventsReport {
+  const groups = groupByPage(log);
+  const dpxAll = log.filter(isDpx).sort((a, b) => a.t - b.t);
+  const decoded = new Map(dpxAll.map((e) => [e, dpxEvent(e)]));
+  const timeline = dpxAll.map((e) => ({ t: e.t, dyType: decoded.get(e)!.dyType, id: decoded.get(e)!.props?.productId }));
+  const out: EventGroup[] = [];
+  const syncLoads: Array<{ group: EventGroup; has: boolean }> = [];
+
+  for (const group of groups) {
+    const dpx = group.entries.filter(isDpx);
+    const uia = group.entries.filter(isUia);
+    if (!group.page && !dpx.length && !uia.length) continue;
+    const { rel } = clockOf(group);
+    const moments = ctxMoments(group);
+    const views = pageViews(group);
+    const rows: EventRow[] = [];
+
+    for (const v of views) {
+      const ctx = v.ctx;
+      const checks: Check[] = [];
+      const props = ctx ? keyRows(ctx.raw) : [];
+      if (ctx) {
+        // Each format check sits on the property it is about.
+        for (const c of formatChecks(ctx)) {
+          const key = c.id.replace(/^context\./, '');
+          const r = props.find((x) => x.key === key);
+          if (!r) {
+            if (c.status !== 'ok') checks.push(c);
+            continue;
+          }
+          r.status = c.status;
+          r.check = c.status === 'ok' ? c.detail.replace(/[:.,].*$/, '') : c.detail.replace(/\.$/, '');
+          if (c.status === 'differs' && c.fix) r.fix = c.fix;
+        }
+      } else checks.push(check('event.ctx', 'Carries the page context', 'unknown', 'No ctx in this page view.'));
+      if (v.e.error) checks.push(check('event.sent', 'Reached DY', 'differs', `Not delivered: ${v.e.error}.`));
+      rows.push(finish({
+        id: v.e.id, t: v.e.t, at: v.at, source: 'uia', name: 'Page view', dyType: null, label: null,
+        summary: ctx ? ctxText(ctx) : 'No context',
+        props, checks, entry: v.e,
+      }, false));
+    }
+
+    const purchases: Array<{ e: DyRequestEntry; id: string | null }> = [];
+    for (const e of dpx) {
+      const ev = decoded.get(e)!;
+      const std = ev.dyType ? STANDARD[ev.dyType] ?? null : null;
+      const p = ev.props ?? {};
+      const checks: Check[] = [];
+      let props: PropRow[];
+      if (std) {
+        props = schemaRows(std.kind, p);
+        if (std.kind === 'cart') {
+          addValue(props, p);
+          // The SKU added on a product page is the SKU in its context.
+          const ctx = ctxWhen(moments, views, e.t);
+          if (ctx?.type === 'PRODUCT' && typeof p.productId === 'string') {
+            const sku = ctxData(ctx)[0];
+            if (p.productId === sku) refine(props, 'productId', "The product page's SKU", 'ok');
+            else refine(props, 'productId', `The context says ${sku ?? 'no SKU'}`, 'differs', FIX_SKU);
+          }
+        } else if (std.kind === 'purchase' || std.kind === 'sync') {
+          cartValue(props, std.kind, p);
+          const items = cartItems(p.cart);
+          if (items?.length) {
+            const { skus, adds } = addedBy(timeline, e.t);
+            const label = 'Every SKU was added in this visit';
+            const never = [...new Set(items.map((x) => x.productId).filter((x): x is string => !!x && !skus.has(x)))];
+            checks.push(!adds ? check('event.skus', label, 'unknown', 'No Add to Cart in this visit to compare with.')
+              : never.length ? check('event.skus', label, 'differs', `${list(never)} ${never.length === 1 ? 'is' : 'are'} in the cart, but no Add to Cart in this visit sent ${never.length === 1 ? 'it' : 'them'}.`, FIX_SKUS)
+                : check('event.skus', label, 'ok', `All ${plural(items.length, 'SKU')} match an Add to Cart.`));
+          }
+          if (std.kind === 'purchase') {
+            const id = isMissing(p.uniqueTransactionId) || p.uniqueTransactionId === '' ? null : String(p.uniqueTransactionId);
+            const before = purchases.length;
+            if (before) {
+              const same = id !== null && purchases.some((x) => x.id === id);
+              checks.push(check('purchase.once', 'One Purchase per order', 'differs', same
+                ? `Purchase number ${before + 1} on this page, with the same uniqueTransactionId. DY drops the repeat, but the page fires it again.`
+                : `Purchase number ${before + 1} on this page, ${id ? 'with another' : 'with no'} uniqueTransactionId, so DY counts the revenue again.`, same ? FIX_TWICE : FIX_TXN));
+            }
+            purchases.push({ e, id });
+          }
+        }
+      } else {
+        props = Object.keys(p).filter((k) => k !== 'dyType').map((k) => row(k, p[k], '', null));
+        if (ev.dyType) checks.push(check('event.type', 'Checked in this build', 'unknown', `${ev.dyType} is a standard event this build doesn't check yet.`));
+      }
+      // The same event with the same properties again within a second.
+      const twin = dpxAll.slice(0, dpxAll.indexOf(e)).reverse().find((x) => e.t - x.t <= TWICE_MS && sameEvent(decoded.get(x)!, ev));
+      if (twin) checks.push(check('event.twice', 'Sent once per action', 'differs', `The same event, with the same properties, was sent ${Math.round(e.t - twin.t)} ms earlier.`, FIX_TWICE));
+      if (e.error) checks.push(check('event.sent', 'Reached DY', 'differs', `Not delivered: ${e.error}.`));
+      rows.push(finish({
+        id: e.id, t: e.t, at: rel(e.t), source: 'dpx', name: ev.name, dyType: ev.dyType, label: std?.label ?? null,
+        summary: summaryOf(std?.kind ?? null, ev.props), props, checks, entry: e,
+      }, !ev.dyType));
+    }
+    rows.sort((a, b) => b.t - a.t);
+
+    // Page views on this load: one per context the load had, as DY counts a page view per change.
+    const loadChecks: Check[] = [];
+    const watched = isFullLoad(group);
+    const ranDy = uia.length > 0 || notesOf(group.entries, 'script-load').some((n) => /\/api_(dynamic|static)\.js/.test(String(dataOf(n.data).src ?? '')));
+    // A page request Chrome replaced before it loaded has no page views of its own.
+    if (group.page && ranDy && (watched || uia.length)) {
+      const VIEWS = 'One page view per page load and context change';
+      const expected = Math.max(1, moments.length);
+      const odd = views.filter((x) => x.ctx && moments.length && !moments.some((m) => sameCtx(m.ctx, x.ctx)));
+      loadChecks.push(!uia.length
+        ? check('event.views', VIEWS, 'differs', 'No uia page view on this page load.', FIX_VIEWS)
+        : watched && uia.length > expected
+          ? check('event.views', VIEWS, 'differs', `${plural(uia.length, 'page view')} for ${plural(expected, 'context')} on this page load.${odd.length ? ` The one at ${formatOffset(odd[0].at)} carried ${ctxText(odd[0].ctx)}, which the page never set.` : ''}`, FIX_VIEWS)
+          : check('event.views', VIEWS, 'ok', watched ? `${plural(uia.length, 'page view')}, ${uia.length === 1 ? 'for one context' : `one for each of ${expected} contexts`}.` : `${plural(uia.length, 'page view')}.`));
+    }
+    const type = (views.filter((x) => x.ctx).at(-1)?.ctx ?? moments.at(-1)?.ctx ?? null)?.type ?? null;
+    // A load whose start fell out of the log: DY's requests still name the page.
+    const url = group.page?.url ?? group.entries.map(sentFromUrl).find((x): x is string => !!x) ?? '';
+    const eg: EventGroup = { t: group.page?.t ?? rows[0]?.t ?? 0, url, path: url ? pathOf(url) : 'An earlier page', type, rows, checks: loadChecks, cut: !group.page };
+    if (group.page && uia.length) syncLoads.push({ group: eg, has: dpx.some((e) => decoded.get(e)!.dyType === 'sync-cart-v1') });
+    if (rows.length || loadChecks.length) out.push(eg);
+  }
+
+  // Across the tab.
+  const tabChecks: Check[] = [];
+  if (syncLoads.some((x) => x.has)) {
+    const SYNC = 'Sync Cart on every page load';
+    const without = syncLoads.filter((x) => !x.has);
+    for (const x of without) x.group.checks.push(check('event.sync', SYNC, 'differs', 'No Sync Cart on this page load, though the site sends it on others.', FIX_SYNC));
+    tabChecks.push(without.length
+      ? check('event.sync', SYNC, 'differs', `Sent on ${syncLoads.length - without.length} of ${plural(syncLoads.length, 'page load')}. Missing on ${list([...new Set(without.map((x) => x.group.path))].slice(0, 4))}.`, FIX_SYNC)
+      : check('event.sync', SYNC, 'ok', `Sent on all ${plural(syncLoads.length, 'page load')}.`));
+  }
+  const revenue = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && REVENUE.has(ev.dyType));
+  if (revenue.length) {
+    const CUR = 'The same currency on every revenue event';
+    const codes = revenue.map((ev) => (isMissing(ev.props?.currency) ? null : String(ev.props!.currency)));
+    const sent = [...new Set(codes.filter((x): x is string => x !== null))];
+    const none = codes.filter((x) => x === null).length;
+    tabChecks.push(sent.length > 1
+      ? check('event.currency', CUR, 'differs', `${list(sent)} on different events.`, FIX_CURRENCY)
+      : sent.length && none
+        ? check('event.currency', CUR, 'differs', `${sent[0]} on ${codes.length - none} of ${plural(codes.length, 'revenue event')}; the others send no currency.`, FIX_CURRENCY)
+        : sent.length
+          ? check('event.currency', CUR, 'ok', `${sent[0]} on every revenue event.`)
+          : check('event.currency', CUR, 'ok', 'No currency sent, so DY uses the section\'s. Only sites with more than one currency need it.'));
+  }
+  const ids = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && STANDARD[ev.dyType]?.kind === 'identify');
+  if (ids.length) {
+    const TYPE = 'One CUID type across the section';
+    const typesSent = [...new Set(ids.map((ev) => (isMissing(ev.props?.cuidType) ? 'id (default)' : String(ev.props!.cuidType))))];
+    tabChecks.push(typesSent.length > 1
+      ? check('event.cuidType', TYPE, 'differs', `${list(typesSent)} in this visit.`, FIX_CUID)
+      : check('event.cuidType', TYPE, 'ok', `${typesSent[0]} on ${ids.length === 1 ? 'the one event' : `all ${ids.length} events`}.`));
+  }
+
+  const rows = out.flatMap((g) => g.rows);
+  return {
+    groups: out.reverse(),
+    checks: tabChecks,
+    counts: {
+      all: rows.length,
+      dpx: rows.filter((r) => r.source === 'dpx').length,
+      uia: rows.filter((r) => r.source === 'uia').length,
+      differs: rows.filter((r) => r.status === 'differs').length,
+    },
+    since: rows.length ? Math.min(...rows.map((r) => r.t)) : null,
+    pages: out.filter((g) => g.rows.length).length,
+  };
+}
+
+function sameEvent(a: DyEvent, b: DyEvent): boolean {
+  return a.name === b.name && JSON.stringify(a.props) === JSON.stringify(b.props) && a.url === b.url;
+}
+
+/** The context's keys, type first, for the property table of a page view. */
+function keyRows(raw: Record<string, unknown>): PropRow[] {
+  const order = ['type', 'data', 'lng'];
+  const keys = [...order.filter((k) => k in raw), ...Object.keys(raw).filter((k) => !order.includes(k))];
+  return keys.map((k) => row(k, raw[k], '', null));
+}

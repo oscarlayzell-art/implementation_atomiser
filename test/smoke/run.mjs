@@ -28,35 +28,50 @@ const manifest = JSON.parse(readFileSync(join(ext, 'manifest.json'), 'utf8'));
 manifest.host_permissions.push('http://localhost/*', 'https://localhost/*');
 writeFileSync(join(ext, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
-// ---- The stand-in shop. Its server sets _dyid_server and redirects /go/* to /product/*; its page
-// sets the context, and consent to false until its consent tool (consent.js, at the end of the body)
-// changes it in place, as some sites do; it sends a dpx beacon as it's left (as DY's script does).
-const shopPage = (title) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
+// ---- The stand-in shop: a category page and two product pages. Its server sets _dyid_server
+// and redirects /go/* to /product/*; each page sets the context, and consent to false until its
+// consent tool (consent.js, at the end of the body) changes it in place, as some sites do; it sends
+// a dpx beacon as it's left (as DY's script does). The category page has a JSON-LD breadcrumb, the
+// product pages a breadcrumb nav, both for reference only. Add to cart keeps a cart in local
+// storage and sends it with each Add to Cart; the stub below sends Sync Cart from it on each load.
+const crumbsLd = `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: ['Home', 'Clothing', 'Socks'].map((name, i) => ({ '@type': 'ListItem', position: i + 1, name })) })}</script>`;
+const shopPage = (title, ctx, body) => `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><title>${title}</title>
 <link rel="preconnect" href="https://cdn.dynamicyield.com"><link rel="preconnect" href="https://st.dynamicyield.com"><link rel="preconnect" href="https://rcom.dynamicyield.com">
-<script>window.DY = window.DY || {}; DY.recommendationContext = { type: 'PRODUCT', data: ['SKU-123'] }; DY.userActiveConsent = { accepted: false };</script>
+<script>window.DY = window.DY || {}; DY.recommendationContext = ${JSON.stringify(ctx)}; DY.userActiveConsent = { accepted: false };</script>
 <script src="https://cdn.dynamicyield.com/api/8765432/api_dynamic.js"></script>
 <script src="https://cdn.dynamicyield.com/api/8765432/api_static.js"></script>
-</head><body><h1>${title}</h1><button id="atc" onclick="addToCart('SKU-123')">Add to cart</button>
-<ul class="grid"><li><button class="add" onclick="addToCart('SKU-1')">Add</button></li><li><button class="add" onclick="addToCart('SKU-2')">Add</button></li></ul>
-<a id="next" href="/product/hat">Next product</a>
-<script>function addToCart(sku) { fetch('https://async-px.dynamicyield.com/dpx?cnst=1', { method: 'POST', body: JSON.stringify({
-  name: 'Add to Cart', url: location.href, props: JSON.stringify({ dyType: 'add-to-cart-v1', value: 49.99, currency: 'GBP', productId: sku, quantity: 1 }) }) }); }
+</head><body>${body}
+<script>function addToCart(sku) {
+  const cart = JSON.parse(localStorage.getItem('shop-cart') || '[]');
+  const line = cart.find((x) => x.productId === sku);
+  if (line) line.quantity++; else cart.push({ productId: sku, quantity: 1, itemPrice: 49.99 });
+  localStorage.setItem('shop-cart', JSON.stringify(cart));
+  fetch('https://async-px.dynamicyield.com/dpx?cnst=1', { method: 'POST', body: JSON.stringify({
+  name: 'Add to Cart', url: location.href, props: JSON.stringify({ dyType: 'add-to-cart-v1', value: 49.99, currency: 'GBP', productId: sku, quantity: 1, cart }) }) }); }
 addEventListener('pagehide', () => navigator.sendBeacon('https://async-px.dynamicyield.com/dpx?cnst=1', JSON.stringify({ name: 'Leaving', url: location.href, props: '{}' })));</script>
 <script src="/consent.js"></script>
 </body></html>`;
+const productBody = (title) => `<nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/category/socks">Socks</a></li><li>${title}</li></ol></nav>
+<h1>${title}</h1><button id="atc" onclick="addToCart('SKU-123')">Add to cart</button>
+<ul class="grid"><li><button class="add" onclick="addToCart('SKU-1')">Add</button></li><li><button class="add" onclick="addToCart('SKU-2')">Add</button></li></ul>
+<a id="next" href="/product/hat">Next product</a>`;
 const server = createServer((req, res) => {
   if (req.url === '/favicon.ico') return void res.writeHead(404).end();
   if (req.url === '/consent.js') return void res.writeHead(200, { 'content-type': 'text/javascript' }).end('DY.userActiveConsent.accepted = true;');
   if (req.url.startsWith('/go/')) return void res.writeHead(302, { location: req.url.replace('/go/', '/product/') }).end();
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': '_dyid_server=-4242; Max-Age=31536000; Path=/' });
-  res.end(shopPage(req.url.includes('hat') ? 'Wool hat' : 'Merino socks'));
+  if (req.url.startsWith('/category/')) {
+    return void res.end(shopPage('Socks', { type: 'CATEGORY', data: ['Clothing', 'Socks'] }, `${crumbsLd}<h1>Socks</h1><a id="to-socks" href="/go/socks">Merino socks</a>`));
+  }
+  const hat = req.url.includes('hat');
+  res.end(shopPage(hat ? 'Wool hat' : 'Merino socks', { type: 'PRODUCT', data: [hat ? 'SKU-777' : 'SKU-123'] }, productBody(hat ? 'Wool hat' : 'Merino socks')));
 });
 await new Promise((r) => server.listen(0, r));
 const port = server.address().port;
 
 // What DY's script does, in miniature, once the visitor has consented: cookies (one rewritten 50 times, as DY does with
-// _dy_soct), the DY object set again and again, a uia page view and a batch by beacon, and a
-// Choose call whose JSON header makes the browser send a CORS preflight first.
+// _dy_soct), the DY object set again and again, a uia page view, a batch and the site's Sync Cart
+// by beacon, and a Choose call whose JSON header makes the browser send a CORS preflight first.
 const staticJs = `
   for (let i = 0; i < 100; i++) window.DY = window.DY;
   const go = () => {
@@ -67,6 +82,9 @@ const staticJs = `
   for (let i = 0; i < 50; i++) document.cookie = '_dy_soct=' + Date.now() + '.' + i + '; path=/; max-age=31536000';
   navigator.sendBeacon('https://async-px.dynamicyield.com/uia?cnst=1&sec=8765432', JSON.stringify({ url: location.href, ctx: DY.recommendationContext }));
   navigator.sendBeacon('https://async-px.dynamicyield.com/batch?cnst=1', JSON.stringify({ md: { rurl: location.href }, data: [{ type: 'imp', expId: 1 }, { type: 'imp', expId: 2 }] }));
+  const cart = JSON.parse(localStorage.getItem('shop-cart') || '[]');
+  const value = Math.round(cart.reduce((sum, x) => sum + x.itemPrice * x.quantity, 0) * 100) / 100;
+  navigator.sendBeacon('https://async-px.dynamicyield.com/dpx?cnst=1', JSON.stringify({ name: 'Sync Cart', url: location.href, props: JSON.stringify({ dyType: 'sync-cart-v1', value, currency: 'GBP', cart }) }));
   fetch('https://direct.dy-api.com/v2/serve/user/choose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
     user: { dyid: '-4242', dyid_server: '-4242' }, session: { dy: 'abc123' }, selector: { names: ['PDP Recs'] },
     context: { page: { type: 'PRODUCT', data: ['SKU-123'], location: location.href } } }) });
@@ -118,7 +136,10 @@ try {
   check(scripts.includes('ia-watcher') && scripts.includes('ia-bridge'), 'watcher and bridge registered for the allowed site');
 
   const shop = await context.newPage();
-  await shop.goto(`http://localhost:${port}/go/socks`);
+  await shop.goto(`http://localhost:${port}/category/socks`);
+  await wait(1500);
+  await shop.click('#to-socks');
+  await shop.waitForURL(/\/product\/socks$/);
   await wait(1500);
   await shop.click('#atc');
   await wait(300);
@@ -142,7 +163,7 @@ try {
 
   // Watching: the rail, with Setup first.
   const rail = await panel.locator('nav.rail').innerText().catch(() => '');
-  check(/Setup[\s\S]*Identity[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1, 'rail shows Setup, Identity and Log, with the live dot');
+  check(/Setup[\s\S]*Context[\s\S]*Events[\s\S]*Identity[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1, 'rail shows Setup, Context, Events, Identity and Log, with the live dot');
   let text = await panel.locator('main').innerText();
   check(text.includes('Installed') && text.includes('8765432') && text.includes('Open in admin'), 'Setup shows Installed and the section with its admin link');
   check(text.includes('Match the US data centre') && /High in the head|Middle of the head|Low in the head/.test(text), 'Setup shows the data centre and the snippet position');
@@ -160,6 +181,54 @@ try {
     await panel.setViewportSize({ width: 440, height: 1100 });
   };
   await shots('setup');
+
+  // Context: the product page's context, its timing, the SKU against the Add to Cart events, the
+  // category map from the category page before it, and the page's own facts for reference.
+  await panel.getByRole('button', { name: 'Context' }).click();
+  await wait(300);
+  text = await panel.locator('main').innerText();
+  check((await panel.locator('.type-capsule').innerText().catch(() => '')) === 'PRODUCT', 'Context shows the type capsule');
+  check(text.includes('Context set: PRODUCT · SKU-123') && text.includes('api_dynamic.js ran') && text.includes('uia page view sent: PRODUCT'), 'Context timeline: set, scripts ran, page view');
+  check(/Set at \+\d+ ms, \d+ ms before api_dynamic\.js ran\./.test(text) && text.includes('DY assigned no OTHER.'), `Context set before the scripts, no OTHER (${(/Set at [^\n]*/.exec(text) ?? ['none'])[0]})`);
+  check(text.includes('DY.recommendationContext = {') && text.includes('type: "PRODUCT"') && text.includes('by an inline script (line 3)'), 'Context shows the code as set, and who set it');
+  const ctxChecks = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', '')]));
+  const ctxState = (label) => ctxChecks.find(([l]) => l === label)?.[1];
+  check(ctxState('Same SKU as the Add to Cart on this page') === 'differs' && text.includes('Add to Cart sent productId SKU-2, but the context said SKU-123.'),
+    `Context: the SKU-2 adds differ from the product page's SKU (${ctxChecks.map((c) => c.join('=')).join(', ')})`);
+  check(ctxState('DY received the context the page set') === 'ok' && ctxState('type is a DY page type, in capitals') === 'ok' && ctxState('data is an array with one SKU') === 'ok', 'Context format and page view as expected');
+  check(text.includes('This SKU was opened from Clothing › Socks') && (await panel.locator('.node--current').innerText().catch(() => '')).includes('Socks'), 'Category map: SKU-123 under Clothing › Socks');
+  check(text.includes('Home › Socks › Merino socks') && text.includes('en-GB'), "Reference: the page's breadcrumb and html lang");
+  check(/CATEGORY\s+Clothing › Socks/.test(text) && /PRODUCT\s+SKU-123/.test(text), 'Context changes list the category page and the product page');
+  await shots('context');
+
+  // Events: every dpx and uia on both pages, checked.
+  await panel.getByRole('button', { name: 'Events' }).click();
+  await wait(300);
+  text = await panel.locator('main').innerText();
+  const chips = await panel.locator('.filters .dsi-filter').allInnerTexts();
+  check(chips.length === 4 && /^Differs\s+[1-9]/.test(chips[3]), `Events filters with counts (${chips.join(' | ')})`);
+  const evRows = await panel.locator('.ev-row').evaluateAll((els) => els.map((el) => [el.querySelector('.ev-title')?.textContent, el.querySelector('.ev-summary')?.textContent, el.querySelector('.ev-status')?.textContent]));
+  const evRow = (title, summary) => evRows.find(([t, s]) => t === title && (!summary || s.includes(summary)));
+  check(evRow('Add to Cart', 'productId SKU-123')?.[2] === 'as expected' && evRow('Add to Cart', 'productId SKU-2')?.[2] === 'differs', `Events: SKU-123 add as expected, SKU-2 add differs (${evRows.filter((r) => r[0] === 'Add to Cart').map((r) => r.join(' / ')).join(' ; ')})`);
+  check(evRow('Sync Cart')?.[2] === 'as expected' && evRow('Page view', 'PRODUCT · SKU-123')?.[2] === 'as expected' && evRow('Page view', 'CATEGORY · Clothing › Socks')?.[2] === 'as expected', 'Events: Sync Cart and both page views as expected');
+  // route() can't answer a beacon sent as a page unloads, so --host-rules refuses it: the custom
+  // Leaving event shows that it never reached DY.
+  await panel.locator('.ev-row', { hasText: 'Leaving' }).first().click();
+  await wait(200);
+  const leavingDetail = await panel.locator('.ev-row-wrap', { hasText: 'Leaving' }).first().locator('.ev-detail').innerText().catch(() => '');
+  check(evRow('Leaving')?.[2] === 'differs' && leavingDetail.includes('Not delivered: net::ERR_CONNECTION_REFUSED'), `Events: the custom Leaving event from the category page, refused here (${evRow('Leaving')?.join(' / ')})`);
+  await panel.locator('.ev-row', { hasText: 'Leaving' }).first().click();
+  check(text.includes('Sync Cart on every page load') && text.includes('The same currency on every revenue event'), 'Events: checks across the visit');
+  await panel.locator('.ev-row', { hasText: 'productId SKU-123' }).first().click();
+  await wait(200);
+  const detailText = await panel.locator('.ev-detail').first().innerText();
+  check(detailText.includes('dyType add-to-cart-v1') && detailText.includes('Price × quantity: 49.99 × 1') && detailText.includes("The product page's SKU"), 'Events: an Add to Cart opens to its properties and checks');
+  await panel.locator('.ev-row', { hasText: 'productId SKU-2' }).first().click();
+  await wait(200);
+  const differsDetail = await panel.locator('.ev-row-wrap', { hasText: 'productId SKU-2' }).first().locator('.ev-detail').innerText();
+  check(differsDetail.includes('The context says SKU-123') && differsDetail.includes('Check both SKUs in the feed'), 'Events: the differing add says why, with the next step');
+  check(/\d+ events on 2 pages since \d\d:\d\d:\d\d\./.test(text), 'Events footer counts events and pages');
+  await shots('events');
 
   await panel.getByRole('button', { name: 'Identity' }).click();
   await wait(300);
@@ -195,9 +264,11 @@ try {
 
   const readLog = async () => (await sw.evaluate(() => chrome.storage.session.get(null)))[`log:${tabId}`] ?? [];
   let log = await readLog();
-  const has = (pred) => log.filter(pred).length;
   const pages = log.filter((e) => e.k === 'page');
-  check(pages.length === 1 && pages[0].url.endsWith('/product/socks') && pages[0].redirectedFrom?.endsWith('/go/socks'), 'one page for the redirect, first URL kept');
+  check(pages.length === 2 && pages[0].url.endsWith('/category/socks') && pages[1].url.endsWith('/product/socks') && pages[1].redirectedFrom?.endsWith('/go/socks'), 'one page for the redirect, first URL kept');
+  // The rest is about the product page.
+  const productEntries = groupByPage(log).find((g) => g.page?.url.endsWith('/product/socks'))?.entries ?? [];
+  const has = (pred) => productEntries.filter(pred).length;
   check(has((e) => e.k === 'site-set-cookie' && e.cookies[0]?.name === '_dyid_server') >= 1, "site's server set _dyid_server");
   check(has((e) => e.k === 'note' && e.kind === 'script-tag' && /api_dynamic\.js$/.test(e.data.src)) === 1, 'api_dynamic.js tag seen');
   check(has((e) => e.k === 'dy' && e.kind === 'script-static' && e.status === 200) === 1, 'api_static.js loaded');
@@ -214,8 +285,11 @@ try {
   check(has((e) => e.k === 'note' && e.kind === 'cookie-write' && e.data.raw.startsWith('_dyid=')) === 1, '_dyid write noted');
   check(has((e) => e.k === 'cookie-change' && !e.removed) >= 4, 'cookie changes for _dyid_server, _dyid, _dyjsession, _dy_soct');
   check(has((e) => e.k === 'cookies' && e.cookies.length === 4) >= 1, 'cookie snapshot holds the four DY cookies');
-  check(has((e) => e.k === 'note' && e.kind === 'beacon') === 0 && has((e) => e.k === 'note' && e.kind === 'xhr') === 0, 'no copies of requests Chrome already logged');
-  const clicks = log.filter((e) => e.k === 'note' && e.kind === 'user-click');
+  check(log.filter((e) => e.k === 'note' && (e.kind === 'beacon' || e.kind === 'xhr')).length === 0, 'no copies of requests Chrome already logged');
+  check(has((e) => e.k === 'note' && e.kind === 'dom-ready' && e.data.page?.lang === 'en-GB' && e.data.page?.breadcrumb?.join('/') === 'Home/Socks/Merino socks') === 1, "page facts: html lang and the breadcrumb nav");
+  const catFacts = groupByPage(log)[0].entries.find((e) => e.k === 'note' && e.kind === 'dom-ready')?.data.page;
+  check(catFacts?.breadcrumb?.join('/') === 'Home/Clothing/Socks', `page facts: the category page's JSON-LD breadcrumb (${catFacts?.breadcrumb?.join(' › ')})`);
+  const clicks = productEntries.filter((e) => e.k === 'note' && e.kind === 'user-click');
   check(clicks.length === 2 && clicks[0].data.selector === '#atc' && /nth-of-type\(2\)/.test(clicks[1].data.selector ?? ''), `your clicks recorded with selectors (${clicks.map((c) => c.data.selector).join(' | ')})`);
   check(has((e) => e.k === 'note' && e.kind === 'click-test' && e.data.found && e.data.shown) === 1, 'scripted click found its element');
   check(has((e) => e.k === 'note' && e.kind === 'consent-changed' && e.data.how === 'in place' && /consent\.js/.test(e.data.by?.[0] ?? '')) === 1, 'consent changed in place, noted once with who did it');
@@ -223,8 +297,8 @@ try {
   for (const kind of ['start', 'context', 'consent', 'script-tag', 'fetch-response', 'load']) {
     check(has((e) => e.k === 'note' && e.kind === kind) >= 1, `page note: ${kind}`);
   }
-  const startT = log.find((e) => e.k === 'note' && e.kind === 'start')?.t ?? Infinity;
-  const tagT = log.find((e) => e.k === 'note' && e.kind === 'script-tag')?.t ?? -Infinity;
+  const startT = productEntries.find((e) => e.k === 'note' && e.kind === 'start')?.t ?? Infinity;
+  const tagT = productEntries.find((e) => e.k === 'note' && e.kind === 'script-tag')?.t ?? -Infinity;
   check(startT < tagT, 'watcher started before the DY script tag');
 
   text = await panel.locator('main').innerText();
@@ -241,8 +315,11 @@ try {
   log = await readLog();
   const groups = groupByPage(log);
   const leaving = (g) => g.entries.some((e) => e.k === 'dy' && e.body?.value?.name === 'Leaving');
-  check(groups.length === 2 && leaving(groups[0]) && !leaving(groups[1]), 'beacon sent while leaving shows on the page it left');
-  check(has((e) => e.k === 'note' && e.kind === 'user-click' && e.data.selector === '#next') === 1, 'the link click recorded too');
+  check(groups.length === 3 && leaving(groups[0]) && leaving(groups[1]) && !leaving(groups[2]), 'beacon sent while leaving shows on the page it left');
+  check(groups[1].entries.filter((e) => e.k === 'note' && e.kind === 'user-click' && e.data.selector === '#next').length === 1, 'the link click recorded too');
+  const hatSync = groups[2].entries.find((e) => e.k === 'dy' && e.body?.value?.name === 'Sync Cart');
+  const synced = hatSync ? JSON.parse(hatSync.body.value.props).cart.map((x) => `${x.productId}×${x.quantity}`).join(' ') : '';
+  check(synced === 'SKU-123×1 SKU-2×2', `the next page's Sync Cart carries the cart (${synced})`);
   writeFileSync(join(out, 'log.json'), JSON.stringify(log, null, 2));
   check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);
 } finally {

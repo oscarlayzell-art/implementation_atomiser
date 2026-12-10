@@ -76,3 +76,21 @@ test('puts beacons sent while leaving a page back on that page', () => {
   assert.deepEqual(groups[0].entries.map((e) => (e.k === 'dy' ? e.id : e.k)), ['note', 'tile-click']);
   assert.deepEqual(groups[1].entries.map((e) => (e.k === 'dy' ? e.id : e.k)), ['pdp-view', 'late'], 'own page and too late stay');
 });
+
+test('finds the page a beacon left past a replaced page request, and after a sort or filter changed its query', () => {
+  const plp = 'https://shop.example.com/p1';
+  const pdp = 'https://shop.example.com/p2';
+  const groups = groupByPage([
+    page(1000, 'p1'),
+    note(1100, 'start'),
+    // Chrome replaced the first request for the product page before it loaded: no watcher start.
+    page(5000, 'p2'),
+    page(5060, 'p2'),
+    note(5100, 'start'),
+    beacon(5065, 'tile-click', { name: 'PLP tile click', url: `${plp}?sort=price&page=2` }),
+  ]);
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups[0].entries.map((e) => (e.k === 'dy' ? e.id : e.k)), ['note', 'tile-click']);
+  assert.equal(groups[1].entries.length, 0);
+  assert.equal(groups[2].page?.url, pdp);
+});

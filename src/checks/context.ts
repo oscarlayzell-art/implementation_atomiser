@@ -1,0 +1,452 @@
+// The Context page: what DY was told about each page, when the page set it, whether it is in DY's
+// format, and whether it agrees with DY's other signals: the Add to Cart fired on a product page,
+// Sync Cart beside a cart context, the URL on single-page sites, and the category map built while
+// browsing. Rules: the check catalogue (plan doc, tab 2) and dy.dev's Page Context for Web; each
+// fix is the catalogue's "Next step".
+
+import { groupByPage, type LogEntry, type PageGroup } from '../shared/log.ts';
+import { formatMs, formatOffset } from '../shared/text.ts';
+import { clockOf, currentLoad, isFullLoad, notesOf, scriptRanAt } from './setup.ts';
+import {
+  ctxData,
+  ctxMoments,
+  ctxText,
+  dpxEvent,
+  isDpx,
+  loadedAt,
+  pageFactsOf,
+  pageViews,
+  PAGE_TYPES,
+  sameCtx,
+  type Ctx,
+  type CtxMoment,
+} from './signals.ts';
+import { check, dataOf, type Check, type CheckStatus } from './types.ts';
+
+const FIX_SET = "Set the context once, in the page's own code, above the DY scripts";
+const FIX_FORMAT = 'Send the type in capitals and data as an array of strings, with one SKU for a product page';
+const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
+const FIX_CART = 'Build the cart context and Sync Cart from the same cart data';
+const FIX_SPA = 'Set the context on every route change, or enable context detection rules for the section';
+const FIX_LNG = 'Use a language and a country code, such as en_GB';
+
+/** Without a load event, a change this soon after the start still counts as during the load. */
+const LOADING_MS = 3000;
+/** A context change this soon after a URL change belongs to it. */
+const ROUTE_MS = 2000;
+/** An event this close to a cart context was sent with it. */
+const PAIR_MS = 1000;
+
+export interface TimelineStep {
+  at: number;
+  text: string;
+  kind: 'muted' | 'ctx' | 'script' | 'uia' | 'event';
+}
+
+export interface CategoryNode {
+  name: string;
+  path: string[];
+  /** SKUs whose product page was opened straight from this category. */
+  skus: string[];
+  children: CategoryNode[];
+  /** The current page's category, or the one its SKU was reached from. */
+  current: boolean;
+}
+
+export interface HistoryRow {
+  t: number;
+  ctx: Ctx;
+  path: string;
+  note: string;
+  status: CheckStatus;
+}
+
+export interface ContextReport {
+  /** The page load shown. */
+  url: string | null;
+  /** Whether the watcher saw the context set; if not, it comes from DY's page view. */
+  watched: boolean;
+  /** The current load's context: the latest the page set, else the latest DY used. */
+  ctx: Ctx | null;
+  /** Who set it, such as "by an inline script (line 12)". */
+  by: string | null;
+  moments: CtxMoment[];
+  timeline: TimelineStep[];
+  /** Set before the scripts, by the page, and steady while the page loads. */
+  timing: Check[];
+  format: Check[];
+  /** Against DY's other signals: Add to Cart, Sync Cart and the URL. */
+  signals: Check[];
+  /** For a product page: the category its SKU was opened from. */
+  reachedFrom: string[] | null;
+  map: CategoryNode[];
+  /** Different category paths seen in this tab. */
+  categories: number;
+  reference: { breadcrumb: string[] | null; lang: string | null; lng: string | null };
+  /** Every context in this tab, newest first. */
+  history: HistoryRow[];
+}
+
+const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
+
+function pathOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+}
+
+/** The context in force at time t on a load. */
+function ctxAt(moments: CtxMoment[], t: number): Ctx | null {
+  let c: Ctx | null = null;
+  for (const m of moments) if (m.t <= t) c = m.ctx;
+  return c;
+}
+
+/** Format checks for one context, as DY's Page Context for Web describes it. */
+export function formatChecks(c: Ctx): Check[] {
+  const out: Check[] = [];
+  const TYPE = 'type is a DY page type, in capitals';
+  if (c.type === null) out.push(check('context.type', TYPE, 'differs', 'No type was sent.', FIX_FORMAT));
+  else if (c.type !== c.type.toUpperCase()) out.push(check('context.type', TYPE, 'differs', `${c.type} isn't in capitals.`, FIX_FORMAT));
+  else if (!(PAGE_TYPES as readonly string[]).includes(c.type)) out.push(check('context.type', TYPE, 'differs', `${c.type} isn't one of DY's page types: ${PAGE_TYPES.join(', ')}.`, FIX_FORMAT));
+  else out.push(check('context.type', TYPE, 'ok', `${c.type}.`));
+
+  const type = c.type?.toUpperCase() ?? null;
+  const DATA = type === 'PRODUCT' ? 'data is an array with one SKU'
+    : type === 'CATEGORY' ? 'data is the category path, as strings'
+      : type === 'CART' ? 'data is the cart SKUs, [] when empty'
+        : 'data is an array of strings';
+  const data = c.data;
+  if (data === undefined || data === null) {
+    if (type === 'PRODUCT' || type === 'CATEGORY') out.push(check('context.data', DATA, 'differs', 'No data was sent.', FIX_FORMAT));
+    else if (type === 'CART') out.push(check('context.data', DATA, 'differs', 'No data was sent. An empty cart sends [].', FIX_FORMAT));
+    else out.push(check('context.data', DATA, 'ok', `None, which ${type ?? 'this type'} doesn't need.`));
+  } else if (!Array.isArray(data)) {
+    out.push(check('context.data', DATA, 'differs', `data is ${typeof data === 'string' ? 'a string' : `a ${typeof data}`}, not an array.`, FIX_FORMAT));
+  } else if (data.some((x) => typeof x !== 'string')) {
+    const odd = [...new Set(data.filter((x) => typeof x !== 'string').map((x) => (x === null ? 'null' : typeof x)))];
+    out.push(check('context.data', DATA, 'differs', `data holds ${list(odd.map((x) => `${x}${x === 'null' ? '' : 's'}`))}, not only strings.`, FIX_FORMAT));
+  } else if (type === 'PRODUCT' && data.length !== 1) {
+    out.push(check('context.data', DATA, 'differs', data.length ? `data has ${data.length} SKUs, not one.` : 'data is empty.', FIX_FORMAT));
+  } else if (type === 'CATEGORY' && !data.length) {
+    out.push(check('context.data', DATA, 'differs', 'data is empty. Send the full path, top level first.', FIX_FORMAT));
+  } else {
+    const n = data.length;
+    out.push(check('context.data', DATA, 'ok',
+      type === 'PRODUCT' ? `One SKU: ${data[0]}.`
+        : type === 'CATEGORY' ? `${n} level${n === 1 ? '' : 's'}: ${data.join(' › ')}.`
+          : type === 'CART' ? (n ? `${n} SKU${n === 1 ? '' : 's'}.` : 'An empty cart.')
+            : n ? `${n} string${n === 1 ? '' : 's'}.` : 'An empty array.'));
+  }
+
+  if (c.lng !== undefined) {
+    const LNG = 'lng uses the form en_GB';
+    out.push(typeof c.lng === 'string' && /^[a-z]{2}_[A-Z]{2}$/.test(c.lng)
+      ? check('context.lng', LNG, 'ok', `${c.lng}.`)
+      : check('context.lng', LNG, 'differs', `lng is ${JSON.stringify(c.lng)}.`, FIX_LNG));
+  }
+  return out;
+}
+
+function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
+  const watched = notesOf(group.entries, 'start').length > 0;
+  if (!watched) return [check('context.before', 'Set before the scripts run', 'unknown', "The watcher wasn't running when this page loaded.")];
+  const dynamic = scriptRanAt(group, 'api_dynamic.js');
+  const ran = dynamic ?? scriptRanAt(group, 'api_static.js');
+  const file = dynamic !== null ? 'api_dynamic.js' : 'api_static.js';
+  const loaded = loadedAt(group);
+  const pageSet = moments.find((m) => m.source !== 'dy');
+  const dySet = moments.find((m) => m.source === 'dy');
+  const out: Check[] = [];
+
+  const BEFORE = 'Set before the scripts run';
+  out.push(
+    ran === null
+      ? check('context.before', BEFORE, 'unknown', "DY's scripts haven't run on this page yet.")
+      : !pageSet || (dySet && dySet.t < pageSet.t && dySet.at <= ran)
+        ? check('context.before', BEFORE, 'differs', `The page set no context before ${file} ran at ${formatMs(ran)}${dySet ? `, so DY used ${ctxText(dySet.ctx)}` : ''}.`, FIX_SET)
+        : pageSet.at <= ran
+          ? check('context.before', BEFORE, 'ok', `Set at ${formatMs(pageSet.at)}, ${Math.max(0, Math.round(ran - pageSet.at))} ms before ${file} ran.`)
+          : pageSet.source === 'seen' && pageSet.since !== null && pageSet.since <= ran
+            ? check('context.before', BEFORE, 'unknown', `Found at ${formatMs(pageSet.at)} by looking: it was set between ${formatMs(pageSet.since)} and then, and ${file} ran at ${formatMs(ran)}.`)
+            : check('context.before', BEFORE, 'differs', `Set at ${formatMs(pageSet.at)}, after ${file} ran at ${formatMs(ran)}.`, FIX_SET),
+  );
+
+  const OWN = 'Set by the page, not OTHER from DY';
+  const dyOther = moments.find((m) => m.source === 'dy' && m.ctx.type === 'OTHER');
+  const firstView = pageViews(group)[0];
+  out.push(
+    dyOther
+      ? check('context.own', OWN, 'differs', `DY set OTHER itself at ${formatMs(dyOther.at)}${pageSet && pageSet.t < dyOther.t ? ", replacing the page's context" : ", as the page hadn't set one"}.`, FIX_SET)
+      : pageSet
+        ? check('context.own', OWN, 'ok', 'DY assigned no OTHER.')
+        : firstView
+          ? check('context.own', OWN, 'differs', `The page set no context, so DY counted the page view as ${firstView.ctx?.type ?? 'OTHER'}.`, FIX_SET)
+          : check('context.own', OWN, 'unknown', 'No context set on this page yet.'),
+  );
+
+  const STEADY = "Doesn't switch while the page loads";
+  const during = (m: CtxMoment) => (loaded === null ? m.at < LOADING_MS : m.at <= loaded);
+  const switched = moments.findIndex((m, i) => i > 0 && during(m));
+  const later = moments.slice(1).filter((m) => !during(m));
+  out.push(
+    switched > 0
+      ? check('context.steady', STEADY, 'differs', `Switched from ${ctxText(moments[switched - 1].ctx)} to ${ctxText(moments[switched].ctx)} at ${formatMs(moments[switched].at)}, while the page loaded.`, FIX_SET)
+      : later.length
+        ? check('context.steady', STEADY, 'ok', `Steady while the page loaded. Later it changed to ${list(later.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}`))}, and DY counts each change as a page view.`)
+        : moments.length
+          ? check('context.steady', STEADY, 'ok', 'Set once, and it stayed.')
+          : check('context.steady', STEADY, 'unknown', 'No context set on this page yet.'),
+  );
+  return out;
+}
+
+/** SKUs in a cart array, such as Sync Cart's or Add to Cart's. */
+function cartSkus(cart: unknown): string[] {
+  return Array.isArray(cart) ? cart.map((x) => dataOf(x).productId).filter((x) => x !== undefined && x !== null).map(String) : [];
+}
+
+function signalChecks(log: LogEntry[], group: PageGroup, moments: CtxMoment[]): Check[] {
+  const out: Check[] = [];
+  const events = group.entries.filter(isDpx).map((e) => ({ e, ev: dpxEvent(e) }));
+  const views = pageViews(group);
+  // The context in force when an event fired: as the page set it, else as DY last received it.
+  const ctxWhen = (t: number): Ctx | null => ctxAt(moments, t) ?? (views.filter((x) => x.e.t <= t && x.ctx).at(-1)?.ctx ?? null);
+  const types = new Set([...moments.map((m) => m.ctx.type), ...views.map((x) => x.ctx?.type)]);
+
+  // Each page view should carry a context the page set: anything else came from somewhere else.
+  const set = moments.filter((m) => m.source !== 'dy');
+  if (set.length && views.length && notesOf(group.entries, 'start').length) {
+    const RECEIVED = 'DY received the context the page set';
+    const { rel } = clockOf(group);
+    const odd = views.filter((x) => x.ctx && !set.some((m) => sameCtx(m.ctx, x.ctx)));
+    out.push(odd.length
+      ? check('context.received', RECEIVED, 'differs', `The page view at ${formatOffset(rel(odd[0].e.t))} carried ${ctxText(odd[0].ctx)}, but the page set ${list([...new Set(set.map((m) => ctxText(m.ctx)))])}${odd.length > 1 ? ` (${odd.length} page views like this)` : ''}. Something else sent it, such as a second call or a context detection rule.`, FIX_SET)
+      : check('context.received', RECEIVED, 'ok', `${views.length === 1 ? 'The page view' : `All ${views.length} page views`} carried the context the page set.`));
+  }
+
+  if (types.has('PRODUCT')) {
+    const SKU = 'Same SKU as the Add to Cart on this page';
+    const adds = events
+      .filter((x) => x.ev.dyType === 'add-to-cart-v1')
+      .map((x) => ({ id: x.ev.props?.productId, ctx: ctxWhen(x.e.t) }))
+      .filter((x) => x.ctx?.type === 'PRODUCT');
+    const off = adds.filter((x) => String(x.id ?? '') !== ctxData(x.ctx)[0]);
+    const skus = [...new Set(adds.map((x) => ctxData(x.ctx)[0]))];
+    out.push(
+      !adds.length
+        ? check('context.sku', SKU, 'unknown', 'No Add to Cart on this page yet.')
+        : off.length
+          ? check('context.sku', SKU, 'differs', `Add to Cart sent productId ${list([...new Set(off.map((x) => (x.id === undefined ? '(none)' : String(x.id))))])}, but the context said ${list([...new Set(off.map((x) => ctxData(x.ctx)[0] ?? '(none)'))])}.`, FIX_SKU)
+          : check('context.sku', SKU, 'ok', `Add to Cart sent productId ${list(skus)}, the same SKU as the context${adds.length > 1 ? `, ${adds.length} times` : ''}.`),
+    );
+  }
+
+  const cartAt = [...moments.map((m) => ({ t: m.t, ctx: m.ctx })), ...views.map((x) => ({ t: x.e.t, ctx: x.ctx }))]
+    .filter((x): x is { t: number; ctx: Ctx } => x.ctx?.type === 'CART')
+    .sort((a, b) => a.t - b.t)
+    .at(-1);
+  if (cartAt) {
+    const CART = "Cart context matches Sync Cart and this visit's adds";
+    const skus = ctxData(cartAt.ctx);
+    // Events sent with the cart context, or just before it, count; later ones change the cart again.
+    const upTo = cartAt.t + PAIR_MS;
+    const syncs = events.filter((x) => x.ev.dyType === 'sync-cart-v1');
+    const sync = syncs.filter((x) => x.e.t <= upTo).at(-1) ?? syncs[0];
+    const synced = sync ? cartSkus(sync.ev.props?.cart) : null;
+    // The SKUs added in this visit and not removed since.
+    const inCart = new Set<string>();
+    let adds = 0;
+    for (const ev of log.filter(isDpx).filter((e) => e.t <= upTo).sort((a, b) => a.t - b.t).map(dpxEvent)) {
+      const id = ev.props?.productId;
+      if (id === undefined || id === null || id === '') continue;
+      if (ev.dyType === 'add-to-cart-v1') {
+        inCart.add(String(id));
+        adds++;
+      } else if (ev.dyType === 'remove-from-cart-v1') inCart.delete(String(id));
+    }
+    const missing = [...inCart].filter((s) => !skus.includes(s));
+    const offSync = synced ? [...new Set([...synced.filter((s) => !skus.includes(s)), ...skus.filter((s) => !synced.includes(s))])] : [];
+    out.push(
+      offSync.length
+        ? check('context.cart', CART, 'differs', `The cart context lists ${skus.length ? list(skus) : 'nothing'}, but Sync Cart lists ${synced!.length ? list(synced!) : 'nothing'}.`, FIX_CART)
+        : missing.length
+          ? check('context.cart', CART, 'differs', `${list(missing)} ${missing.length === 1 ? 'was' : 'were'} added in this visit but ${missing.length === 1 ? "isn't" : "aren't"} in the cart context, and no Remove from Cart was seen.`, FIX_CART)
+          : !synced && !adds
+            ? check('context.cart', CART, 'unknown', 'No Sync Cart or Add to Cart to compare with yet.')
+            : check('context.cart', CART, 'ok', `${skus.length} SKU${skus.length === 1 ? '' : 's'}, the same as ${[synced ? 'Sync Cart' : '', adds ? 'the SKUs added in this visit' : ''].filter(Boolean).join(' and ')}.`),
+    );
+  }
+
+  // Single-page sites: a new route needs a new context, or DY keeps the last page's.
+  const routes = notesOf(group.entries, 'url-change');
+  let lastPath = group.page ? pathOf(group.page.url) : null;
+  const moves: Array<{ t: number; path: string }> = [];
+  for (const n of routes) {
+    const path = pathOf(String(dataOf(n.data).url ?? n.url));
+    if (path !== lastPath) moves.push({ t: n.t, path });
+    lastPath = path;
+  }
+  if (moves.length) {
+    const SPA = 'Changes with the URL';
+    const { rel } = clockOf(group);
+    const stale = moves.filter((m) => !moments.some((x) => x.t >= m.t - 50 && x.t <= m.t + ROUTE_MS));
+    out.push(stale.length
+      ? check('context.route', SPA, 'differs', `The URL changed to ${stale[0].path} at ${formatOffset(rel(stale[0].t))}, but the context stayed ${ctxText(ctxAt(moments, stale[0].t))}${stale.length > 1 ? ` (${stale.length} times)` : ''}.`, FIX_SPA)
+      : check('context.route', SPA, 'ok', `The context changed with ${moves.length === 1 ? 'the URL change' : `each of ${moves.length} URL changes`}.`));
+  }
+  return out;
+}
+
+/** Every context in this tab, in order, as DY received it in page views, else as the page set it. */
+function journey(groups: PageGroup[]): Array<{ t: number; ctx: Ctx; group: PageGroup }> {
+  const out: Array<{ t: number; ctx: Ctx; group: PageGroup }> = [];
+  for (const group of groups) {
+    const views = pageViews(group).filter((x) => x.ctx);
+    if (views.length) for (const x of views) out.push({ t: x.e.t, ctx: x.ctx!, group });
+    else for (const m of ctxMoments(group)) out.push({ t: m.t, ctx: m.ctx, group });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/** The category paths seen, as a tree, with the SKUs opened straight from each. */
+function categoryMap(groups: PageGroup[], current: Ctx | null): { map: CategoryNode[]; reachedFrom: string[] | null; categories: number } {
+  const roots: CategoryNode[] = [];
+  const find = (path: string[]): CategoryNode => {
+    let level = roots;
+    let node: CategoryNode | null = null;
+    path.forEach((name, i) => {
+      node = level.find((n) => n.name === name) ?? null;
+      if (!node) {
+        node = { name, path: path.slice(0, i + 1), skus: [], children: [], current: false };
+        level.push(node);
+      }
+      level = node.children;
+    });
+    return node!;
+  };
+  const seen = new Set<string>();
+  let prev: Ctx | null = null;
+  let reachedFrom: string[] | null = null;
+  const currentSku = current?.type === 'PRODUCT' ? ctxData(current)[0] : null;
+  for (const { ctx } of journey(groups)) {
+    const data = ctxData(ctx);
+    if (ctx.type === 'CATEGORY' && data.length) {
+      find(data);
+      seen.add(JSON.stringify(data));
+    }
+    if (ctx.type === 'PRODUCT' && data.length && prev?.type === 'CATEGORY' && ctxData(prev).length) {
+      const from = find(ctxData(prev));
+      if (!from.skus.includes(data[0])) from.skus.push(data[0]);
+      if (data[0] === currentSku) reachedFrom = from.path;
+    }
+    prev = ctx;
+  }
+  const mark = current?.type === 'CATEGORY' ? ctxData(current) : reachedFrom;
+  if (mark?.length && seen.size) find(mark).current = true;
+  return { map: roots, reachedFrom, categories: seen.size };
+}
+
+function historyOf(groups: PageGroup[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const group of groups) {
+    if (!group.page) continue;
+    const path = pathOf(group.page.url);
+    const moments = ctxMoments(group);
+    if (!moments.length) {
+      const view = pageViews(group).find((x) => x.ctx);
+      if (view) rows.push({ t: view.e.t, ctx: view.ctx!, path, note: "Page load, from DY's page view: the watcher wasn't running", status: 'unknown' });
+      continue;
+    }
+    const ran = scriptRanAt(group, 'api_dynamic.js') ?? scriptRanAt(group, 'api_static.js');
+    const loaded = loadedAt(group);
+    moments.forEach((m, i) => {
+      if (i === 0) {
+        const late = ran !== null && m.at > ran;
+        rows.push({
+          t: m.t, ctx: m.ctx, path,
+          note: m.source === 'dy' ? `Page load. DY set ${m.ctx.type ?? 'it'} itself at ${formatMs(m.at)}`
+            : late ? `Page load. Set at ${formatMs(m.at)}, after the scripts ran`
+              : `Page load. Set at ${formatMs(m.at)}${moments.length === 1 ? ', once' : ''}`,
+          status: m.source === 'dy' || late ? 'differs' : 'ok',
+        });
+      } else {
+        const during = loaded === null ? m.at < LOADING_MS : m.at <= loaded;
+        rows.push({
+          t: m.t, ctx: m.ctx, path,
+          note: during ? `Switched at ${formatMs(m.at)}, while the page loaded` : `Changed at ${formatOffset(m.at)}, after the page loaded${m.by ? `, ${m.by}` : ''}`,
+          status: during ? 'differs' : 'ok',
+        });
+      }
+    });
+  }
+  return rows.sort((a, b) => b.t - a.t);
+}
+
+function timelineOf(group: PageGroup, moments: CtxMoment[]): TimelineStep[] {
+  const { rel } = clockOf(group);
+  const steps: TimelineStep[] = [{ at: 0, text: 'Page request starts', kind: 'muted' }];
+  moments.forEach((m, i) => {
+    const who = m.source === 'dy' ? 'DY set' : i === 0 ? 'Context set' : 'Context changed';
+    steps.push({ at: m.at, text: `${who}: ${ctxText(m.ctx)}`, kind: 'ctx' });
+  });
+  for (const file of ['api_dynamic.js', 'api_static.js'] as const) {
+    const ran = scriptRanAt(group, file);
+    if (ran !== null) steps.push({ at: ran, text: `${file} ran`, kind: 'script' });
+  }
+  for (const v of pageViews(group)) steps.push({ at: v.at, text: `uia page view sent${v.ctx ? `: ${v.ctx.type ?? '?'}` : ''}`, kind: 'uia' });
+  for (const e of group.entries.filter(isDpx)) {
+    const ev = dpxEvent(e);
+    if (ev.dyType === 'add-to-cart-v1' || ev.dyType === 'sync-cart-v1' || ev.dyType === 'purchase-v1') {
+      steps.push({ at: rel(e.t), text: `${ev.name}${ev.props?.productId !== undefined ? `: productId ${String(ev.props.productId)}` : ''}`, kind: 'event' });
+    }
+  }
+  const loaded = loadedAt(group);
+  if (loaded !== null) steps.push({ at: loaded, text: 'Page loaded', kind: 'muted' });
+  return steps.sort((a, b) => a.at - b.at).slice(0, 16);
+}
+
+export function contextReport(log: LogEntry[]): ContextReport {
+  const groups = groupByPage(log);
+  const group = currentLoad(groups);
+  const moments = group ? ctxMoments(group) : [];
+  const pageSet = moments.filter((m) => m.source !== 'dy');
+  const latest = pageSet.at(-1) ?? moments.at(-1) ?? null;
+  // Without the watcher, DY's own page view still says what it was told.
+  const fromDy = group ? pageViews(group).filter((x) => x.ctx).at(-1)?.ctx ?? null : null;
+  const ctx = latest?.ctx ?? fromDy;
+  const facts = group ? pageFactsOf(group) : { lang: null, breadcrumb: null };
+  const { map, reachedFrom, categories } = categoryMap(groups.filter((g) => g.page && (isFullLoad(g) || pageViews(g).length)), ctx);
+  // The current context's format, and any other context on this load that breaks it.
+  const format = ctx ? formatChecks(ctx) : [];
+  for (const m of moments) {
+    if (sameCtx(m.ctx, ctx)) continue;
+    for (const c of formatChecks(m.ctx)) {
+      const i = format.findIndex((x) => x.id === c.id);
+      if (c.status === 'differs' && (i < 0 || format[i].status !== 'differs')) {
+        const row = { ...c, detail: `On the ${m.ctx.type ?? 'earlier'} context at ${formatOffset(m.at)}: ${c.detail}` };
+        if (i < 0) format.push(row);
+        else format[i] = row;
+      }
+    }
+  }
+  return {
+    url: group?.page?.url ?? null,
+    watched: moments.length > 0,
+    ctx,
+    by: latest?.by ?? null,
+    moments,
+    timeline: group ? timelineOf(group, moments) : [],
+    timing: group ? timingChecks(group, moments) : [],
+    format,
+    signals: group ? signalChecks(log, group, moments) : [],
+    reachedFrom,
+    map,
+    categories,
+    reference: { breadcrumb: facts.breadcrumb, lang: facts.lang, lng: typeof ctx?.lng === 'string' ? ctx.lng : null },
+    history: historyOf(groups),
+  };
+}
+

@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { contextReport, formatChecks, type ContextReport } from '../src/checks/context.ts';
+import { ctxOf, ctxText } from '../src/checks/signals.ts';
+import type { LogEntry } from '../src/shared/log.ts';
+import { SITE, T0, ctxSeen, dpx, load, note, uia, type LoadOptions } from './fixtures.ts';
+
+const PRODUCT = { type: 'PRODUCT', data: ['SKU-1'] };
+const CATEGORY = { type: 'CATEGORY', data: ['Men', 'Jackets'] };
+
+/** One page load: context set at +20 ms by the page, scripts run at +90 and +130 ms, uia at +200 ms. */
+function one(o: LoadOptions & { ctx?: unknown; views?: unknown[] } = {}): LogEntry[] {
+  const ctx = o.ctx ?? PRODUCT;
+  const url = o.url ?? `${SITE}/p/sku-1`;
+  return load({ contextValue: ctx, url, ...o, files: o.files ?? ['dynamic', 'static'] })
+    .filter((e) => !(e.k === 'dy' && e.kind === 'pageview' && !e.body))
+    .concat((o.views ?? [ctx]).map((v, i) => uia((o.t0 ?? T0) + 200 + i * 300, v, url)));
+}
+
+function find(r: ContextReport, id: string) {
+  return [...r.timing, ...r.format, ...r.signals].find((c) => c.id === id);
+}
+
+test('a context set once by the page, before the scripts, passes', () => {
+  const r = contextReport(one());
+  assert.equal(r.ctx?.type, 'PRODUCT');
+  assert.equal(r.by, 'by an inline script (line 12)');
+  assert.deepEqual([...r.timing, ...r.format].map((c) => [c.id, c.status]), [
+    ['context.before', 'ok'],
+    ['context.own', 'ok'],
+    ['context.steady', 'ok'],
+    ['context.type', 'ok'],
+    ['context.data', 'ok'],
+  ]);
+  assert.equal(find(r, 'context.before')?.detail, 'Set at +20 ms, 70 ms before api_dynamic.js ran.');
+  assert.equal(find(r, 'context.received')?.status, 'ok');
+  assert.equal(find(r, 'context.sku')?.status, 'unknown', 'no Add to Cart yet');
+  assert.ok([...r.timing, ...r.format, ...r.signals].every((c) => c.status === 'differs' || !c.fix), 'fixes only on differs');
+  assert.deepEqual(r.timeline.map((s) => s.text), [
+    'Page request starts',
+    'Context set: PRODUCT · SKU-1',
+    'api_dynamic.js ran',
+    'api_static.js ran',
+    'uia page view sent: PRODUCT',
+    'Page loaded',
+  ]);
+});
+
+test('a late context, an OTHER from DY and a switch while loading each differ', () => {
+  const late = contextReport(one({ contextAt: 150 }));
+  assert.equal(find(late, 'context.before')?.status, 'differs');
+  assert.equal(find(late, 'context.before')?.detail, 'Set at +150 ms, after api_dynamic.js ran at +90 ms.');
+  assert.equal(find(late, 'context.before')?.fix, "Set the context once, in the page's own code, above the DY scripts");
+
+  // No context from the page: DY's script sets OTHER itself.
+  const other = contextReport(one({
+    contextAt: null, views: [{ type: 'OTHER' }],
+    extra: [(t0) => note(t0 + 95, 'context', { value: { type: 'OTHER' }, by: ['https://cdn-eu.dynamicyield.com/api/9876543/api_dynamic.js:1:500'] }, `${SITE}/p/sku-1`)],
+  }));
+  assert.equal(find(other, 'context.own')?.status, 'differs');
+  assert.match(find(other, 'context.own')!.detail, /^DY set OTHER itself at \+95 ms, as the page hadn't set one\./);
+  assert.equal(find(other, 'context.before')?.status, 'differs');
+
+  // No context and no note from DY either: the page view says OTHER.
+  const none = contextReport(one({ contextAt: null, views: [{ type: 'OTHER' }] }));
+  assert.equal(find(none, 'context.own')?.status, 'differs');
+  assert.equal(find(none, 'context.own')?.detail, 'The page set no context, so DY counted the page view as OTHER.');
+
+  const switched = contextReport(one({
+    ctx: CATEGORY,
+    extra: [(t0) => note(t0 + 250, 'context', { value: PRODUCT, by: [`${SITE}/p/sku-1:40:3`] }, `${SITE}/p/sku-1`)],
+    views: [CATEGORY, PRODUCT],
+  }));
+  assert.equal(find(switched, 'context.steady')?.status, 'differs');
+  assert.equal(find(switched, 'context.steady')?.detail, 'Switched from CATEGORY · Men › Jackets to PRODUCT · SKU-1 at +250 ms, while the page loaded.');
+});
+
+test('a change after the page loaded is a new page view, not a switch', () => {
+  const r = contextReport(one({
+    extra: [(t0) => note(t0 + 9000, 'context', { value: { type: 'CART', data: ['SKU-1'] }, by: [`${SITE}/p/sku-1:80:3`] }, `${SITE}/p/sku-1`)],
+    views: [PRODUCT],
+  }));
+  assert.equal(find(r, 'context.steady')?.status, 'ok');
+  assert.match(find(r, 'context.steady')!.detail, /Later it changed to CART · SKU-1 at \+9\.00 s, and DY counts each change as a page view\./);
+  assert.equal(r.history[0].note, 'Changed at +9.00 s, after the page loaded, by an inline script (line 80)');
+});
+
+test("DY's format: capitals, an array of strings, one SKU on a product page, lng as en_GB", () => {
+  const f = (v: unknown) => formatChecks(ctxOf(v)!).map((c) => [c.id, c.status, c.detail]);
+  assert.deepEqual(f({ type: 'product', data: ['SKU-1'] })[0], ['context.type', 'differs', "product isn't in capitals."]);
+  assert.deepEqual(f({ type: 'PDP', data: ['SKU-1'] })[0], ['context.type', 'differs', "PDP isn't one of DY's page types: HOMEPAGE, CATEGORY, PRODUCT, CART, OTHER, POST."]);
+  assert.deepEqual(f({ type: 'PRODUCT', data: 'SKU-1' })[1], ['context.data', 'differs', 'data is a string, not an array.']);
+  assert.deepEqual(f({ type: 'PRODUCT', data: [123] })[1], ['context.data', 'differs', 'data holds numbers, not only strings.']);
+  assert.deepEqual(f({ type: 'PRODUCT', data: ['A', 'B'] })[1], ['context.data', 'differs', 'data has 2 SKUs, not one.']);
+  assert.deepEqual(f({ type: 'CART' })[1], ['context.data', 'differs', 'No data was sent. An empty cart sends [].']);
+  assert.deepEqual(f({ type: 'CART', data: [] })[1], ['context.data', 'ok', 'An empty cart.']);
+  assert.deepEqual(f({ type: 'HOMEPAGE' })[1], ['context.data', 'ok', "None, which HOMEPAGE doesn't need."]);
+  assert.deepEqual(f({ type: 'CATEGORY', data: ['Men', 'Jackets'] })[1], ['context.data', 'ok', '2 levels: Men › Jackets.']);
+  assert.deepEqual(f({ type: 'HOMEPAGE', lng: 'en-GB' })[2], ['context.lng', 'differs', 'lng is "en-GB".']);
+  assert.deepEqual(f({ type: 'HOMEPAGE', lng: 'en_GB' })[2], ['context.lng', 'ok', 'en_GB.']);
+  assert.equal(f({ type: 'HOMEPAGE' }).length, 2, 'no lng check when lng is not sent');
+});
+
+test('Add to Cart is checked against the product context in force when it fired', () => {
+  const url = `${SITE}/p/sku-1`;
+  const same = contextReport(one({ extra: [(t0) => dpx(t0 + 5000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: 'SKU-1', quantity: 1, value: 10 }, url)] }));
+  assert.equal(find(same, 'context.sku')?.status, 'ok');
+  assert.equal(find(same, 'context.sku')?.detail, 'Add to Cart sent productId SKU-1, the same SKU as the context.');
+
+  const other = contextReport(one({ extra: [(t0) => dpx(t0 + 5000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: 'SKU-1-RED', quantity: 1, value: 10 }, url)] }));
+  assert.equal(find(other, 'context.sku')?.status, 'differs');
+  assert.equal(find(other, 'context.sku')?.detail, 'Add to Cart sent productId SKU-1-RED, but the context said SKU-1.');
+  assert.equal(find(other, 'context.sku')?.fix, 'Check both SKUs in the feed. Picking another variant before adding explains a difference');
+});
+
+test('a cart context found by looking is dated from the page view that carried it, and checked against the adds', () => {
+  const url = `${SITE}/p/sku-1`;
+  const cart = { type: 'CART', data: ['SKU-9', 'SKU-1'] };
+  const add = (t0: number) => dpx(t0 + 5000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: 'SKU-1', quantity: 1, value: 10 }, url);
+  const log = one({
+    extra: [add, (t0) => ctxSeen(t0 + 5400, cart, t0 + 4900, url), (t0) => uia(t0 + 5050, cart, url)],
+  });
+  const r = contextReport(log);
+  const moment = r.moments.find((m) => m.ctx.type === 'CART')!;
+  assert.equal(moment.source, 'seen');
+  assert.equal(moment.at, 5050, 'dated from the uia that carried it first');
+  assert.equal(find(r, 'context.cart')?.status, 'ok');
+  assert.equal(find(r, 'context.sku')?.status, 'ok', 'the add fired while the context was still PRODUCT');
+
+  const missing = contextReport(one({
+    extra: [add, (t0) => ctxSeen(t0 + 5400, { type: 'CART', data: ['SKU-9'] }, t0 + 4900, url)],
+  }));
+  assert.equal(find(missing, 'context.cart')?.status, 'differs');
+  assert.equal(find(missing, 'context.cart')?.detail, "SKU-1 was added in this visit but isn't in the cart context, and no Remove from Cart was seen.");
+
+  const sync = contextReport(one({
+    ctx: { type: 'CART', data: ['SKU-1'] },
+    views: [{ type: 'CART', data: ['SKU-1'] }],
+    extra: [(t0) => dpx(t0 + 250, 'Sync Cart', { dyType: 'sync-cart-v1', value: 20, cart: [{ productId: 'SKU-1', quantity: 1, itemPrice: 10 }, { productId: 'SKU-2', quantity: 1, itemPrice: 10 }] }, url)],
+  }));
+  assert.equal(find(sync, 'context.cart')?.status, 'differs');
+  assert.equal(find(sync, 'context.cart')?.detail, 'The cart context lists SKU-1, but Sync Cart lists SKU-1 and SKU-2.');
+  assert.equal(find(sync, 'context.cart')?.fix, 'Build the cart context and Sync Cart from the same cart data');
+});
+
+test('a page view whose context the page never set differs', () => {
+  const r = contextReport(one({ views: [PRODUCT, { type: 'PRODUCT', data: ['1'] }] }));
+  assert.equal(find(r, 'context.received')?.status, 'differs');
+  assert.match(find(r, 'context.received')!.detail, /^The page view at \+500 ms carried PRODUCT · 1, but the page set PRODUCT · SKU-1\./);
+});
+
+test('on a single-page site the context has to follow the URL', () => {
+  const url = `${SITE}/c/men`;
+  const stale = contextReport(one({ ctx: CATEGORY, url, views: [CATEGORY], extra: [(t0) => note(t0 + 6000, 'url-change', { how: 'pushState', url: `${SITE}/p/sku-1` }, url)] }));
+  assert.equal(find(stale, 'context.route')?.status, 'differs');
+  assert.equal(find(stale, 'context.route')?.detail, 'The URL changed to /p/sku-1 at +6.00 s, but the context stayed CATEGORY · Men › Jackets.');
+
+  const followed = contextReport(one({
+    ctx: CATEGORY, url, views: [CATEGORY],
+    extra: [
+      (t0) => note(t0 + 6000, 'url-change', { how: 'pushState', url: `${SITE}/p/sku-1` }, url),
+      (t0) => note(t0 + 6100, 'context', { value: PRODUCT, by: [`${SITE}/app.js:1:200`] }, `${SITE}/p/sku-1`),
+    ],
+  }));
+  assert.equal(find(followed, 'context.route')?.status, 'ok');
+});
+
+test('the category map places each product under the category it was opened from', () => {
+  const cat = one({ ctx: CATEGORY, url: `${SITE}/c/jackets`, views: [CATEGORY] });
+  const shirts = one({ t0: T0 + 30_000, ctx: { type: 'CATEGORY', data: ['Men', 'Shirts'] }, url: `${SITE}/c/shirts`, views: [{ type: 'CATEGORY', data: ['Men', 'Shirts'] }] });
+  const back = one({ t0: T0 + 60_000, ctx: CATEGORY, url: `${SITE}/c/jackets`, views: [CATEGORY] });
+  const product = one({ t0: T0 + 90_000 });
+  const r = contextReport([...cat, ...shirts, ...back, ...product]);
+  assert.equal(r.categories, 2);
+  assert.deepEqual(r.reachedFrom, ['Men', 'Jackets']);
+  const men = r.map[0];
+  assert.equal(men.name, 'Men');
+  assert.deepEqual(men.children.map((c) => [c.name, c.skus, c.current]), [
+    ['Jackets', ['SKU-1'], true],
+    ['Shirts', [], false],
+  ]);
+  assert.deepEqual(r.history.map((h) => ctxText(h.ctx)), ['PRODUCT · SKU-1', 'CATEGORY · Men › Jackets', 'CATEGORY · Men › Shirts', 'CATEGORY · Men › Jackets']);
+});
+
+test("the page's breadcrumb and language are kept for reference only", () => {
+  const log = one({ extra: [(t0) => note(t0 + 301, 'dom-ready', { head: { count: 1, dy: [], links: [] }, page: { lang: 'en-GB', breadcrumb: ['Home', 'Men', 'Jackets'] } }, `${SITE}/p/sku-1`)] })
+    .filter((e) => !(e.k === 'note' && e.kind === 'dom-ready' && !(e.data as { page?: unknown }).page));
+  const r = contextReport(log);
+  assert.deepEqual(r.reference, { breadcrumb: ['Home', 'Men', 'Jackets'], lang: 'en-GB', lng: null });
+  assert.ok(!r.signals.some((c) => /breadcrumb/i.test(c.detail)), 'no verdict from page facts');
+});
