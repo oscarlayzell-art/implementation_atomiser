@@ -27,5 +27,6 @@ test('keeps identity cookies on every change and others once a page', () => {
   assert.equal(f.keep('_dy_soct', '.example.com', '/', 'c', false), false);
   f.newPage();
   assert.equal(f.keep('_dy_soct', '.example.com', '/', 'd', false), true, 'once more on a new page');
-  assert.equal(f.keep('_dyid', '.example.com', '/', '-2', true), false, 'a new page alone is no change');
+  assert.equal(f.keep('_dyid', '.example.com', '/', '-2', true), true, 'and identity cookies too, so a refresh on each load shows');
+  assert.equal(f.keep('_dyid', '.example.com', '/', '-2', true), false);
 });

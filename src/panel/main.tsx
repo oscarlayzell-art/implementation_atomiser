@@ -1,13 +1,17 @@
-// Side panel for milestone 0: allow the site, reload so the watcher starts before DY's script,
-// then a live, plain log of what DY did on each page load, and a test of scripted clicks.
-// No checks or verdicts yet: those come in milestone 1, reading this same log.
+// The side panel. Before watching: allow the site and reload, so the watcher starts before DY's
+// script. While watching: a rail with Setup and Identity (milestone 1's checks, read from the tab's
+// log) and the Log (every DY request, cookie and page note, and the scripted click test).
 
 import { render, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { currentLoad } from '../checks/setup.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { groupByPage, logKey, type LogEntry, type PageGroup } from '../shared/log.ts';
 import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground } from '../shared/messages.ts';
 import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
+import { IdentityPage } from './identity-page.tsx';
+import { PageHeader, RailIcon, type PageId } from './parts.tsx';
+import { SetupPage } from './setup-page.tsx';
 import { isNoise, pageFacts, summarize } from './summary.ts';
 import {
   CLICK_WAIT_MS,
@@ -436,6 +440,122 @@ function PageSection(props: {
 
 // ---- The panel -------------------------------------------------------------------------------
 
+const PAGES: Array<{ id: PageId; label: string }> = [
+  { id: 'setup', label: 'Setup' },
+  { id: 'identity', label: 'Identity' },
+  { id: 'log', label: 'Log' },
+];
+
+/** A choice the TAM made in this panel, kept for the next time it opens. */
+function useRemembered<T extends string | boolean>(key: string, initial: T): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw === null ? initial : (JSON.parse(raw) as T);
+    } catch {
+      return initial;
+    }
+  });
+  const set = (v: T): void => {
+    setValue(v);
+    try {
+      localStorage.setItem(key, JSON.stringify(v));
+    } catch {
+      // Not kept; fine for this session.
+    }
+  };
+  return [value, set];
+}
+
+interface LogViewProps {
+  log: LogEntry[];
+  groups: PageGroup[];
+  filter: Filter;
+  onFilter: (f: Filter) => void;
+  openRows: Set<string>;
+  onToggleRow: (key: string) => void;
+  pageOpen: Map<string, boolean>;
+  onTogglePage: (key: string, open: boolean) => void;
+}
+
+/** The filters and the rows of every page load, newest first. */
+function LogList(props: LogViewProps) {
+  const { log, groups, filter } = props;
+  const counts = useMemo(() => {
+    const c: Record<Filter, number> = { events: 0, all: 0, dy: 0, cookies: 0, notes: 0 };
+    for (const e of log) {
+      if (e.k === 'page') continue;
+      for (const f of FILTERS) if (!isNoise(e, f.id === 'notes') && matchesFilter(e, f.id)) c[f.id]++;
+    }
+    return c;
+  }, [log]);
+  const ordered = [...groups].reverse();
+  return (
+    <>
+      <div class="filters" role="group" aria-label="Show">
+        {FILTERS.map((f) => (
+          <button type="button" key={f.id} class="dsi-filter" aria-pressed={filter === f.id} onClick={() => props.onFilter(f.id)}>
+            {f.label} <span class="dsi-mono">{counts[f.id]}</span>
+          </button>
+        ))}
+      </div>
+      <div class="pages">
+        {ordered.map((g, i) => {
+          const key = groupKey(g);
+          const open = props.pageOpen.get(key) ?? i === 0;
+          return (
+            <PageSection
+              key={key}
+              group={g}
+              number={groups.length - i}
+              latest={i === 0}
+              open={open}
+              onToggle={() => props.onTogglePage(key, !open)}
+              filter={filter}
+              openRows={props.openRows}
+              onToggleRow={props.onToggleRow}
+            />
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function Footer(props: { status: string; hasLog: boolean; allowed: boolean | null; site: string | null; onCopy: () => void; onDownload: () => void; onClear: () => void; onRemove: () => void }) {
+  return (
+    <footer class="foot">
+      <p class="note status" role="status">
+        {props.status}
+      </p>
+      {props.hasLog && (
+        <div class="actions">
+          <button type="button" class="btn" onClick={props.onCopy}>
+            Copy log
+          </button>
+          <button type="button" class="btn" onClick={props.onDownload}>
+            Download log
+          </button>
+          <button type="button" class="btn" onClick={props.onClear}>
+            Clear log
+          </button>
+        </div>
+      )}
+      <p class="note">
+        Watches only. The log stays in this browser and is cleared when the tab closes.
+        {props.allowed && props.site && (
+          <>
+            {' '}
+            <button type="button" class="link" onClick={props.onRemove}>
+              Stop running on {props.site}
+            </button>
+          </>
+        )}
+      </p>
+    </footer>
+  );
+}
+
 function App() {
   const windowId = useWindowId();
   const tab = useActiveTab(windowId);
@@ -445,6 +565,8 @@ function App() {
   const log = useLog(tab?.tabId ?? null);
   const now = useNow(2000);
 
+  const [page, setPage] = useRemembered<PageId>('ia:page', 'setup');
+  const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
@@ -453,14 +575,7 @@ function App() {
   const groups = useMemo(() => groupByPage(log), [log]);
   const state = panelState(host, allowed, groups, now);
   const latest = groups.length ? groups[groups.length - 1] : null;
-  const counts = useMemo(() => {
-    const c: Record<Filter, number> = { events: 0, all: 0, dy: 0, cookies: 0, notes: 0 };
-    for (const e of log) {
-      if (e.k === 'page') continue;
-      for (const f of FILTERS) if (!isNoise(e, f.id === 'notes') && matchesFilter(e, f.id)) c[f.id]++;
-    }
-    return c;
-  }, [log]);
+  const current = useMemo(() => currentLoad(groups), [groups]);
 
   useEffect(() => {
     if (!status) return;
@@ -518,17 +633,76 @@ function App() {
     setStatus(ok ? `${NAME} no longer runs on ${site}.` : `Couldn't remove access to ${site}.`);
   }
 
-  const ordered = [...groups].reverse();
+  const logView: LogViewProps = {
+    log,
+    groups,
+    filter,
+    onFilter: setFilter,
+    openRows,
+    onToggleRow: toggleRow,
+    pageOpen,
+    onTogglePage: (key, open) => setPageOpen((prev) => new Map(prev).set(key, open)),
+  };
+  const footer = (
+    <Footer
+      status={status}
+      hasLog={log.length > 0}
+      allowed={allowed}
+      site={site}
+      onCopy={() => void copy()}
+      onDownload={download}
+      onClear={() => void clear()}
+      onRemove={() => void removeAccess()}
+    />
+  );
 
+  // Watching: the rail and its pages.
+  if (state === 'watching' && tab) {
+    return (
+      <div class="shell">
+        <nav class="dsi-rail rail" aria-label="Atomiser pages">
+          <div class="rail-inner">
+            <div class="rail-logo">
+              <Logo />
+              <span class="live-dot" role="img" aria-label={`Watching ${site ?? 'this tab'}`} title={`Watching ${site ?? 'this tab'}`} />
+            </div>
+            {PAGES.map((p) => (
+              <button type="button" key={p.id} class="dsi-rail-item" aria-current={page === p.id ? 'page' : undefined} onClick={() => setPage(p.id)}>
+                <RailIcon id={p.id} />
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </nav>
+        <main class="main">
+          {page === 'setup' &&
+            (current ? <SetupPage group={current} /> : <p class="empty">Waiting for the page to load…</p>)}
+          {page === 'identity' && <IdentityPage log={log} masked={masked} onMask={setMasked} />}
+          {page === 'log' && (
+            <>
+              <PageHeader title="Log" where={site ? `${site} · ${NAME} ${VERSION}` : null}>
+                Everything DY did on each page load, newest first.
+              </PageHeader>
+              {latest && <Facts group={latest} />}
+              <ClickTest log={log} tabId={tab.tabId} now={now} />
+              {log.length > 0 ? <LogList {...logView} /> : <p class="empty">Waiting for the page to load…</p>}
+              {footer}
+            </>
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  // Not watching yet: what to do next, and any log kept from before.
   return (
     <div class="app">
       <header class="head">
         <Logo />
         <div class="site">
           <h1>{site ?? NAME}</h1>
-          <span>{site ? `${NAME} · spike ${VERSION}` : `Spike ${VERSION}`}</span>
+          <span>{site ? `${NAME} · ${VERSION}` : VERSION}</span>
         </div>
-        {state === 'watching' && <span class="dsi-live">Watching</span>}
       </header>
 
       {state === 'no-site' && (
@@ -560,77 +734,8 @@ function App() {
         </StateCard>
       )}
 
-      {latest && state === 'watching' && <Facts group={latest} />}
-      {tab && state === 'watching' && <ClickTest log={log} tabId={tab.tabId} now={now} />}
-
-      {log.length > 0 && (
-        <>
-          <div class="filters" role="group" aria-label="Show">
-            {FILTERS.map((f) => (
-              <button
-                type="button"
-                key={f.id}
-                class="dsi-filter"
-                aria-pressed={filter === f.id}
-                onClick={() => setFilter(f.id)}
-              >
-                {f.label} <span class="dsi-mono">{counts[f.id]}</span>
-              </button>
-            ))}
-          </div>
-
-          <div class="pages">
-            {ordered.map((g, i) => {
-              const key = groupKey(g);
-              return (
-                <PageSection
-                  key={key}
-                  group={g}
-                  number={groups.length - i}
-                  latest={i === 0}
-                  open={pageOpen.get(key) ?? i === 0}
-                  onToggle={() => setPageOpen((prev) => new Map(prev).set(key, !(prev.get(key) ?? i === 0)))}
-                  filter={filter}
-                  openRows={openRows}
-                  onToggleRow={toggleRow}
-                />
-              );
-            })}
-          </div>
-        </>
-      )}
-
-      {state === 'watching' && log.length === 0 && <p class="empty">Waiting for the page to load…</p>}
-
-      <footer class="foot">
-        <p class="note status" role="status">
-          {status}
-        </p>
-        {log.length > 0 && (
-          <div class="actions">
-            <button type="button" class="btn" onClick={() => void copy()}>
-              Copy log
-            </button>
-            <button type="button" class="btn" onClick={download}>
-              Download log
-            </button>
-            <button type="button" class="btn" onClick={() => void clear()}>
-              Clear log
-            </button>
-          </div>
-        )}
-        <p class="note">
-          Watches only. The log stays in this browser and is cleared when the tab closes.
-          {allowed && site && (
-            <>
-              {' '}
-              <button type="button" class="link" onClick={() => void removeAccess()}>
-                Stop running on {site}
-              </button>
-            </>
-          )}
-        </p>
-      </footer>
+      {log.length > 0 && <LogList {...logView} />}
+      {footer}
     </div>
   );
 }

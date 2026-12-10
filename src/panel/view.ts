@@ -3,6 +3,7 @@
 import type { RequestKind } from '../shared/dy.ts';
 import type { LogEntry, NoteEntry, PageEntry, PageGroup } from '../shared/log.ts';
 import type { UserClick } from '../shared/messages.ts';
+import { formatOffset } from '../shared/text.ts';
 
 export type Filter = 'events' | 'all' | 'dy' | 'cookies' | 'notes';
 
@@ -82,12 +83,7 @@ export function groupKey(g: PageGroup): string {
   return g.page ? entryKey(g.page) : `before:${g.entries[0]?.t ?? 0}`;
 }
 
-/** Time since the page load started: +85 ms, +1.24 s. */
-export function formatOffset(ms: number): string {
-  const sign = ms < 0 ? '−' : '+';
-  const abs = Math.abs(ms);
-  return abs < 1000 ? `${sign}${Math.round(abs)} ms` : `${sign}${(abs / 1000).toFixed(2)} s`;
-}
+export { formatOffset };
 
 /** Wall-clock time, 14:03:27, in the TAM's own time zone. */
 export function clock(t: number): string {

@@ -2,9 +2,10 @@
 
 A Chrome side panel for Dynamic Yield TAMs that shows how DY runs on a customer site.
 
-This is milestone 0, the spike: a plain, live log of DY's requests, the DY cookies and the page's
-DY settings for each page load. It has no checks or verdicts yet. Those come in milestone 1, and
-they will read this same log.
+This is milestone 1: **Setup** and **Identity**, two pages of checks, plus the **Log** from the
+spike. Every check reads the same per-tab log, so the checks run the same way on a live tab, an
+exported log and the test logs. Each check says **as expected**, **differs** (with the next step
+from the check catalogue), **not known yet** or **doesn't apply**. There are no severities yet.
 
 ## Load it in Chrome
 
@@ -19,6 +20,40 @@ Chrome 116 or later.
 To update, replace the folder's files and click the reload arrow on the extension's card in
 `chrome://extensions`, then reload the customer page.
 
+## The pages
+
+The rail on the left appears once the panel is watching a page. A green dot on the logo means it
+is watching.
+
+**Setup** is about the page load shown (the newest one the watcher saw start):
+
+- The section ID with a link that opens it in DY's admin, the data centre (a section ID starting
+  with 9 is EU, 8 is US) and whether every DY host matches it.
+- **Snippet position:** where DY's first script sits in `<head>`, scored by what the page puts in
+  front of it. DY's own tags, the context and consent scripts, and the page's meta and title
+  don't count against it. Anywhere in the head works; higher is better.
+- **How it loads:** both scripts found and loaded; in the head; preconnects for `cdn`, `st` and
+  `rcom` above the scripts; the context set before `api_dynamic.js` runs; plain script tags, not
+  `async` or `defer`; in the page's own code, not added by a tag manager; each script once with
+  one section ID; `DY` and `DYO` on the page. Click a row for what the log showed.
+- A load timeline (ms from the page start) and each script's status, size and time.
+
+**Identity** reads the whole visit in the tab, because cookies outlive page loads:
+
+- `_dyid` and `_dyid_server` side by side, who set each, and whether the values match. **Mask IDs**
+  hides them for screen sharing.
+- `_dyid_server` checks: same value as `_dyid`; set by the server (a `Set-Cookie` header, not
+  JavaScript); about a year; the whole site (Domain `.example.com`, Path `/`); Secure; set again
+  on every page load that had an ID to copy; removed when consent is withdrawn (shown as not
+  tested until the visit includes an opt-out).
+- **Consent:** whether `DY.userActiveConsent` is used; whether it has a true or false `accepted`;
+  whether it was set before `api_static.js` ran on each load; and whether DY cookies were written
+  while `accepted` was false.
+- Other DY storage: DY's other cookies, and its local and session storage keys (names only).
+
+**Log** is the spike's view: every DY request, cookie and page note for each page load, the event
+names, and the scripted click test.
+
 ## What it reads, and where that goes
 
 - **Requests to DY's hosts:** URL, query, body, status, timing and any `Set-Cookie`, from Chrome's
@@ -26,17 +61,19 @@ To update, replace the folder's files and click the reload arrow on the extensio
 - **DY cookies on the site:** names, values, Secure, expiry, and every change, plus DY cookies the
   site's own server sets.
 - **Inside the page:** when `DY.recommendationContext` and `DY.userActiveConsent` are set and by
-  which script, DY script tags and where they sit in `<head>`, DY cookie writes, the answers DY's
-  hosts give to fetch and XHR calls, and your own clicks (the element and a CSS selector for it,
-  never what you type).
+  which script, DY script tags (where they sit in `<head>`, their attributes, and which script
+  added them, if one did), a one-letter map of what else is in `<head>`, DY cookie writes, the
+  names of DY's local and session storage keys, the answers DY's hosts give to fetch and XHR
+  calls, and your own clicks (the element and a CSS selector for it, never what you type).
 
-The panel opens on **Events**: page views, dpx events, recommendations, API calls and your clicks.
+The Log opens on **Events**: page views, dpx events, recommendations, API calls and your clicks.
 **All** has everything else. The log leaves out repeats that hid events on real sites:
 
 - DY's script sets the `DY` object again hundreds of times a page. Only a new object is logged.
 - Identity cookies (`_dyid`, `_dyid_server`, `_dyjsession`, `_dycnst`, `_dycst`) are logged on
-  every change of value. Other DY cookies, such as `_dy_soct`, which DY rewrites hundreds of times
-  a page, are logged once per page.
+  every change of value, and once more on each new page so a refresh on every load shows. Other
+  DY cookies, such as `_dy_soct`, which DY rewrites hundreds of times a page, are logged once per
+  page.
 - CORS preflights (`OPTIONS`) are left out: each API call shows once.
 - The page's own copies of requests that Chrome's request log already has are left out.
 
@@ -50,7 +87,7 @@ and is cleared when the tab closes or Chrome quits. **Copy log** and **Download 
 on your own machine only. The export holds DY cookie values and event data from your browsing, so
 treat it like a HAR file.
 
-The one thing the spike can do to a page is the **scripted click test**, and only when you press
+The one thing it can do to a page is the **scripted click test**, and only when you press
 its button. Click something on the page yourself (such as Add to basket), then press **Repeat it
 as a scripted click** in the panel: it clicks the same element as a script would, and says which
 DY events followed within five seconds. That tells us whether a site accepts the clicks the
@@ -63,7 +100,7 @@ re-check will need. A CSS selector box is there for elements the panel can't nam
   site (`*.example.com`) over https and http, because DY's cookies sit on the root domain and
   Chrome only shows an extension the cookies of domains it may read. Cookies set without Secure
   map to http, so without http they would stay hidden.
-- **Stop running on _site_**, at the foot of the panel, removes that site again.
+- **Stop running on _site_**, at the foot of the Log page, removes that site again.
 
 ## Develop
 
@@ -81,11 +118,16 @@ npm run smoke      # the build in Chrome against a stand-in shop (see below)
 - `src/content/watcher.ts` runs in the page's own context from `document_start`, before DY's script.
 - `src/content/bridge.ts` carries the watcher's notes to the worker, notes your clicks and runs
   the scripted click (`selector.ts` names the clicked element).
-- `src/panel/` the side panel (Preact). `summary.ts` and `view.ts` are pure and tested.
+- `src/checks/` the checks: `setup.ts` (one page load) and `identity.ts` (the whole visit). Pure
+  functions over the log, tested with crafted logs in `test/setup.test.ts` and
+  `test/identity.test.ts` (`test/fixtures.ts` builds them).
+- `src/panel/` the side panel (Preact): `setup-page.tsx`, `identity-page.tsx`, `parts.tsx`, and the
+  Log in `main.tsx`. `summary.ts` and `view.ts` are pure and tested.
 - `src/shared/dy.ts` holds everything known about DY's hosts and paths, so a change on DY's side
   is a one-file fix.
 - `test/smoke/run.mjs` loads `dist/` in Chrome for Testing, opens a stand-in shop on localhost and
-  checks the log and the panel. It answers DY's hosts itself, so nothing is sent to DY. It needs
+  checks the log and every page of the panel at 440 and 360 pixels wide, with screenshots in
+  `test/smoke/out/`. It answers DY's hosts itself, so nothing is sent to DY. It needs
   Playwright (`PLAYWRIGHT_DIR`, default the global npm folder) and a Chrome that accepts
   `--load-extension` (`CHROME_PATH`, default `/usr/bin/google-chrome`).
 

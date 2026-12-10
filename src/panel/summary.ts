@@ -3,6 +3,9 @@
 import { daysToExpiry, type SetCookie } from '../shared/decode.ts';
 import { DY_HOSTS, classifyDyUrl, sectionIdFromScriptUrl, regionOfSection, tagOf, type Region } from '../shared/dy.ts';
 import type { CookieInfo, DyRequestEntry, LogEntry } from '../shared/log.ts';
+import { callerLabel, fileOf, hostText as hostOf, lifeLabel } from '../shared/text.ts';
+
+export { callerLabel, lifeLabel };
 
 export type TagStyle = 'dpx' | 'uia' | 'api' | 'click' | 'plain';
 
@@ -13,14 +16,6 @@ export interface Summary {
   sub?: string;
 }
 
-function fileOf(url: string): string {
-  try {
-    const u = new URL(url);
-    return u.pathname.split('/').filter(Boolean).pop() ?? u.hostname;
-  } catch {
-    return url;
-  }
-}
 
 function pathOf(url: string): string {
   try {
@@ -126,15 +121,6 @@ export function describeEngagement(body: unknown): string {
   return `Engagement: ${types.join(', ')}`;
 }
 
-/** A cookie's remaining life in words: 30 min, 5 h, 365 days. */
-export function lifeLabel(ms: number): string {
-  if (ms <= 0) return 'expired';
-  const min = ms / 60000;
-  if (min < 90) return `${Math.max(1, Math.round(min))} min`;
-  const hours = min / 60;
-  if (hours < 48) return `${Math.round(hours)} h`;
-  return `${Math.round(hours / 24)} days`;
-}
 
 function cookieLine(c: SetCookie, now: number): string {
   const days = daysToExpiry(c, now);
@@ -227,21 +213,6 @@ export function summarize(e: LogEntry, now = Date.now()): Summary {
   }
 }
 
-/**
- * Who made a change, from a stack URL such as https://cdn.example.com/app.js:12:5.
- * The page's own inline scripts show up as the page URL.
- */
-export function callerLabel(stackUrl: string, pageUrl: string): string {
-  const m = /^(.*?):(\d+):\d+$/.exec(stackUrl);
-  const url = m ? m[1] : stackUrl;
-  const line = m ? m[2] : null;
-  const strip = (u: string) => u.split('#')[0];
-  if (strip(url) === strip(pageUrl)) return `by an inline script${line ? ` (line ${line})` : ''}`;
-  const file = fileOf(url);
-  const host = hostOf(url);
-  const pageHost = hostOf(pageUrl);
-  return `by ${file}${host !== pageHost ? ` from ${host}` : ''}${line ? ` (line ${line})` : ''}`;
-}
 
 function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
   const d = obj(data) ?? {};
@@ -340,13 +311,6 @@ const KIND_LABEL: Partial<Record<string, string>> = {
   recommend: 'Recommendations',
 };
 
-function hostOf(url: string): string {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return url;
-  }
-}
 
 /**
  * Rows the view leaves out because webRequest already logged the same request: timing notes for

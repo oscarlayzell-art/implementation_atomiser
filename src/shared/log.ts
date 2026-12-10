@@ -38,6 +38,8 @@ export interface DyRequestEntry {
   error?: string;
   tEnd?: number;
   setCookies?: SetCookie[];
+  /** Bytes sent, from Content-Length (DY's scripts only). */
+  bytes?: number;
 }
 
 /** A response from the customer's own site that set DY cookies. */

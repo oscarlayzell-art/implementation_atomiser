@@ -68,11 +68,31 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
   }
 
   // ---- DY object, context and consent ---------------------------------------------------------
+  /** The script running now: inline (src null) or its URL, and whether it sits in <head>. */
+  function runningScript(): { src: string | null; inHead: boolean } | null {
+    const el = document.currentScript;
+    if (!(el instanceof HTMLScriptElement)) return null;
+    return { src: el.src || null, inHead: el.parentNode === document.head };
+  }
+
+  /** The page's own script that first set the context, and the consent, for the head map. */
+  const firstSetBy: { context?: Element; consent?: Element } = {};
+  function remember(kind: string): void {
+    const el = document.currentScript;
+    if (!el || (kind !== 'context' && kind !== 'consent')) return;
+    if (el instanceof HTMLScriptElement && el.src && dyUrl(el.src)) return;
+    firstSetBy[kind] ??= el;
+  }
+
   function watchProp(obj: Record<string, unknown>, prop: string, kind: string): void {
     const d = Object.getOwnPropertyDescriptor(obj, prop);
     if (d && !d.configurable) return;
     let value: unknown = d ? (d.get ? d.get.call(obj) : d.value) : undefined;
-    if (value !== undefined) note(kind, { value, how: 'already set' });
+    if (value !== undefined) {
+      // Set together with the DY object: the script creating DY set this too.
+      note(kind, { value, how: 'already set', by: callers(), script: runningScript() });
+      remember(kind);
+    }
     try {
       Object.defineProperty(obj, prop, {
         configurable: true,
@@ -80,7 +100,8 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
         get: () => value,
         set: (v: unknown) => {
           value = v;
-          note(kind, { value: v, by: callers() });
+          note(kind, { value: v, by: callers(), script: runningScript() });
+          remember(kind);
         },
       });
     } catch {
@@ -146,6 +167,56 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
   }
   setInterval(poll, 500);
 
+  // ---- Who adds DY's script tags ------------------------------------------------------------
+  // Tags in the page's HTML are added by the parser. A tag manager adds them from script, through
+  // one of these DOM methods: note who called it. Every call passes straight through.
+  const insertedBy = new WeakMap<Node, string[]>();
+  function wrapInsert(proto: object, name: string): void {
+    const target = proto as Record<string, unknown>;
+    const original = target[name];
+    if (typeof original !== 'function') return;
+    target[name] = function (this: unknown, ...args: unknown[]) {
+      try {
+        for (const n of args) {
+          if (n instanceof HTMLScriptElement && n.src && dyUrl(n.src)) insertedBy.set(n, callers());
+        }
+      } catch {
+        // never get in the page's way
+      }
+      return (original as (...a: unknown[]) => unknown).apply(this, args);
+    };
+  }
+  wrapInsert(Node.prototype, 'appendChild');
+  wrapInsert(Node.prototype, 'insertBefore');
+  wrapInsert(Node.prototype, 'replaceChild');
+  for (const name of ['append', 'prepend', 'before', 'after', 'replaceWith', 'insertAdjacentElement']) wrapInsert(Element.prototype, name);
+
+  // document.write puts tags through the parser, so they look like the page's own: note who wrote
+  // tags for DY's hosts, and match them to the tags by their path.
+  const written: Array<{ html: string; by: string[] }> = [];
+  for (const name of ['write', 'writeln']) {
+    const proto = Document.prototype as unknown as Record<string, unknown>;
+    const original = proto[name];
+    if (typeof original !== 'function') continue;
+    proto[name] = function (this: unknown, ...args: unknown[]) {
+      try {
+        const html = args.join('');
+        if (/dynamicyield\.com|dy-api\./i.test(html) && written.length < 20) written.push({ html, by: callers() });
+      } catch {
+        // never get in the page's way
+      }
+      return (original as (...a: unknown[]) => unknown).apply(this, args);
+    };
+  }
+  function writtenBy(src: string): string[] | null {
+    try {
+      const path = new URL(src).pathname;
+      return written.find((w) => w.html.includes(path))?.by ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   // ---- Script tags, preconnects and their timing ---------------------------------------------
   function dyUrl(url: string): boolean {
     try {
@@ -163,11 +234,14 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
         src: node.src,
         async: node.async,
         defer: node.defer,
+        asyncAttr: node.hasAttribute('async'),
+        deferAttr: node.hasAttribute('defer'),
         type: node.type,
         inHead: !!head && node.parentNode === head,
         headIndex: head ? Array.prototype.indexOf.call(head.children, node) : -1,
         headCount: head ? head.children.length : 0,
-        by: callers(),
+        // Added by another script (such as a tag manager), or null when the page's HTML had it.
+        insertedBy: insertedBy.get(node) ?? writtenBy(node.src),
       });
       node.addEventListener('load', () => note('script-load', { src: node.src }));
       node.addEventListener('error', () => note('script-error', { src: node.src }));
@@ -182,6 +256,48 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
   new MutationObserver((records) => {
     for (const r of records) for (const n of r.addedNodes) inspectNode(n);
   }).observe(document, { childList: true, subtree: true });
+
+  /**
+   * One letter for each child of <head>, so the Setup page can tell what comes before DY's scripts:
+   * D DY script, P DY preconnect, C sets the context, K sets the consent, s blocking script,
+   * a async or deferred script, i inline script, c stylesheet, l other link, y style, m meta,
+   * t title, b base, o anything else.
+   */
+  function kindOf(el: Element): string {
+    if (el === firstSetBy.context) return 'C';
+    if (el === firstSetBy.consent) return 'K';
+    if (el instanceof HTMLScriptElement) {
+      const type = (el.type || '').toLowerCase();
+      if (type && type !== 'module' && !/(java|ecma)script/.test(type)) return 'o';
+      if (el.src) return dyUrl(el.src) ? 'D' : el.async || el.defer || type === 'module' ? 'a' : 's';
+      return type === 'module' ? 'a' : 'i';
+    }
+    if (el instanceof HTMLLinkElement) {
+      if (el.href && dyUrl(el.href)) return 'P';
+      return /(^|\s)stylesheet(\s|$)/i.test(el.rel) ? 'c' : 'l';
+    }
+    if (el instanceof HTMLStyleElement) return 'y';
+    if (el instanceof HTMLMetaElement) return 'm';
+    if (el instanceof HTMLTitleElement) return 't';
+    if (el instanceof HTMLBaseElement) return 'b';
+    return 'o';
+  }
+
+  /** Where DY's tags, the preconnects and the context sit in the finished <head>. */
+  function headMap(): unknown {
+    const head = document.head;
+    if (!head) return null;
+    const kids = Array.prototype.slice.call(head.children) as Element[];
+    const dy: Array<{ src: string; index: number }> = [];
+    const links: Array<{ rel: string; href: string; index: number }> = [];
+    kids.forEach((el, index) => {
+      if (el instanceof HTMLScriptElement && el.src && dyUrl(el.src)) dy.push({ src: el.src, index });
+      else if (el instanceof HTMLLinkElement && el.href && dyUrl(el.href)) links.push({ rel: (el.rel || '').toLowerCase(), href: el.href, index });
+    });
+    const at = (el?: Element): number | null => (el ? kids.indexOf(el) : null);
+    const kinds = kids.length <= 400 ? kids.map(kindOf).join('') : undefined;
+    return { count: kids.length, dy, links, context: at(firstSetBy.context), consent: at(firstSetBy.consent), kinds };
+  }
 
   const KNOWN_HOSTS: ReadonlySet<string> = new Set(DY_HOSTS);
   function knownHost(url: string): boolean {
@@ -206,6 +322,8 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
           responseEnd: Math.round(e.responseEnd),
           duration: Math.round(e.duration * 10) / 10,
           transferSize: e.transferSize,
+          encodedBodySize: e.encodedBodySize,
+          decodedBodySize: e.decodedBodySize,
         });
       }
     }).observe({ type: 'resource', buffered: true });
@@ -213,11 +331,25 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     // Older Chrome: timings come from webRequest instead.
   }
 
-  document.addEventListener('DOMContentLoaded', () => note('dom-ready', {}), { once: true });
+  document.addEventListener('DOMContentLoaded', () => note('dom-ready', { head: headMap() }), { once: true });
+
+  /** DY's keys in the page's storage (names only). */
+  function storageKeys(get: () => Storage): string[] {
+    try {
+      return Object.keys(get()).filter(isDyName).slice(0, 50);
+    } catch {
+      return [];
+    }
+  }
   window.addEventListener('load', () => {
     poll();
     const dy = w.DY as Record<string, unknown> | undefined;
-    note('load', { hasDY: !!dy, hasDYO: !!w.DYO, dyKeys: dy ? Object.keys(dy).slice(0, 40) : [] });
+    note('load', {
+      hasDY: !!dy,
+      hasDYO: !!w.DYO,
+      dyKeys: dy ? Object.keys(dy).slice(0, 40) : [],
+      storage: { local: storageKeys(() => localStorage), session: storageKeys(() => sessionStorage) },
+    });
   }, { once: true });
 
   // ---- URL changes on single-page sites ------------------------------------------------------

@@ -38,16 +38,18 @@ export function parseCookieWrite(raw: string, now = Date.now()): CookieWrite | n
 }
 
 /**
- * Keeps identity cookies whenever their value changes (or they are removed), and other DY cookies
- * once per page. One filter per page in the watcher, one per tab in the worker.
+ * Per page: the first write of each DY cookie, then identity cookies again whenever their value
+ * changes (or they are removed). Other DY cookies, such as _dy_soct, only that first time.
+ * One filter per page in the watcher, one per tab in the worker.
  */
 export class CookieFilter {
   private last = new Map<string, string>();
   private once = new Set<string>();
 
-  /** A new page started: other cookies may be logged once more. */
+  /** A new page started: every cookie may be logged once more, so a refresh on each load shows. */
   newPage(): void {
     this.once.clear();
+    this.last.clear();
   }
 
   keep(name: string, domain: string, path: string, value: string, deleted: boolean): boolean {

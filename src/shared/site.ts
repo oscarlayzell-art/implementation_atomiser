@@ -33,7 +33,7 @@ function clean(host: string): string {
 }
 
 /** IP addresses and single-label hosts such as localhost are their own site. */
-function isIpOrLocal(host: string): boolean {
+export function isIpOrLocal(host: string): boolean {
   return host.includes(':') || host.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || !host.includes('.');
 }
 

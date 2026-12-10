@@ -1,0 +1,442 @@
+// The Setup page: how DY is installed on one page load. Reads the log only.
+// Rules come from DY's install guide and Oscar's review of the check catalogue (plan doc, tab 2);
+// each fix is that catalogue's "Next step".
+
+import { classifyDyUrl, isDyHost, regionOfHost, regionOfSection, sectionIdFromScriptUrl, type Region } from '../shared/dy.ts';
+import type { DyRequestEntry, LogEntry, NoteEntry, PageGroup } from '../shared/log.ts';
+import { callerLabel, formatMs, hostText, sizeLabel } from '../shared/text.ts';
+import { check, dataOf, type Check } from './types.ts';
+
+export type ScriptFile = 'api_dynamic.js' | 'api_static.js';
+export const SCRIPT_FILES: ScriptFile[] = ['api_dynamic.js', 'api_static.js'];
+
+export interface ScriptRow {
+  file: ScriptFile;
+  src: string;
+  sectionId: string | null;
+  /** Tags for this file on the page; more than one counts page views twice. */
+  tags: number;
+  inHead: boolean | null;
+  /** async or defer attributes on the tag. */
+  attrs: Array<'async' | 'defer'>;
+  /** The script runs without blocking the page: an async attribute, or added by another script. */
+  runsAsync: boolean;
+  /**
+   * Who added the tag from script: another file such as a tag manager, or an inline script of the
+   * page. null when the page's HTML had it; undefined when the log doesn't say.
+   */
+  addedBy: { label: string; inline: boolean } | null | undefined;
+  loaded: boolean | null;
+  error: string | null;
+  status: number | null;
+  /** memory: served from the browser's memory cache, which Chrome's request log never sees. */
+  cache: 'memory' | 'disk' | null;
+  bytes: number | null;
+  /** Milliseconds from the page load's start. */
+  start: number | null;
+  end: number | null;
+  /** When the script had run (its load event). */
+  ran: number | null;
+}
+
+export interface HeadPosition {
+  /** 1-based position of DY's first tag in <head>. */
+  index: number;
+  /** Children of the finished <head>, or null when only the position at insertion is known. */
+  count: number | null;
+  /** 1-based positions of the snippet's tags (DY's scripts and preconnects, the context), for the bar. */
+  dyIndexes: number[];
+  label: string;
+  /** What sits before DY's first script, apart from the snippet itself and the page's meta and title. */
+  before: { tags: number; blocking: number } | null;
+}
+
+export interface TimelineRow {
+  label: string;
+  kind: 'pre' | 'ctx' | 'script' | 'uia' | 'api';
+  start: number;
+  end?: number;
+}
+
+export interface SetupReport {
+  watched: boolean;
+  installed: 'yes' | 'partly' | 'no' | 'unknown';
+  sectionId: string | null;
+  region: Region | null;
+  /** DY hosts this page called or preconnected to. */
+  hosts: string[];
+  scripts: ScriptRow[];
+  position: HeadPosition | null;
+  timeline: TimelineRow[];
+  checks: Check[];
+}
+
+interface HeadMap {
+  count: number;
+  dy: Array<{ src: string; index: number }>;
+  links: Array<{ rel: string; href: string; index: number }>;
+  context: number | null;
+  consent: number | null;
+  /** One letter per child of <head>: see kindOf in the watcher. */
+  kinds?: string;
+}
+
+/** DY's own tags, the context and consent, and the page's meta, title and base: not "in front". */
+const SNIPPET_OR_BASICS = new Set(['D', 'P', 'C', 'K', 'm', 't', 'b']);
+
+export const PRECONNECT_HOSTS: Record<Region, string[]> = {
+  EU: ['cdn-eu.dynamicyield.com', 'st-eu.dynamicyield.com', 'rcom-eu.dynamicyield.com'],
+  US: ['cdn.dynamicyield.com', 'st.dynamicyield.com', 'rcom.dynamicyield.com'],
+};
+
+const FIX_MISSING = "Check the snippet is on every page template and that the Content Security Policy allows DY's hosts";
+const FIX_ORDER = 'Move the snippet higher where the site allows, keeping preconnects, then context, then scripts';
+
+export function scriptFileOf(url: string): ScriptFile | null {
+  const kind = classifyDyUrl(url)?.kind;
+  return kind === 'script-dynamic' ? 'api_dynamic.js' : kind === 'script-static' ? 'api_static.js' : null;
+}
+
+export function notesOf(entries: LogEntry[], kind: string): NoteEntry[] {
+  return entries.filter((e): e is NoteEntry => e.k === 'note' && e.kind === kind);
+}
+
+/** The first stack URL of a note, without its line and column. */
+function firstCaller(n: NoteEntry): string {
+  const by = dataOf(n.data).by;
+  return Array.isArray(by) && by.length ? String(by[0]) : '';
+}
+
+/** Set by the page itself, not by DY's own scripts (which may set a default such as OTHER). */
+export function setByPage(n: NoteEntry): boolean {
+  const first = firstCaller(n);
+  return !first || !isDyHost(hostText(first.replace(/:\d+:\d+$/, '')));
+}
+
+/** High, middle or low, from the share of the head's tags that come first. */
+export function shareLabel(share: number): string {
+  return share < 1 / 3 ? 'High in the head' : share < 2 / 3 ? 'Middle of the head' : 'Low in the head';
+}
+
+/** "High in the head", from DY's first tag position: anywhere in the head works, higher is better. */
+export function positionLabel(index: number, count: number | null): string {
+  if (count === null || count <= 0) return `Tag ${index} in the head`;
+  return shareLabel((index - 1) / count);
+}
+
+/**
+ * Where DY's first script sits, scored by what the page puts in front of it. DY's own tags, the
+ * context and consent, and the page's meta and title don't count: they belong at the top anyway.
+ */
+export function headPosition(head: HeadMap): HeadPosition | null {
+  const scripts = head.dy.filter((x) => scriptFileOf(x.src));
+  if (!scripts.length) return null;
+  const first = Math.min(...scripts.map((x) => x.index));
+  const snippet = [...head.dy.map((x) => x.index), ...head.links.map((x) => x.index)];
+  for (const i of [head.context, head.consent]) if (typeof i === 'number' && i >= 0) snippet.push(i);
+  const dyIndexes = [...new Set(snippet)].map((i) => i + 1).sort((a, b) => a - b);
+  const kinds = typeof head.kinds === 'string' && head.kinds.length === head.count ? [...head.kinds] : null;
+  if (!kinds) return { index: first + 1, count: head.count, dyIndexes, label: positionLabel(first + 1, head.count), before: null };
+  const others = kinds.filter((k) => !SNIPPET_OR_BASICS.has(k)).length;
+  const front = kinds.slice(0, first);
+  const tags = front.filter((k) => !SNIPPET_OR_BASICS.has(k)).length;
+  const blocking = front.filter((k) => k === 's' || k === 'c').length;
+  return { index: first + 1, count: head.count, dyIndexes, label: shareLabel(others ? tags / others : 0), before: { tags, blocking } };
+}
+
+/** "3 other tags come before DY's scripts, 2 of them blocking." */
+export function beforeText(before: { tags: number; blocking: number }): string {
+  if (!before.tags) return "Only the page's meta and title, and DY's own tags, come before DY's scripts.";
+  const one = before.tags === 1;
+  return `${before.tags} other tag${one ? ' comes' : 's come'} before DY's scripts${before.blocking ? `, ${before.blocking === before.tags ? (one ? 'a blocking script or stylesheet' : 'all of them blocking scripts or stylesheets') : `${before.blocking} of them blocking scripts or stylesheets`}` : ''}.`;
+}
+
+/** When the page load started, and a converter from log time to ms since then. */
+export function clockOf(group: PageGroup): { t0: number; rel: (t: number) => number; timeOrigin: number | null } {
+  const start = notesOf(group.entries, 'start')[0];
+  const t0 = group.page?.t ?? start?.t ?? group.entries[0]?.t ?? 0;
+  const timeOrigin = Number(dataOf(start?.data).timeOrigin) || null;
+  return { t0, rel: (t: number) => Math.round(t - t0), timeOrigin };
+}
+
+/** A page load the watcher saw start: not one Chrome replaced before the page arrived. */
+export function isFullLoad(group: PageGroup): boolean {
+  return !!group.page && notesOf(group.entries, 'start').length > 0;
+}
+
+/** The page load to show: the newest one the watcher saw start, else the newest of all. */
+export function currentLoad(groups: PageGroup[]): PageGroup | null {
+  for (let i = groups.length - 1; i >= 0; i--) if (notesOf(groups[i].entries, 'start').length) return groups[i];
+  return groups.at(-1) ?? null;
+}
+
+/** When a DY script finished running on this page (its load event), in ms from the start. */
+export function scriptRanAt(group: PageGroup, file: ScriptFile): number | null {
+  const ran = notesOf(group.entries, 'script-load').find((n) => scriptFileOf(String(dataOf(n.data).src ?? '')) === file);
+  return ran ? clockOf(group).rel(ran.t) : null;
+}
+
+const ms = (n: number | null): string => (n === null ? '?' : formatMs(n));
+const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
+
+export function setupReport(group: PageGroup): SetupReport {
+  const entries = group.entries;
+  const start = notesOf(entries, 'start')[0];
+  const watched = !!start;
+  const { rel, timeOrigin } = clockOf(group);
+  const pageUrl = group.page?.url ?? start?.url ?? '';
+
+  // ---- The two scripts ------------------------------------------------------------------------
+  const scripts: ScriptRow[] = [];
+  for (const file of SCRIPT_FILES) {
+    const of = (n: NoteEntry, key: string) => scriptFileOf(String(dataOf(n.data)[key] ?? '')) === file;
+    const tags = notesOf(entries, 'script-tag').filter((n) => of(n, 'src'));
+    const reqs = entries.filter((e): e is DyRequestEntry => e.k === 'dy' && e.method !== 'OPTIONS' && scriptFileOf(e.url) === file);
+    if (!tags.length && !reqs.length) continue;
+    const ranNote = notesOf(entries, 'script-load').find((n) => of(n, 'src'));
+    const failed = notesOf(entries, 'script-error').find((n) => of(n, 'src'));
+    const timing = notesOf(entries, 'resource').find((n) => of(n, 'url'));
+    const tag = tags.length ? dataOf(tags[0].data) : null;
+    const req = reqs[0] as DyRequestEntry | undefined;
+    const td = timing ? dataOf(timing.data) : null;
+    const src = tag ? String(tag.src) : req!.url;
+    // Chrome's request log misses scripts served from the memory cache: no request, no time, no bytes.
+    const memory = !req && !!td && Number(td.duration ?? Number(td.responseEnd) - Number(td.startTime)) < 1 && Number(td.transferSize) === 0;
+    const httpError = req?.status && req.status >= 400 ? `HTTP ${req.status}` : null;
+    const error = req?.error ?? httpError ?? (failed ? 'failed to load' : null);
+    const attrs: ScriptRow['attrs'] = [];
+    if (tag) {
+      if ('asyncAttr' in tag ? tag.asyncAttr : tag.async) attrs.push('async');
+      if ('deferAttr' in tag ? tag.deferAttr : tag.defer) attrs.push('defer');
+    }
+    const inserted = tag && 'insertedBy' in tag ? tag.insertedBy : undefined;
+    scripts.push({
+      file,
+      src,
+      sectionId: sectionIdFromScriptUrl(src),
+      tags: Math.max(tags.length, reqs.length ? 1 : 0),
+      inHead: tag ? !!tag.inHead : null,
+      attrs,
+      // The async property is true for an async attribute and for any tag another script added.
+      runsAsync: tag ? Boolean(tag.async) || attrs.includes('async') : false,
+      addedBy: Array.isArray(inserted)
+        ? inserted.length
+          ? { label: callerLabel(String(inserted[0]), pageUrl), inline: callerLabel(String(inserted[0]), pageUrl).startsWith('by an inline script') }
+          : { label: 'by another script', inline: false }
+        : inserted === undefined ? undefined : null,
+      loaded: error ? false : ranNote || (req?.status && req.status < 400) || memory ? true : null,
+      error,
+      status: req?.status ?? null,
+      cache: req?.fromCache ? 'disk' : memory ? 'memory' : null,
+      bytes: req?.bytes ?? (td && Number(td.encodedBodySize) > 0 ? Number(td.encodedBodySize) : td && Number(td.transferSize) > 0 ? Number(td.transferSize) : null),
+      start: req ? rel(req.t) : td && timeOrigin ? rel(timeOrigin + Number(td.startTime)) : null,
+      end: req?.tEnd ? rel(req.tEnd) : td && timeOrigin ? rel(timeOrigin + Number(td.responseEnd)) : null,
+      ran: ranNote ? rel(ranNote.t) : null,
+    });
+  }
+  const dynamic = scripts.find((s) => s.file === 'api_dynamic.js') ?? null;
+  const firstRun = scripts.map((s) => s.ran ?? s.end).filter((n): n is number => n !== null).sort((a, b) => a - b)[0] ?? null;
+
+  // ---- Section, data centre and hosts ---------------------------------------------------------
+  const sections = new Set<string>();
+  for (const s of scripts) if (s.sectionId) sections.add(s.sectionId);
+  for (const e of entries) {
+    if (e.k !== 'dy' || !['pageview', 'event', 'engagement', 'batch', 'monitored'].includes(e.kind)) continue;
+    const v = dataOf(e.body?.value);
+    const sec = v.sec ?? dataOf(v.md).sec ?? e.params.sec;
+    if ((typeof sec === 'string' && /^\d{5,}$/.test(sec)) || typeof sec === 'number') sections.add(String(sec));
+  }
+  const sectionId = scripts.find((s) => s.sectionId)?.sectionId ?? [...sections][0] ?? null;
+  const region = sectionId ? regionOfSection(sectionId) : null;
+  const links = notesOf(entries, 'link').map((n) => ({ rel: String(dataOf(n.data).rel ?? ''), href: String(dataOf(n.data).href ?? ''), t: n.t }));
+  const hosts = new Set<string>();
+  for (const s of scripts) hosts.add(hostText(s.src));
+  for (const e of entries) if (e.k === 'dy') hosts.add(e.host);
+  for (const l of links) hosts.add(hostText(l.href));
+
+  // ---- Position in <head> ---------------------------------------------------------------------
+  const head = dataOf(notesOf(entries, 'dom-ready').at(-1)?.data).head as HeadMap | null | undefined;
+  const mainTags = head?.dy?.filter((x) => scriptFileOf(x.src)) ?? [];
+  let position: HeadPosition | null = head && mainTags.length ? headPosition(head) : null;
+  if (!position) {
+    // Older logs: only the position each tag had when it was added.
+    const first = notesOf(entries, 'script-tag').map((n) => dataOf(n.data)).find((d) => scriptFileOf(String(d.src)) && d.inHead);
+    if (first && Number(first.headIndex) >= 0) {
+      const index = Number(first.headIndex) + 1;
+      position = { index, count: null, dyIndexes: [index], label: positionLabel(index, null), before: null };
+    }
+  }
+
+  // ---- Load timeline --------------------------------------------------------------------------
+  const timeline: TimelineRow[] = [];
+  const preconnects = links.filter((l) => l.rel.includes('preconnect'));
+  if (preconnects.length) timeline.push({ label: 'Preconnects', kind: 'pre', start: rel(preconnects[0].t) });
+  const context = notesOf(entries, 'context').find(setByPage);
+  if (context) timeline.push({ label: 'Context', kind: 'ctx', start: rel(context.t) });
+  for (const s of scripts) {
+    if (s.start !== null) timeline.push({ label: s.file, kind: 'script', start: s.start, end: s.ran ?? s.end ?? undefined });
+    else if (s.ran !== null) timeline.push({ label: s.file, kind: 'script', start: s.ran });
+  }
+  const uia = entries.find((e): e is DyRequestEntry => e.k === 'dy' && e.kind === 'pageview');
+  if (uia) timeline.push({ label: 'uia page view', kind: 'uia', start: rel(uia.t) });
+  const choose = entries.find((e): e is DyRequestEntry => e.k === 'dy' && e.kind === 'choose' && e.method !== 'OPTIONS');
+  if (choose) timeline.push({ label: 'First Choose', kind: 'api', start: rel(choose.t), end: choose.tEnd ? rel(choose.tEnd) : undefined });
+
+  // ---- Checks ---------------------------------------------------------------------------------
+  const checks: Check[] = [];
+  const found = scripts.map((s) => s.file);
+  const missing = SCRIPT_FILES.filter((f) => !found.includes(f));
+  const loadNote = notesOf(entries, 'load').at(-1);
+  const FOUND = 'Both DY scripts are on the page';
+  if (!watched && !scripts.length) {
+    checks.push(check('setup.found', FOUND, 'unknown', "The watcher wasn't running when this page loaded. Reload the page."));
+  } else if (missing.length) {
+    const done = !!loadNote || scripts.length > 0;
+    checks.push(done
+      ? check('setup.found', FOUND, 'differs', `${list(missing)} ${missing.length > 1 ? "weren't" : "wasn't"} on this page.`, FIX_MISSING)
+      : check('setup.found', FOUND, 'unknown', 'Not seen yet. The page is still loading.'));
+  } else {
+    checks.push(check('setup.found', FOUND, 'ok', `api_dynamic.js and api_static.js${sectionId ? `, section ${sectionId}` : ''}.`));
+  }
+
+  if (scripts.length) {
+    const broken = scripts.filter((s) => s.loaded === false);
+    const pending = scripts.filter((s) => s.loaded === null);
+    const LOADED = 'They loaded';
+    checks.push(
+      broken.length
+        ? check('setup.loaded', LOADED, 'differs',
+          broken.map((s) => `${s.file}: ${s.error}${/BLOCKED/i.test(s.error ?? '') ? ', blocked in the browser (an ad blocker or the Content Security Policy)' : ''}`).join('; ') + '.',
+          FIX_MISSING)
+        : pending.length
+          ? check('setup.loaded', LOADED, 'unknown', `Waiting for ${list(pending.map((s) => s.file))}.`)
+          : check('setup.loaded', LOADED, 'ok', scripts.length > 1 && scripts.every((s) => s.cache === 'memory')
+            ? "Both came from the browser's memory cache."
+            : scripts.map((s) => `${s.file} ${loadSummary(s)}`).join('; ') + '.'),
+    );
+
+    const HEAD = 'In the head';
+    const inBody = scripts.filter((s) => s.inHead === false);
+    checks.push(
+      inBody.length
+        ? check('setup.head', HEAD, 'differs', `${list(inBody.map((s) => s.file))} ${inBody.length > 1 ? 'are' : 'is'} in the body.`, FIX_ORDER)
+        : scripts.some((s) => s.inHead === null)
+          ? check('setup.head', HEAD, 'unknown', "The watcher didn't see the tags on this page.")
+          : check('setup.head', HEAD, 'ok', position ? (position.count ? `${position.label}: tag ${position.index} of ${position.count}.` : `${position.label}.`) : 'Both are in the head.'),
+    );
+
+    const PLAIN = 'Plain script tags, not async or defer';
+    const loose = scripts.filter((s) => s.attrs.length || s.runsAsync);
+    checks.push(
+      scripts.every((s) => s.inHead === null)
+        ? check('setup.plain', PLAIN, 'unknown', "The watcher didn't see the tags on this page.")
+        : loose.length
+          ? check('setup.plain', PLAIN, 'differs',
+            loose.map((s) => (s.attrs.length ? `${s.file} has ${s.attrs.join(' and ')}` : `${s.file} runs async, because it was added ${s.addedBy?.label ?? 'by a script'}`)).join('; ') + '.',
+            'Load them as plain script tags')
+          : check('setup.plain', PLAIN, 'ok', scripts.length > 1 ? 'Both are plain script tags.' : 'A plain script tag.'),
+    );
+
+    const OWN = "In the page's own code, not a tag manager";
+    const added = scripts.filter((s) => s.addedBy && !s.addedBy.inline);
+    checks.push(
+      added.length
+        ? check('setup.own-code', OWN, 'differs', added.map((s) => `${s.file} was added ${s.addedBy!.label}`).join('; ') + '.', "Move the snippet into the site's <head>")
+        : scripts.some((s) => s.addedBy === undefined)
+          ? check('setup.own-code', OWN, 'unknown', "This log doesn't record who added the tags. Builds from 0.1.0 do.")
+          : check('setup.own-code', OWN, 'ok', scripts.length > 1 ? "Both tags are in the page's HTML." : "The tag is in the page's HTML."),
+    );
+
+    const ONCE = 'Each script once, both with the same section ID';
+    const twice = scripts.filter((s) => s.tags > 1);
+    const sectionList = [...sections];
+    checks.push(
+      twice.length
+        ? check('setup.once', ONCE, 'differs', `${twice.map((s) => `${s.file} is on the page ${s.tags} times`).join('; ')}, so page views and events can count twice.`, 'Remove the extra copy')
+        : sectionList.length > 1
+          ? check('setup.once', ONCE, 'differs', `Sections ${list(sectionList)} are both used, so data splits across them.`, 'Use one section ID in both')
+          : check('setup.once', ONCE, 'ok', sectionId ? `Once each, section ${sectionId}.` : 'Once each.'),
+    );
+  }
+
+  if (region) {
+    const wrong = [...hosts].filter((h) => isDyHost(h) && regionOfHost(h) !== region && !h.startsWith('adm.'));
+    const DC = `Match the ${region} data centre`;
+    checks.push(
+      wrong.length
+        ? check('setup.data-centre', DC, 'differs', `Section ${sectionId} starts with ${sectionId![0]}, so it's ${region}, but the page uses ${list(wrong)}.`,
+          region === 'EU' ? 'Use the -eu hosts for an EU section' : 'Use the hosts without -eu for a US section')
+        : check('setup.data-centre', DC, 'ok', `Section ${sectionId} starts with ${sectionId![0]}, and every DY host is ${region}.`),
+    );
+
+    const PRE = 'Preconnects for cdn, st and rcom, above the scripts';
+    const preHosts = new Set(preconnects.map((l) => hostText(l.href)));
+    const absent = PRECONNECT_HOSTS[region].filter((h) => !preHosts.has(h));
+    const firstScriptIndex = head && mainTags.length ? Math.min(...mainTags.map((x) => x.index)) : null;
+    const late = head && firstScriptIndex !== null
+      ? head.links.filter((l) => l.rel.includes('preconnect') && l.index > firstScriptIndex).map((l) => hostText(l.href))
+      : [];
+    checks.push(
+      !watched
+        ? check('setup.preconnect', PRE, 'unknown', "The watcher wasn't running when this page loaded.")
+        : absent.length
+          ? check('setup.preconnect', PRE, 'differs', `No preconnect for ${list(absent)}, so the first connection to DY starts later.`,
+            `Add preconnects for cdn, st and rcom${region === 'EU' ? ', with the -eu hosts for an EU section' : ''}`)
+          : late.length
+            ? check('setup.preconnect', PRE, 'differs', `The preconnect for ${list(late)} comes after the scripts, so it starts too late to help.`, FIX_ORDER)
+            : check('setup.preconnect', PRE, 'ok', `${PRECONNECT_HOSTS[region].map((h) => h.split('.')[0]).join(', ')}.`),
+    );
+  }
+
+  if (dynamic) {
+    const CTX = 'Context set before the scripts run';
+    const ranAt = dynamic.ran ?? firstRun;
+    const ctxAt = context ? rel(context.t) : null;
+    const auto = notesOf(entries, 'context').find((n) => !setByPage(n));
+    checks.push(
+      ranAt === null
+        ? check('setup.context-first', CTX, 'unknown', "api_dynamic.js hasn't run yet.")
+        : ctxAt === null
+          ? check('setup.context-first', CTX, 'differs',
+            `The page set no context before api_dynamic.js ran at ${ms(ranAt)}${auto ? `, so DY used ${contextType(auto)}` : ''}.`, FIX_ORDER)
+          : ctxAt <= ranAt
+            ? check('setup.context-first', CTX, 'ok', `Set at ${ms(ctxAt)}, before api_dynamic.js ran at ${ms(ranAt)}.`)
+            : check('setup.context-first', CTX, 'differs', `Set at ${ms(ctxAt)}, after api_dynamic.js ran at ${ms(ranAt)}.`, FIX_ORDER),
+    );
+  }
+
+  if (loadNote) {
+    const OBJ = 'DY and DYO are on the page';
+    const d = dataOf(loadNote.data);
+    const gone = [d.hasDY ? null : 'DY', d.hasDYO ? null : 'DYO'].filter((x): x is string => !!x);
+    checks.push(
+      gone.length
+        ? check('setup.objects', OBJ, 'differs', `${list(gone)} ${gone.length > 1 ? 'are' : 'is'} missing once the page loaded, so DY's script didn't finish.`, FIX_MISSING)
+        : check('setup.objects', OBJ, 'ok', 'Both are there once the page loaded.'),
+    );
+  }
+
+  const installed: SetupReport['installed'] = !watched && !scripts.length
+    ? 'unknown'
+    : scripts.length === 2 && scripts.every((s) => s.loaded)
+      ? 'yes'
+      : scripts.some((s) => s.loaded)
+        ? 'partly'
+        : scripts.some((s) => s.loaded === false) || loadNote
+          ? 'no'
+          : 'unknown';
+
+  return { watched, installed, sectionId, region, hosts: [...hosts].filter(isDyHost).sort(), scripts, position, timeline, checks };
+}
+
+function contextType(n: NoteEntry): string {
+  const type = dataOf(dataOf(n.data).value).type;
+  return typeof type === 'string' ? type : 'its own default';
+}
+
+function loadSummary(s: ScriptRow): string {
+  if (s.cache === 'memory') return 'came from the memory cache';
+  const bits = [s.status ? String(s.status) : 'loaded', s.cache === 'disk' ? 'from cache' : null, s.bytes ? sizeLabel(s.bytes) : null,
+    s.start !== null && s.end !== null ? `${Math.max(0, s.end - s.start)} ms` : null];
+  return bits.filter(Boolean).join(', ');
+}

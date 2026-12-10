@@ -31,6 +31,7 @@ writeFileSync(join(ext, 'manifest.json'), JSON.stringify(manifest, null, 2));
 // ---- The stand-in shop. Its server sets _dyid_server and redirects /go/* to /product/*; its page
 // sets the context and consent, and sends a dpx beacon as it's left (as DY's script does).
 const shopPage = (title) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
+<link rel="preconnect" href="https://cdn.dynamicyield.com"><link rel="preconnect" href="https://st.dynamicyield.com"><link rel="preconnect" href="https://rcom.dynamicyield.com">
 <script>window.DY = window.DY || {}; DY.recommendationContext = { type: 'PRODUCT', data: ['SKU-123'] }; DY.userActiveConsent = { accepted: true };</script>
 <script src="https://cdn.dynamicyield.com/api/8765432/api_dynamic.js"></script>
 <script src="https://cdn.dynamicyield.com/api/8765432/api_static.js"></script>
@@ -72,6 +73,8 @@ const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir()
     `--disable-extensions-except=${ext}`,
     `--load-extension=${ext}`,
     '--no-first-run',
+    // No proxy: the shop is local, and nothing else should leave this machine.
+    '--no-proxy-server',
     // A safety net: anything for DY that escapes route() below goes nowhere instead of to DY.
     '--host-rules=MAP *.dynamicyield.com 127.0.0.1:9, MAP *.dy-api.com 127.0.0.1:9, MAP *.dy-api.eu 127.0.0.1:9',
   ],
@@ -92,7 +95,7 @@ try {
       preflights++;
       return route.fulfill({ status: 204, headers: { ...cors, 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type' } });
     }
-    if (url.endsWith('api_dynamic.js')) return route.fulfill({ contentType: 'application/javascript', body: 'window.DY = window.DY || {};' });
+    if (url.endsWith('api_dynamic.js')) return route.fulfill({ contentType: 'application/javascript', body: 'window.DY = window.DY || {}; window.DYO = window.DYO || {};' });
     if (url.endsWith('api_static.js')) return route.fulfill({ contentType: 'application/javascript', body: staticJs });
     if (url.includes('/choose')) {
       return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ choices: [{ name: 'PDP Recs', decisionId: 'd1', variations: [] }], cookies: [{ name: '_dyid_server', value: '-4242', maxAge: '31536000' }] }) });
@@ -127,6 +130,47 @@ try {
     await chrome.tabs.update(id, { active: true });
   }, [tabId, windowId]);
   await wait(1000);
+  mkdirSync(out, { recursive: true });
+
+  // Watching: the rail, with Setup first.
+  const rail = await panel.locator('nav.rail').innerText().catch(() => '');
+  check(/Setup[\s\S]*Identity[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1, 'rail shows Setup, Identity and Log, with the live dot');
+  let text = await panel.locator('main').innerText();
+  check(text.includes('Installed') && text.includes('8765432') && text.includes('Open in admin'), 'Setup shows Installed and the section with its admin link');
+  check(text.includes('Match the US data centre') && /High in the head|Middle of the head|Low in the head/.test(text), 'Setup shows the data centre and the snippet position');
+  const setupStates = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => el.className));
+  check(setupStates.length === 9 && setupStates.every((c) => c.includes('check--ok')), `every How it loads check passes on the shop (${setupStates.map((c) => c.replace('check check--', '')).join(', ')})`);
+  check(text.includes('api_dynamic.js') && /load timeline/i.test(text), 'Setup shows the timeline and the scripts');
+  const shots = async (name) => {
+    for (const width of [440, 360]) {
+      await panel.setViewportSize({ width, height: 1100 });
+      await wait(200);
+      const overflow = await panel.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      check(overflow <= 0, `${name} fits ${width}px without sideways scrolling${overflow > 0 ? ` (${overflow}px too wide)` : ''}`);
+      await panel.screenshot({ path: join(out, `${name}-${width}.png`), fullPage: true });
+    }
+    await panel.setViewportSize({ width: 440, height: 1100 });
+  };
+  await shots('setup');
+
+  await panel.getByRole('button', { name: 'Identity' }).click();
+  await wait(300);
+  text = await panel.locator('main').innerText();
+  check(text.includes('Values match') && text.includes('-4242'), 'Identity shows both IDs and Values match');
+  const rows = await panel.locator('.checks-table tbody tr').evaluateAll((trs) => trs.map((tr) => [tr.querySelector('th').innerText, tr.querySelector('.result').className.replace('result result--', '')]));
+  const row = (label) => rows.find(([l]) => l === label)?.[1];
+  check(row('Same value as _dyid') === 'ok' && row('Set by the server') === 'ok' && row('Expiry about 1 year') === 'ok' && row('Domain and path') === 'ok', `Identity: match, set by the server, 1 year, localhost path / (${rows.map((r) => r.join('=')).join(', ')})`);
+  check(row('Secure') === 'differs' && text.includes('Add Secure to the Set-Cookie header'), 'Identity: Secure differs on http localhost, with the next step');
+  check(text.includes('Active cookie consent is in use') && text.includes('before api_static.js ran'), 'Identity shows consent set before api_static.js');
+  await shots('identity');
+  await panel.getByRole('button', { name: 'Mask IDs for screen sharing' }).click();
+  await wait(200);
+  text = await panel.locator('main').innerText();
+  check(!text.includes('-4242') && text.includes('Show IDs'), 'Mask IDs hides both IDs');
+  await panel.getByRole('button', { name: 'Show IDs' }).click();
+
+  await panel.getByRole('button', { name: 'Log' }).click();
+  await wait(300);
 
   // Repeat the last real click (the second Add button, which has no ID) from the panel.
   const lastClick = await panel.locator('.click-last').innerText().catch(() => '');
@@ -167,11 +211,10 @@ try {
   const tagT = log.find((e) => e.k === 'note' && e.kind === 'script-tag')?.t ?? -Infinity;
   check(startT < tagT, 'watcher started before the DY script tag');
 
-  const text = await panel.locator('body').innerText();
-  check(text.includes('Watching') && text.includes('8765432') && /Add to Cart\s*×\s*3/.test(text), 'panel shows the facts with Add to Cart ×3');
-  check(text.includes('Event Add to Cart') && text.includes('You clicked button "Add"') && !text.includes('_dy_soct'), 'panel opens on Events');
-  mkdirSync(out, { recursive: true });
-  await panel.screenshot({ path: join(out, 'panel.png'), fullPage: true });
+  text = await panel.locator('main').innerText();
+  check(text.includes('8765432') && /Add to Cart\s*×\s*3/.test(text), 'Log shows the facts with Add to Cart ×3');
+  check(text.includes('Event Add to Cart') && text.includes('You clicked button "Add"') && !text.includes('_dy_soct'), 'Log opens on Events');
+  await panel.screenshot({ path: join(out, 'log-440.png'), fullPage: true });
 
   // Leave the page: its last beacon lands after the next page starts, but belongs to the first.
   await shop.click('#next');

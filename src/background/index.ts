@@ -277,8 +277,13 @@ chrome.webRequest.onHeadersReceived.addListener(
         .flatMap((v) => v.split('\n'))
         .map(parseSetCookie)
         .filter((c): c is NonNullable<typeof c> => !!c);
-      if (classifyDyUrl(details.url)) {
-        if (cookies.length && details.method !== 'OPTIONS') patch(details.tabId, details.requestId, { setCookies: cookies });
+      const info = classifyDyUrl(details.url);
+      if (info) {
+        if (details.method === 'OPTIONS') return;
+        if (cookies.length) patch(details.tabId, details.requestId, { setCookies: cookies });
+        // The size of DY's scripts, as sent (compressed), for the Setup page.
+        const bytes = Number(headerValues(details.responseHeaders, 'content-length')[0]);
+        if ((info.kind === 'script-dynamic' || info.kind === 'script-static') && bytes > 0) patch(details.tabId, details.requestId, { bytes });
         return;
       }
       // The customer's own responses: only DY cookies, and only from the same site as the page.
