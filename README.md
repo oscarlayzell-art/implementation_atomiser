@@ -56,6 +56,7 @@ npm run watch      # rebuild on change
 npm run typecheck
 npm test           # node --test, no browser needed
 npm run check      # all three
+npm run smoke      # the build in Chrome against a stand-in shop (see below)
 ```
 
 - `src/background/` service worker: watches requests and cookies, keeps each tab's log.
@@ -64,6 +65,10 @@ npm run check      # all three
 - `src/panel/` the side panel (Preact). `summary.ts` and `view.ts` are pure and tested.
 - `src/shared/dy.ts` holds everything known about DY's hosts and paths, so a change on DY's side
   is a one-file fix.
+- `test/smoke/run.mjs` loads `dist/` in Chrome for Testing, opens a stand-in shop on localhost and
+  checks the log and the panel. It answers DY's hosts itself, so nothing is sent to DY. It needs
+  Playwright (`PLAYWRIGHT_DIR`, default the global npm folder) and a Chrome that accepts
+  `--load-extension` (`CHROME_PATH`, default `/usr/bin/google-chrome`).
 
 The `dsi-` CSS classes come from the design system, named before the tool was.
 

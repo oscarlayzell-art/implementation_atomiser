@@ -3,3 +3,4 @@ dist/
 builds/
 *.zip
 .DS_Store
+test/smoke/out/
