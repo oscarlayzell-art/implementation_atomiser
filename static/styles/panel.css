@@ -406,3 +406,13 @@ button { font: inherit; }
 .stored-item { display: flex; flex-direction: column; gap: 6px; }
 .stored-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
 .stored-value { max-height: 240px; overflow: auto; font-size: 11.5px; }
+
+/* ---- 0.3.1: dyexps read as a table ---------------------------------------------------------- */
+.stored-sub { display: block; margin-top: 2px; font-size: 11px; color: var(--ink-3); font-weight: 400; }
+.stored-match { font-size: 11.5px; line-height: 1.4; }
+.stored .api-foot { align-items: flex-start; }
+.dsi-table.api-table.stored-table thead th:nth-child(1) { width: 34%; }
+.dsi-table.api-table.stored-table thead th:nth-child(2) { width: 36%; }
+.dsi-table.api-table.stored-table thead th { overflow-wrap: normal; }
+.stored .api-foot .link { white-space: nowrap; flex-shrink: 0; }
+.stored .api-raw .stored-value { white-space: pre-wrap; word-break: break-all; }

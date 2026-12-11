@@ -301,6 +301,19 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     }
   }
 
+  /** DY's objects as they stand: whether DY and DYO exist, DY's keys and DY's other globals (names only). */
+  function objectsNow(): { hasDY: boolean; hasDYO: boolean; dyKeys: string[]; globals: string[] } {
+    const dy = w.DY as Record<string, unknown> | undefined;
+    return { hasDY: !!dy, hasDYO: !!w.DYO, dyKeys: dy ? Object.keys(dy).slice(0, 40) : [], globals: globalNames() };
+  }
+  // A tag manager can add DY's scripts after the page's load event, when the look at load comes too
+  // early: look again a second after each of DY's two scripts runs.
+  let objectsTimer = 0;
+  function objectsLater(): void {
+    window.clearTimeout(objectsTimer);
+    objectsTimer = window.setTimeout(() => note('objects', objectsNow()), 1000);
+  }
+
   function inspectNode(node: Node): void {
     if (node instanceof HTMLScriptElement) {
       if (!node.src || !dyUrl(node.src)) return;
@@ -318,7 +331,10 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
         // Added by another script (such as a tag manager), or null when the page's HTML had it.
         insertedBy: insertedBy.get(node) ?? writtenBy(node.src),
       });
-      node.addEventListener('load', () => note('script-load', { src: node.src }));
+      node.addEventListener('load', () => {
+        note('script-load', { src: node.src });
+        if (/\/api_(dynamic|static)\.js(\?|#|$)/.test(node.src)) objectsLater();
+      });
       node.addEventListener('error', () => note('script-error', { src: node.src }));
     } else if (node instanceof HTMLLinkElement) {
       const rel = (node.rel || '').toLowerCase();
@@ -514,15 +530,8 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
   const storageNow = () => ({ local: storageKeys(() => localStorage), session: storageKeys(() => sessionStorage), ids: localIds(), exps: expsValues() });
   window.addEventListener('load', () => {
     poll();
-    const dy = w.DY as Record<string, unknown> | undefined;
-    note('load', {
-      hasDY: !!dy,
-      hasDYO: !!w.DYO,
-      dyKeys: dy ? Object.keys(dy).slice(0, 40) : [],
-      // DY's other globals, by name only (such as DYO).
-      globals: globalNames(),
-      storage: storageNow(),
-    });
+    // DY and DYO as they stand at load, with DY's other globals by name only (such as DYO).
+    note('load', { ...objectsNow(), storage: storageNow() });
     // DY's script may store more once the page has loaded: look again a little later.
     window.setTimeout(() => note('storage', { storage: storageNow() }), 2000);
   }, { once: true });

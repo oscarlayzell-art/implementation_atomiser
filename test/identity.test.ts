@@ -285,6 +285,24 @@ test('DY cookie writes are judged by the consent at that moment, and not while a
   assert.equal(consentStory(r.consent.steps), 'On the last load: false at +15 ms by an inline script (line 11); then true, seen at +200 ms.');
 });
 
+test("DY's cookie writes a moment before accepted turns true came with the consent; start-up writes don't", () => {
+  const dyo = (ms: number) => (t0: number): LogEntry => note(t0 + ms, 'consent-changed', { value: { accepted: true }, how: 'DYO.ActiveConsent.updateConsentAcceptedStatus', by: [`${SITE}/:40:9`] });
+  const writes = (ms: number) => (t0: number) => scriptWrites(t0 + ms, `_dyid=${DYID}; max-age=2592000; domain=.example.com; path=/; secure`, `${STAT}:1:2000`);
+  const opts = { cookies: [cookie('_dyid', DYID)] };
+  // False from +15 ms. The visitor accepts later: DY writes _dyid at +1,300 ms, 2 ms before the page's value turns true.
+  const accepted = identityReport(journey({ ...opts, loads: [{ consentValue: { accepted: false }, extra: [dyo(1302)] }], sets: writes(1300) }));
+  assert.equal(status(accepted, 'consent.wait'), 'ok');
+  assert.equal(detail(accepted, 'consent.wait'),
+    "DY's script wrote _dyid 2 ms before accepted turned true, so with the visitor's consent (a consent tool can tell DY's script before it updates the page's value). None were written while it was false before that.");
+
+  // As DY's script starts (api_static.js ran at +130 ms), a write waits for nothing, however soon the value turns true.
+  const startup = identityReport(journey({ ...opts, loads: [{ consentValue: { accepted: false }, extra: [dyo(142)] }], sets: writes(140) }));
+  assert.equal(status(startup, 'consent.wait'), 'differs');
+  // Too long before the value turns true.
+  const long = identityReport(journey({ ...opts, loads: [{ consentValue: { accepted: false }, extra: [dyo(1500)] }], sets: writes(1300) }));
+  assert.equal(status(long, 'consent.wait'), 'differs');
+});
+
 test("DY's own consent call is a change too; a visit that ends opted out after accepting is an opt-out", () => {
   const dyo = (t0: number): LogEntry => note(t0 + 160, 'consent-changed', { value: { accepted: true }, how: 'DYO.ActiveConsent.updateConsentAcceptedStatus', by: [`${SITE}/:40:9`] });
   const r = identityReport(journey({ loads: [{ consentValue: { accepted: false }, extra: [dyo] }] }));

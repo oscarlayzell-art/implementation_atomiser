@@ -85,7 +85,8 @@ const staticJs = `
   navigator.sendBeacon('https://async-px.dynamicyield.com/uia?cnst=1&sec=8765432', JSON.stringify({ url: location.href, ctx: DY.recommendationContext }));
   navigator.sendBeacon('https://async-px.dynamicyield.com/var?cnst=1', JSON.stringify({ t: 'ri', e: 1, ve: '101', va: '[11]' }));
   navigator.sendBeacon('https://async-px.dynamicyield.com/batch?cnst=1', JSON.stringify({ md: { rurl: location.href }, data: [{ type: 'imp', expId: 1, verId: '101', varIds: [11] }, { type: 'imp', expId: 2, verId: '102', varIds: [22] }] }));
-  localStorage.setItem('_dyexps', JSON.stringify({ 1: { v: 11 }, 2: { v: 22 } }));
+  const now = Date.now();
+  localStorage.setItem('_dyexps', '1|101::0:' + now + ':11111:22222:1:0:0.25:0.75|11:1011|1|22222:' + now + '##2|102::0:' + now + ':11111:22222:1:0:0.5:0.5|22:2022|1|22222:' + now);
   const cart = JSON.parse(localStorage.getItem('shop-cart') || '[]');
   const value = Math.round(cart.reduce((sum, x) => sum + x.itemPrice * x.quantity, 0) * 100) / 100;
   navigator.sendBeacon('https://async-px.dynamicyield.com/dpx?cnst=1', JSON.stringify({ name: 'Sync Cart', url: location.href, props: JSON.stringify({ dyType: 'sync-cart-v1', value, currency: 'GBP', cart }) }));
@@ -295,7 +296,8 @@ try {
   check(text.includes('Bucket 95: DY Experiences'), `Experiences: the global control group bucket from _dyid (${(/Bucket[^\n]*/.exec(text) ?? ['none'])[0]})`);
   const firstLoad = await panel.locator('.api-load').first().innerText();
   check(/From DY\u2019s script[\s\S]*1\s+11\s+Impression[\s\S]*2\s+22\s+Impression/.test(firstLoad) && /From Choose[\s\S]*PDP Hero[\s\S]*Variation B/.test(firstLoad), `Experiences: the product page's campaigns from the script and from Choose (${firstLoad.replace(/\s+/g, ' ').slice(0, 160)})`);
-  check(text.includes('_dyexps') && text.includes('"v": 11'), 'Experiences: dyexps from local storage, decoded');
+  const stored = await panel.locator('.stored').innerText();
+  check(/_dyexps[\s\S]*\b1\s*version 101\s+11\b[\s\S]*\b2\s*version 102\s+22\b/.test(stored) && stored.includes('2 of 2 match'), `Experiences: dyexps read as a table and matched with the beacons (${stored.replace(/\s+/g, ' ').slice(0, 140)})`);
   await shots('experiences');
 
   await panel.getByRole('button', { name: 'Identity' }).click();
@@ -349,6 +351,7 @@ try {
     'Choose answer kept with its campaigns and slots, paired to its request by fingerprint');
   check(has((e) => e.k === 'dy' && e.kind === 'engagement-api' && e.status === 204 && e.body?.value?.engagements?.length === 2) === 1, 'Engagement with its body and 204');
   check(has((e) => e.k === 'note' && e.kind === 'load' && e.data.storage?.exps?._dyexps) === 1, "load note keeps DY's _dyexps");
+  check(has((e) => e.k === 'note' && e.kind === 'objects' && e.data.hasDY && e.data.hasDYO) >= 1, "DY and DYO looked at again after DY's scripts ran");
   check(has((e) => e.k === 'dy' && e.method === 'OPTIONS') === 0, `no CORS preflights in the log (the shop sent ${preflights})`);
   const propsOf = (e) => { try { return JSON.parse(e.body?.value?.props ?? '{}'); } catch { return {}; } };
   const sku = (s) => has((e) => e.k === 'dy' && e.kind === 'event' && propsOf(e).productId === s);

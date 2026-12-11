@@ -37,16 +37,20 @@ is watching.
 - **How it loads:** both scripts found and loaded; in the head; preconnects for `cdn`, `st` and
   `rcom` above the scripts; the context set before `api_dynamic.js` runs; plain script tags, not
   `async` or `defer`; in the page's own code, not added by a tag manager; each script once with
-  one section ID; `DY` and `DYO` on the page. Click a row for what the log showed.
+  one section ID; `DY` and `DYO` on the page once DY's scripts have run (a tag manager can add
+  them after the page's load event, so the watcher looks again a second after they run). Click a
+  row for what the log showed.
 - A load timeline (ms from the page start) and each script's status, size and time.
 
 **Context** is about what DY was told on the page load shown, and how it fits the visit:
 
 - **During this load:** when the page set the context, when DY's scripts ran, each uia page view
   and each Add to Cart, Sync Cart or Purchase, in ms from the page start. Then whether the context
-  was set before `api_dynamic.js` ran, by the page and not as an `OTHER` from DY, and once while
-  the page loaded. A change after the page loaded (a mini cart, a single-page route) is fine and
-  listed: DY counts each change as a page view.
+  was set before `api_dynamic.js` ran, by the page and not as an `OTHER` from DY (or to nothing,
+  such as a tag manager's empty variable), and once while the page loaded. DY's script reads the
+  context when it runs, so values the page replaced before then are no switch: DY reads only the
+  last, and the format checks judge only what DY read. A change after the page loaded (a mini
+  cart, a single-page route) is fine and listed: DY counts each change as a page view.
 - **Format:** the type is one of DY's page types in capitals; data is an array of strings, with
   one SKU on a product page, the full path on a category page and the cart's SKUs (or `[]`) on a
   cart page; `lng` looks like `en_GB` when it is sent.
@@ -117,8 +121,11 @@ DY supports:
   and `/batch` beacons report each one twice; it is counted once). The script sends IDs only.
 - **From Choose:** each campaign the API returned, with its type and variation. Names come with
   Choose answers that ask for analytics metadata.
-- **Stored by DY:** `_dyexps` and the like, from local storage or cookies, decoded but otherwise
-  shown as stored, because DY doesn't document the format.
+- **Stored by DY:** `_dyexps` (the visitor's experiment selections) and `_dy_att_exps` (what DY
+  credits with conversions), from local storage or cookies. DY doesn't document the format; as
+  script 2.105 writes it, it reads as a table of campaign, version, variation and when each was
+  first and last served, with how many match a campaign and variation the script reported in
+  the visit. Anything else is shown as stored.
 
 **Identity** reads the whole visit in the tab, because cookies outlive page loads:
 
@@ -134,7 +141,9 @@ DY supports:
   value it took, when and by which script (a consent tool often sets `false` first and changes it
   once it has read the visitor's stored choice); whether a true or false value was set before
   `api_static.js` ran on each load; and whether DY cookies were written while `accepted` was false
-  at that moment.
+  at that moment. A write in the 100 ms before the value turns true, well after DY's script
+  started, came with the consent: a consent tool can tell DY's script before it updates the
+  page's value.
 - Other DY storage: DY's other cookies, and its local and session storage keys (names only).
 
 **Log** is the spike's view: every DY request, cookie and page note for each page load, the event
@@ -162,7 +171,8 @@ gaps between its own notes stay exact). Exported logs keep the notes as stored, 
   added them, if one did), a one-letter map of what else is in `<head>`, the page's `<html lang>`
   and breadcrumb (for reference), DY cookie writes, the
   names of DY's local and session storage keys, DY's copy of `_dyid` and its `_dyexps` values in
-  local storage, the names of the page's other DY globals (such as `DYO`), the answers DY's hosts
+  local storage, whether `DY` and `DYO` exist (at the load event, and a second after DY's
+  scripts run) with the names of the page's other DY globals, the answers DY's hosts
   give to fetch and XHR calls, the body of each Experience API request, and your own clicks (the
   element and a CSS selector for it, never what you type).
 

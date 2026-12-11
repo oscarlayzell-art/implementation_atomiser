@@ -75,6 +75,41 @@ test('a late context, an OTHER from DY and a switch while loading each differ', 
   assert.equal(find(switched, 'context.steady')?.detail, 'Switched from CATEGORY · Men › Jackets to PRODUCT · SKU-1 at +250 ms, while the page loaded.');
 });
 
+test("values the page replaced before DY's script read the context are no switch, and their format isn't judged", () => {
+  // A tag manager sets the cart context with numbers at +20 ms, then as strings at +40 ms; api_dynamic.js runs at +90 ms.
+  const CART = { type: 'CART', data: ['10', '20'] };
+  const r = contextReport(one({
+    ctx: { type: 'CART', data: [10, 20] },
+    url: `${SITE}/basket`,
+    extra: [(t0) => note(t0 + 40, 'context', { value: CART, by: [`${SITE}/basket:40:3`] }, `${SITE}/basket`)],
+    views: [CART],
+  }));
+  assert.equal(find(r, 'context.steady')?.status, 'ok');
+  assert.equal(find(r, 'context.steady')?.detail, 'Set 2 different ways between +20 ms and +40 ms, before api_dynamic.js ran at +90 ms: DY read only the last.');
+  assert.equal(find(r, 'context.data')?.status, 'ok');
+  assert.equal(r.history[0].note, "Set again at +40 ms, before DY's script read it");
+  assert.equal(r.history[0].status, 'ok');
+
+  // Once DY's script has read it, a change while the page loads is still a switch.
+  const after = contextReport(one({
+    ctx: { type: 'CART', data: [10, 20] },
+    url: `${SITE}/basket`,
+    extra: [(t0) => note(t0 + 120, 'context', { value: CART, by: [`${SITE}/basket:40:3`] }, `${SITE}/basket`)],
+    views: [{ type: 'CART', data: [10, 20] }, CART],
+  }));
+  assert.equal(find(after, 'context.steady')?.status, 'differs');
+  assert.equal(find(after, 'context.data')?.status, 'differs', 'DY read the numbers');
+});
+
+test('a context assigned with no value says so', () => {
+  const r = contextReport(one({
+    contextAt: null, views: [],
+    extra: [(t0) => note(t0 + 20, 'context', { by: [`${SITE}/p/sku-1:12:5`] }, `${SITE}/p/sku-1`)],
+  }));
+  assert.equal(find(r, 'context.before')?.status, 'differs');
+  assert.equal(find(r, 'context.before')?.detail, 'The page set DY.recommendationContext to undefined at +20 ms, so DY had no context when api_dynamic.js ran at +90 ms.');
+});
+
 test('a change after the page loaded is a new page view, not a switch', () => {
   const r = contextReport(one({
     extra: [(t0) => note(t0 + 9000, 'context', { value: { type: 'CART', data: ['SKU-1'] }, by: [`${SITE}/p/sku-1:80:3`] }, `${SITE}/p/sku-1`)],

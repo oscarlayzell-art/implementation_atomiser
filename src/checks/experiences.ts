@@ -56,7 +56,28 @@ export interface StoredValue {
   value: string;
   /** The value parsed, when it is JSON (or URL-encoded JSON). */
   decoded: unknown;
+  /** The value read as DY's script writes it (see parseExps), else null. */
+  exps: StoredExp[] | null;
+  /** How many of those entries name a campaign and variation the script reported in this visit. */
+  matched: number;
   t: number;
+}
+
+/**
+ * One experiment selection in dyexps, as DY's script 2.105 writes it (undocumented; read from the
+ * order of its fields, which match the script's impression beacons):
+ * campaign|version::0:firstServed:…|variation:…|n|…:lastServed, entries joined by ##.
+ */
+export interface StoredExp {
+  /** e in /var, expId in /batch. */
+  campaign: string;
+  /** ve in /var, verId in /batch. */
+  version: string | null;
+  /** va in /var, varIds in /batch. */
+  variations: string[];
+  /** When the visitor was first given it, and when the script last served it, in ms since 1970. */
+  first: number | null;
+  last: number | null;
 }
 
 export interface ExperiencesReport {
@@ -110,6 +131,34 @@ function impressions(e: DyRequestEntry): Impression[] {
       via: 'batch' as const,
     }];
   });
+}
+
+/** A time in ms since 1970 written into dyexps: 13 digits, from 2001 to 2100. */
+function stampsIn(text: string): number[] {
+  return (text.match(/(?<!\d)\d{13}(?!\d)/g) ?? []).map(Number).filter((n) => n > 1e12 && n < 4.1e12);
+}
+
+/** dyexps as DY's script writes it, else null (also when any entry doesn't fit the pattern). */
+export function parseExps(value: string): StoredExp[] | null {
+  const text = (safeDecode(value) ?? value).trim();
+  if (!text || text.startsWith('{') || text.startsWith('[')) return null;
+  const rows: StoredExp[] = [];
+  for (const entry of text.split('##')) {
+    if (!entry) continue;
+    const f = entry.split('|');
+    if (f.length < 3 || !/^\d+$/.test(f[0])) return null;
+    const [version, ...rest] = f[1].split('::');
+    const variations = f[2].split(':')[0].split(',').filter((x) => /^\d+$/.test(x));
+    if (!variations.length) return null;
+    rows.push({
+      campaign: f[0],
+      version: /^\d+$/.test(version) ? version : null,
+      variations,
+      first: stampsIn(rest.join('::'))[0] ?? null,
+      last: stampsIn(f.slice(3).join('|')).at(-1) ?? null,
+    });
+  }
+  return rows.length ? rows : null;
 }
 
 /** JSON, or URL-encoded JSON, else null. */
@@ -180,16 +229,23 @@ export function experiencesReport(log: LogEntry[]): ExperiencesReport {
   // DY's experiment selections, as last seen: local storage from the watcher's notes, and any cookie.
   const stored = new Map<string, StoredValue>();
   let storedWatched = false;
+  // Every campaign and variation the script reported in the visit, to match the stored entries with.
+  const reported = new Set(loads.flatMap((l) => l.script.flatMap((x) => x.variations.map((v) => `${x.campaign}|${v}`))));
+  const read = (name: string, where: StoredValue['where'], value: string, t: number): StoredValue => {
+    const exps = parseExps(value);
+    const matched = exps ? exps.filter((x) => x.variations.some((v) => reported.has(`${x.campaign}|${v}`))).length : 0;
+    return { name, where, value, decoded: decodeStored(value), exps, matched, t };
+  };
   for (const e of [...log].sort((a, b) => a.t - b.t)) {
     if (e.k === 'note' && (e.kind === 'load' || e.kind === 'storage')) {
       const storage = dataOf(dataOf(e.data).storage);
       if (storage.exps === undefined) continue;
       storedWatched = true;
       for (const [name, value] of Object.entries(dataOf(storage.exps))) {
-        if (typeof value === 'string') stored.set(`local:${name}`, { name, where: 'local storage', value, decoded: decodeStored(value), t: e.t });
+        if (typeof value === 'string') stored.set(`local:${name}`, read(name, 'local storage', value, e.t));
       }
     } else if (e.k === 'cookies') {
-      for (const c of e.cookies) if (EXPS.test(c.name)) stored.set(`cookie:${c.name}`, { name: c.name, where: 'cookie', value: c.value, decoded: decodeStored(c.value), t: e.t });
+      for (const c of e.cookies) if (EXPS.test(c.name)) stored.set(`cookie:${c.name}`, read(c.name, 'cookie', c.value, e.t));
     }
   }
 

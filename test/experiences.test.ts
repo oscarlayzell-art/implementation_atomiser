@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decodeStored, experiencesReport } from '../src/checks/experiences.ts';
+import { decodeStored, experiencesReport, parseExps } from '../src/checks/experiences.ts';
 import type { LogEntry } from '../src/shared/log.ts';
 import { answer, choose, cookie, decision, DYID, jsonBody, load, noDecision, note, req, SESSION, SITE, snapshot, T0, uia } from './fixtures.ts';
 
@@ -70,4 +70,28 @@ test('dyexps as DY stores it, decoded when it is JSON, and whether this build ha
   assert.equal(r.storedWatched, true);
   assert.deepEqual(r.stored.map((s) => [s.name, s.where, s.decoded]), [['_dyexps', 'local storage', stored], ['_dy_att_exps', 'local storage', null]]);
   assert.equal(decodeStored('[1,2]')?.toString(), '1,2');
+});
+
+test('dyexps as DY’s script writes it reads as campaign, version, variation and times, matched with the beacons', () => {
+  // Two entries joined by ##: campaign|version::0:first:…|variation:…|n|…:last
+  const first = Date.parse('2026-12-11T12:00:00.000Z');
+  const last = Date.parse('2026-12-11T12:00:50.000Z');
+  const raw = `1676556|105848955::0:${first}:11111:22222:1:0:0.25:0.75|102280259:107129484|1|22222:${last}##1680180|106016594::0:${first}:11111:22222:1:0:0.5:0.5|102999999|2|22222:${last}`;
+  assert.deepEqual(parseExps(raw), [
+    { campaign: '1676556', version: '105848955', variations: ['102280259'], first, last },
+    { campaign: '1680180', version: '106016594', variations: ['102999999'], first, last },
+  ]);
+  assert.deepEqual(parseExps(encodeURIComponent(raw))?.length, 2);
+  assert.equal(parseExps('{"a":1}'), null);
+  assert.equal(parseExps('plain-text'), null);
+
+  // The script reported campaign 1676556 with variation 102280259 on the page: one of the two matches.
+  const log = [
+    ...load(),
+    ...impression(at(400), 1676556, 102280259),
+    note(at(2500), 'storage', { storage: { local: ['_dyexps'], session: [], ids: {}, exps: { _dyexps: raw } } }),
+  ];
+  const r = experiencesReport(log);
+  assert.equal(r.stored[0].exps?.length, 2);
+  assert.equal(r.stored[0].matched, 1);
 });

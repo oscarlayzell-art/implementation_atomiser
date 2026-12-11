@@ -19,6 +19,11 @@ export const MATCH_WINDOW_MS = 2000;
 
 const FIX_SET = 'Have the server copy _dyid into _dyid_server: 1-year expiry, Secure, whole domain, set again on every page load';
 
+/** How long before accepted turns true a DY cookie write can still have come with the consent. */
+const CONSENT_GRACE_MS = 100;
+/** Writes this soon after api_static.js runs are DY's start-up writes, which a consent change can't explain. */
+const STARTUP_MS = 250;
+
 export interface IdCookie {
   name: string;
   value: string;
@@ -486,7 +491,7 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     const changedOn = timed.filter((x) => x.changed);
     const lastChange = changedOn.at(-1)?.changed;
     const then = lastChange
-      ? ` ${changedOn.length === timed.length ? (timed.length > 1 ? 'On every load it' : 'It') : `On ${changedOn.length} of ${timed.length} loads it`} then changed to ${lastChange.accepted} after api_static.js ran${timed.length > 1 ? ` (${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)} on the last)` : `, ${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)}`}.`
+      ? ` ${changedOn.length === timed.length ? (timed.length > 1 ? 'On every load it' : 'It') : `On ${changedOn.length} of ${timed.length} loads it`} then changed to ${lastChange.accepted} after api_static.js ran${changedOn.length > 1 ? ` (${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)} on the last)` : `, ${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)}`}.`
       : '';
     consentChecks.push(
       !timed.length
@@ -514,19 +519,36 @@ export function identityReport(log: LogEntry[]): IdentityReport {
       }
       return a;
     };
-    const early = events.filter((x) => !x.deleted && x.how !== 'unknown' && x.name !== '_dycnst' && stateAt(x.t) === false);
+    const written = events.filter((x) => !x.deleted && x.how !== 'unknown' && x.name !== '_dycnst' && stateAt(x.t) === false);
+    // A consent tool can tell DY's script of the visitor's choice a moment before it updates the
+    // page's value (seen on a live site: DY wrote its cookies 2 ms before accepted turned true, a
+    // second after its script ran). Such a write came with the consent. Writes as DY's script
+    // starts don't wait for anything, so they still count against it.
+    const trueAfter = (t: number) => allSteps.find((x) => x.t >= t && x.t - t <= CONSENT_GRACE_MS && x.accepted === true) ?? null;
+    const startup = (x: SetEvent): boolean => {
+      const l = loads.find((y) => y.index === x.load);
+      const ran = l ? scriptRanAt(l.group, 'api_static.js') : null;
+      return ran === null || x.at === null || x.at - ran < STARTUP_MS;
+    };
+    const came = (x: SetEvent) => !startup(x) && !!trueAfter(x.t);
+    const early = written.filter((x) => !came(x));
+    const withConsent = written.filter(came);
     const byServer = [...new Set(early.filter((x) => x.how === 'server').map((x) => x.name))];
     const byScript = [...new Set(early.filter((x) => x.how === 'script').map((x) => x.name))];
     const judged = events.some((x) => !x.deleted && x.how !== 'unknown' && stateAt(x.t) !== null);
+    const gap = withConsent.length ? Math.max(0, Math.round(trueAfter(withConsent[0].t)!.t - withConsent[0].t)) : 0;
     consentChecks.push(
       byServer.length
         ? check('consent.wait', WAIT, 'differs', `The server set ${list(byServer)} while accepted was false.`, 'Write _dyid_server only after consent')
         : byScript.length
           ? check('consent.wait', WAIT, 'differs', `${early.some((x) => x.byDy) ? "DY's script" : 'A script'} wrote ${list(byScript)} while accepted was false.`,
             "Check Active Cookie Consent is on for this section in DY's admin: DY ignores this value until it is")
-          : judged
-            ? check('consent.wait', WAIT, 'ok', 'DY cookies were written after consent.')
-            : check('consent.wait', WAIT, 'unknown', 'No DY cookie write to judge yet.'),
+          : withConsent.length
+            ? check('consent.wait', WAIT, 'ok',
+              `${withConsent.some((x) => x.byDy) ? "DY's script" : 'A script'} wrote ${list([...new Set(withConsent.map((x) => x.name))])} ${gap} ms before accepted turned true, so with the visitor's consent (a consent tool can tell DY's script before it updates the page's value). None were written while it was false before that.`)
+            : judged
+              ? check('consent.wait', WAIT, 'ok', 'DY cookies were written after consent.')
+              : check('consent.wait', WAIT, 'unknown', 'No DY cookie write to judge yet.'),
     );
   }
 

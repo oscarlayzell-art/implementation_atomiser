@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { beforeText, currentLoad, headPosition, positionLabel, setupReport, type SetupReport } from '../src/checks/setup.ts';
-import { groupByPage } from '../src/shared/log.ts';
+import { groupByPage, type LogEntry } from '../src/shared/log.ts';
 import { DYN, SECTION, SITE, STAT, T0, load, note, type LoadOptions } from './fixtures.ts';
 
 function report(o: LoadOptions = {}): SetupReport {
@@ -165,6 +165,25 @@ test('DYO missing differs', () => {
   const r = report({ hasDYO: false });
   assert.equal(status(r, 'setup.objects'), 'differs');
   assert.match(detail(r, 'setup.objects'), /DYO is missing/);
+});
+
+test("DY and DYO are judged once DY's scripts have run, also when a tag manager adds them after the load event", () => {
+  // The page's load event at +60 ms comes before the scripts run at +90 and +130 ms.
+  const early = (extra: Array<(t0: number) => LogEntry> = []) => {
+    const entries = load({ extra }).map((e) => (e.k === 'note' && e.kind === 'load' ? { ...e, t: T0 + 60, data: { ...(e.data as object), hasDY: false, hasDYO: false } } : e));
+    return setupReport(groupByPage(entries)[0]);
+  };
+  const looked = early([(t0) => note(t0 + 1130, 'objects', { hasDY: true, hasDYO: true, dyKeys: [], globals: ['DYO'] })]);
+  assert.equal(status(looked, 'setup.objects'), 'ok');
+  assert.equal(detail(looked, 'setup.objects'), "Both are there once DY's scripts had run. DY's scripts ran at +130 ms, after the page's load event at +60 ms.");
+
+  const notYet = early();
+  assert.equal(status(notYet, 'setup.objects'), 'unknown');
+  assert.equal(detail(notYet, 'setup.objects'), "DY's scripts ran at +130 ms, after the page's load event at +60 ms. The watcher hasn't looked since.");
+
+  const gone = early([(t0) => note(t0 + 1130, 'objects', { hasDY: true, hasDYO: false, dyKeys: [], globals: [] })]);
+  assert.equal(status(gone, 'setup.objects'), 'differs');
+  assert.match(detail(gone, 'setup.objects'), /^DYO is missing once DY's scripts had run, so DY's script didn't finish\./);
 });
 
 test('the position reads high, middle or low in the head', () => {

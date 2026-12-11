@@ -2,9 +2,9 @@
 // from Choose, the visitor's global control group bucket, and what DY stores of its experiment
 // selections, from src/checks/experiences.ts.
 
-import { useMemo } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
 import { returnedText } from '../checks/api.ts';
-import { experiencesReport, type ExperienceLoad, type ExperiencesReport } from '../checks/experiences.ts';
+import { experiencesReport, type ExperienceLoad, type ExperiencesReport, type StoredValue } from '../checks/experiences.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { TypeName } from './api-page.tsx';
@@ -29,17 +29,13 @@ export function ExperiencesPage({ log }: { log: LogEntry[] }) {
         {r.stored.length ? (
           <div class="stored">
             {r.stored.map((s) => (
-              <div class="stored-item" key={`${s.where}:${s.name}`}>
-                <div class="stored-head">
-                  <span class="dsi-mono ink">{s.name}</span>
-                  <span class="muted">
-                    {s.where} · {clock(s.t)}
-                  </span>
-                </div>
-                <pre class="dsi-code stored-value">{s.decoded !== null ? JSON.stringify(s.decoded, null, 2) : s.value}</pre>
-              </div>
+              <Stored key={`${s.where}:${s.name}`} s={s} />
             ))}
-            <p class="note">DY keeps the visitor&rsquo;s experiment selections and attribution here. It doesn&rsquo;t document the format, so it is shown as stored.</p>
+            <p class="note">
+              {r.stored.some((s) => s.exps)
+                ? 'DY keeps the visitor\u2019s experiment selections (_dyexps) and what it credits with conversions (_dy_att_exps) here. DY doesn\u2019t document the format: the tables read it by the order of its fields, which carry the same campaign, version and variation IDs as the script\u2019s impression beacons.'
+                : 'DY keeps the visitor\u2019s experiment selections and attribution here. It doesn\u2019t document the format, so it is shown as stored.'}
+            </p>
           </div>
         ) : (
           <p class="note">
@@ -50,6 +46,64 @@ export function ExperiencesPage({ log }: { log: LogEntry[] }) {
         )}
       </Section>
     </>
+  );
+}
+
+/** One stored value: as a table when it reads as DY's script writes it, else as stored. */
+function Stored({ s }: { s: StoredValue }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div class="stored-item">
+      <div class="stored-head">
+        <span class="dsi-mono ink">{s.name}</span>
+        <span class="muted">
+          {s.where} · {clock(s.t)}
+        </span>
+      </div>
+      {s.exps ? (
+        <div class="api-card served">
+          <table class="dsi-table api-table served-table stored-table">
+            <thead>
+              <tr>
+                <th scope="col">Campaign</th>
+                <th scope="col">Variation</th>
+                <th scope="col">Served</th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.exps.map((x) => (
+                <tr key={`${x.campaign}|${x.variations.join(',')}`}>
+                  <th scope="row" class="dsi-mono">
+                    {x.campaign}
+                    {x.version && <span class="stored-sub">version {x.version}</span>}
+                  </th>
+                  <td class="dsi-mono">{x.variations.join(', ')}</td>
+                  <td class="dsi-mono muted-2">
+                    {x.first !== null ? clock(x.first) : '\u2014'}
+                    {x.last !== null && x.last !== x.first && <span class="stored-sub">to {clock(x.last)}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div class="api-foot">
+            <span class="muted-2 stored-match">
+              {s.matched} of {s.exps.length} match a campaign and variation the script reported in this visit
+            </span>
+            <button type="button" class="link" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {open ? 'Hide' : 'Show'} as stored
+            </button>
+          </div>
+          {open && (
+            <div class="api-raw">
+              <pre class="dsi-code stored-value">{s.value}</pre>
+            </div>
+          )}
+        </div>
+      ) : (
+        <pre class="dsi-code stored-value">{s.decoded !== null ? JSON.stringify(s.decoded, null, 2) : s.value}</pre>
+      )}
+    </div>
   );
 }
 

@@ -323,6 +323,7 @@ function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
     case 'url-change': return { tag: 'url', style: 'plain', text: `URL changed (${String(d.how)})`, sub: String(d.url) };
     case 'dom-ready': return { tag: 'page', style: 'plain', text: 'DOM ready' };
     case 'load': return { tag: 'page', style: 'plain', text: `Page loaded${d.hasDY ? '' : ', no DY object'}${d.hasDYO ? ', DYO present' : ''}` };
+    case 'objects': return { tag: 'page', style: 'plain', text: `After DY's scripts ran: ${d.hasDY ? 'DY' : 'no DY object'}${d.hasDYO ? ' and DYO present' : ', no DYO'}` };
     case 'user-click': return { tag: 'you', style: 'click', text: `You clicked ${clickName(d)}`, sub: d.selector ? String(d.selector) : 'no unique selector' };
     case 'click-test':
       return {

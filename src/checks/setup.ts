@@ -406,15 +406,31 @@ export function setupReport(group: PageGroup): SetupReport {
     );
   }
 
-  if (loadNote) {
+  // DY and DYO as the watcher last saw them once DY's scripts had run: at the page's load event, and
+  // again a second after each script ran. A tag manager can add the scripts after the load event, so
+  // a look at load can come before they could exist.
+  const looks = [...notesOf(entries, 'load'), ...notesOf(entries, 'objects')].sort((a, b) => a.t - b.t);
+  if (looks.length) {
     const OBJ = 'DY and DYO are on the page';
-    const d = dataOf(loadNote.data);
-    const gone = [d.hasDY ? null : 'DY', d.hasDYO ? null : 'DYO'].filter((x): x is string => !!x);
-    checks.push(
-      gone.length
-        ? check('setup.objects', OBJ, 'differs', `${list(gone)} ${gone.length > 1 ? 'are' : 'is'} missing once the page loaded, so DY's script didn't finish.`, FIX_MISSING)
-        : check('setup.objects', OBJ, 'ok', 'Both are there once the page loaded.'),
-    );
+    const runs = scripts.map((s) => s.ran).filter((n): n is number => n !== null);
+    const lastRun = runs.length ? Math.max(...runs) : null;
+    const look = (lastRun === null ? looks : looks.filter((n) => rel(n.t) >= lastRun)).at(-1);
+    const loadAt = loadNote ? rel(loadNote.t) : null;
+    const late = lastRun !== null && loadAt !== null && lastRun > loadAt
+      ? ` DY's scripts ran at ${ms(lastRun)}, after the page's load event at ${ms(loadAt)}.`
+      : '';
+    if (!look) {
+      checks.push(check('setup.objects', OBJ, 'unknown', `${late.trim()} The watcher hasn't looked since.`));
+    } else {
+      const d = dataOf(look.data);
+      const gone = [d.hasDY ? null : 'DY', d.hasDYO ? null : 'DYO'].filter((x): x is string => !!x);
+      const when = look.kind === 'load' ? 'once the page loaded' : "once DY's scripts had run";
+      checks.push(
+        gone.length
+          ? check('setup.objects', OBJ, 'differs', `${list(gone)} ${gone.length > 1 ? 'are' : 'is'} missing ${when}, so DY's script didn't finish.${late}`, FIX_MISSING)
+          : check('setup.objects', OBJ, 'ok', `Both are there ${when}.${late}`),
+      );
+    }
   }
 
   const installed: SetupReport['installed'] = !watched && !scripts.length

@@ -6,10 +6,11 @@
 
 import { groupByPage, type LogEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs, formatOffset } from '../shared/text.ts';
-import { clockOf, currentLoad, isFullLoad, notesOf, scriptRanAt } from './setup.ts';
+import { clockOf, currentLoad, isFullLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
 import {
   ctxData,
   ctxMoments,
+  ctxOf,
   ctxText,
   dpxEvent,
   eventOrder,
@@ -37,6 +38,44 @@ const FIX_LNG = 'Use a language and a country code, such as en_GB';
 
 /** Without a load event, a change this soon after the start still counts as during the load. */
 const LOADING_MS = 3000;
+
+/** When DY's script read the context on a load: when api_dynamic.js ran, else api_static.js. */
+function readAt(group: PageGroup): number | null {
+  return scriptRanAt(group, 'api_dynamic.js') ?? scriptRanAt(group, 'api_static.js');
+}
+
+/**
+ * Values the page replaced before DY's script read the context. DY never saw them: it reads the
+ * context when its script runs (a tag manager may set it several times before that).
+ */
+function unseenByDy(moments: CtxMoment[], ran: number | null): Set<CtxMoment> {
+  const out = new Set<CtxMoment>();
+  if (ran === null) return out;
+  moments.forEach((m, i) => {
+    const next = moments[i + 1];
+    if (next && next.at <= ran) out.add(m);
+  });
+  return out;
+}
+
+/** A context assigned with no usable value, such as undefined from a tag manager's empty variable. */
+function emptySets(group: PageGroup): { at: number; what: string }[] {
+  const { rel } = clockOf(group);
+  return notesOf(group.entries, 'context')
+    .filter((n) => setByPage(n) && !ctxOf(dataOf(n.data).value))
+    .map((n) => {
+      const d = dataOf(n.data);
+      let what = 'undefined';
+      if ('value' in d) {
+        try {
+          what = JSON.stringify(d.value).slice(0, 40);
+        } catch {
+          what = String(d.value).slice(0, 40);
+        }
+      }
+      return { at: rel(n.t), what };
+    });
+}
 /** A context change this soon after a URL change belongs to it. */
 const ROUTE_MS = 2000;
 /** An event this close to a cart context was sent with it. */
@@ -164,6 +203,7 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
   const loaded = loadedAt(group);
   const pageSet = moments.find((m) => m.source !== 'dy');
   const dySet = moments.find((m) => m.source === 'dy');
+  const empty = emptySets(group)[0] ?? null;
   const out: Check[] = [];
 
   const BEFORE = 'Set before the scripts run';
@@ -171,7 +211,9 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
     ran === null
       ? check('context.before', BEFORE, 'unknown', "DY's scripts haven't run on this page yet.")
       : !pageSet || (dySet && dySet.t < pageSet.t && dySet.at <= ran)
-        ? check('context.before', BEFORE, 'differs', `The page set no context before ${file} ran at ${formatMs(ran)}${dySet ? `, so DY used ${ctxText(dySet.ctx)}` : ''}.`, FIX_SET)
+        ? check('context.before', BEFORE, 'differs', empty && empty.at <= ran && !pageSet
+          ? `The page set DY.recommendationContext to ${empty.what} at ${formatMs(empty.at)}, so DY had no context when ${file} ran at ${formatMs(ran)}${dySet ? ` and used ${ctxText(dySet.ctx)}` : ''}.`
+          : `The page set no context before ${file} ran at ${formatMs(ran)}${dySet ? `, so DY used ${ctxText(dySet.ctx)}` : ''}.`, FIX_SET)
         : pageSet.at <= ran
           ? check('context.before', BEFORE, 'ok', `Set at ${formatMs(pageSet.at)}, ${Math.max(0, Math.round(ran - pageSet.at))} ms before ${file} ran.`)
           : pageSet.source === 'seen' && pageSet.since !== null && pageSet.since <= ran
@@ -193,17 +235,25 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
   );
 
   const STEADY = "Doesn't switch while the page loads";
-  const during = (m: CtxMoment) => (loaded === null ? m.at < LOADING_MS : m.at <= loaded);
+  // A value the page replaced before DY's script read the context is no switch DY sees: it reads the
+  // last one. A change after that, while the page still loads, is; later changes are page views.
+  const before = ran === null ? [] : moments.filter((m) => m.at <= ran);
+  const during = (m: CtxMoment) => (ran === null || m.at > ran) && (loaded === null ? m.at < LOADING_MS : m.at <= loaded);
   const switched = moments.findIndex((m, i) => i > 0 && during(m));
-  const later = moments.slice(1).filter((m) => !during(m));
+  const later = moments.slice(1).filter((m) => !during(m) && (ran === null || m.at > ran));
+  const resets = before.length > 1
+    ? `Set ${before.length} different ways between ${formatMs(before[0].at)} and ${formatMs(before.at(-1)!.at)}, before ${file} ran at ${formatMs(ran!)}: DY read only the last.`
+    : '';
   out.push(
     switched > 0
       ? check('context.steady', STEADY, 'differs', `Switched from ${ctxText(moments[switched - 1].ctx)} to ${ctxText(moments[switched].ctx)} at ${formatMs(moments[switched].at)}, while the page loaded.`, FIX_SET)
       : later.length
-        ? check('context.steady', STEADY, 'ok', `Steady while the page loaded. Later it changed to ${list(later.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}`))}, and DY counts each change as a page view.`)
-        : moments.length
-          ? check('context.steady', STEADY, 'ok', 'Set once, and it stayed.')
-          : check('context.steady', STEADY, 'unknown', 'No context set on this page yet.'),
+        ? check('context.steady', STEADY, 'ok', `${resets || 'Steady while the page loaded.'} Later it changed to ${list(later.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}`))}, and DY counts each change as a page view.`)
+        : resets
+          ? check('context.steady', STEADY, 'ok', resets)
+          : moments.length
+            ? check('context.steady', STEADY, 'ok', 'Set once, and it stayed.')
+            : check('context.steady', STEADY, 'unknown', 'No context set on this page yet.'),
   );
   return out;
 }
@@ -394,6 +444,9 @@ function historyOf(groups: PageGroup[]): HistoryRow[] {
               : `Page load. Set at ${formatMs(m.at)}${moments.length === 1 ? ', once' : ''}`,
           status: m.source === 'dy' || late ? 'differs' : 'ok',
         });
+      } else if (ran !== null && m.at <= ran) {
+        // Replaced before DY's script read it: DY saw only the last value.
+        rows.push({ t: m.t, ctx: m.ctx, path, note: `Set again at ${formatMs(m.at)}, before DY's script read it`, status: 'ok' });
       } else {
         const during = loaded === null ? m.at < LOADING_MS : m.at <= loaded;
         rows.push({
@@ -443,8 +496,10 @@ export function contextReport(log: LogEntry[]): ContextReport {
   const { map, reachedFrom, categories } = categoryMap(groups.filter((g) => g.page && (isFullLoad(g) || pageViews(g).length)), ctx);
   // The current context's format, and any other context on this load that breaks it.
   const format = ctx ? formatChecks(ctx) : [];
+  // Values the page replaced before DY's script read the context never reached DY: leave them out.
+  const unseen = unseenByDy(moments, group ? readAt(group) : null);
   for (const m of moments) {
-    if (sameCtx(m.ctx, ctx)) continue;
+    if (unseen.has(m) || sameCtx(m.ctx, ctx)) continue;
     for (const c of formatChecks(m.ctx)) {
       const i = format.findIndex((x) => x.id === c.id);
       if (c.status === 'differs' && (i < 0 || format[i].status !== 'differs')) {
