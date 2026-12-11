@@ -3,6 +3,7 @@
 
 import { compactApiNote } from '../src/shared/api.ts';
 import { classifyDyUrl } from '../src/shared/dy.ts';
+import { readDyId } from '../src/shared/dyids.ts';
 import { hash53 } from '../src/shared/hash.ts';
 import type { CookieInfo, DyRequestEntry, LogEntry, NoteEntry, PageEntry } from '../src/shared/log.ts';
 
@@ -290,4 +291,60 @@ export function cookieChange(t: number, name: string, value: string, maxAgeS: nu
     k: 'cookie-change', t, removed: false, cause: 'explicit',
     cookie: cookie(name, value, maxAgeS === null ? { session: true, expirationDate: undefined } : { expirationDate: (t + maxAgeS * 1000) / 1000 }),
   };
+}
+
+// ---- DY's decision and slot IDs, made up in their shape ------------------------------------------
+
+/** MessagePack for the values DY's IDs hold: nil, booleans, small integers, strings, arrays and maps. */
+export function pack(v: unknown): Uint8Array {
+  const out: number[] = [];
+  const put = (x: unknown): void => {
+    if (x === null || x === undefined) out.push(0xc0);
+    else if (x === true || x === false) out.push(x ? 0xc3 : 0xc2);
+    else if (typeof x === 'number') {
+      if (Number.isInteger(x) && x >= 0 && x < 128) out.push(x);
+      else if (Number.isInteger(x) && x < 0 && x >= -32) out.push(0x100 + x);
+      else if (Number.isInteger(x) && x >= 0 && x < 2 ** 32) out.push(0xce, (x >>> 24) & 255, (x >>> 16) & 255, (x >>> 8) & 255, x & 255);
+      else throw new Error(`pack: ${x}`);
+    } else if (typeof x === 'string') {
+      const b = Buffer.from(x, 'utf8');
+      if (b.length < 32) out.push(0xa0 | b.length);
+      else out.push(0xd9, b.length);
+      out.push(...b);
+    } else if (Array.isArray(x)) {
+      out.push(0x90 | x.length);
+      x.forEach(put);
+    } else {
+      const entries = Object.entries(x as Record<string, unknown>);
+      out.push(0x80 | entries.length);
+      for (const [k, val] of entries) {
+        put(k);
+        put(val);
+      }
+    }
+  };
+  put(v);
+  return Uint8Array.from(out);
+}
+
+/** A decision ID in DY's shape: 13 values, the variation IDs sixth. The contents are made up. */
+export function decisionIdFor(variations: number[], seed = 1): string {
+  return Buffer.from(pack([`-424242424242424242${seed % 10}`, 1000000 + seed, '100000000', 3, [], variations, '12345', null, `${'f'.repeat(31)}${seed % 10}`, '1111111111111111111', null, null, null])).toString('base64');
+}
+
+/** A slot ID in DY's shape: 10 values with the SKU sixth, then '*', then its decision's ID. */
+export function slotIdFor(sku: string, decisionId: string, slot = 1): string {
+  const head = Buffer.from(pack([{ type: 'PRODUCT', data: [sku], lng: 'en_GB', location: `${SITE}/` }, slot, 2, true, 4, sku, 6, 7, 8, null])).toString('base64');
+  return `${head}*${decisionId}`;
+}
+
+/** The watcher's note of DY IDs found in the page (or, with source 'response', in a site answer). */
+export function idsNote(t: number, ids: string[], where: string, source: 'page' | 'response' = 'page', answerUrl = `${SITE}/api/recs`): NoteEntry {
+  const items = ids.map((id) => ({ ...readDyId(id)!, where, attr: 'data-dy' }));
+  return note(t, 'dy-ids', source === 'page' ? { source, how: 'dom-ready', items } : { source, url: answerUrl, items });
+}
+
+/** A click the TAM made, with the DY IDs of the content it landed in. */
+export function userClick(t: number, text: string, dy?: { hashes: string[]; decisions: string[]; count: number; where: string }, url = `${SITE}/`): NoteEntry {
+  return note(t, 'user-click', { selector: '#clicked', tag: 'button', text, ...(dy ? { dy } : {}) }, url);
 }

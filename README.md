@@ -71,9 +71,11 @@ next step, and the raw request. The suggested version 1 events are checked again
 
 - **Add to Cart:** value, productId (a string), quantity and the optional cart are there and of the
   right type (numbers not sent as text); value is price times quantity of the items added, not the
-  whole cart; productId is the product page's SKU; DY got it before the next page context (an
-  in-place switch to CART, or the next page's page view), or DY credits the wrong campaigns. Across
-  the visit, how many did, and the closest call.
+  whole cart; productId is the product page's SKU; quantity is 1 or more; DY got it before the
+  next page context (an in-place switch to CART, or the next page's page view), or DY credits the
+  wrong campaigns. A context the page sent before your click (a variant you picked) is the event's
+  own; one sent between your click and the event is the next. Across the visit, how many did,
+  and the closest call.
 - **Purchase:** uniqueTransactionId sent, at most 64 characters, and one Purchase per order; value
   against the cart's items (shipping, tax or a discount can explain a difference, so that one is
   "not known"); every SKU in the cart was added in this visit.
@@ -90,24 +92,35 @@ any other), grouped by page load, newest first, and checks them against the iden
 DY supports:
 
 - **Setup found:** script only; script + API, with Choose first (the first Choose went out before
-  DY's script ran) or script first; API only; or script + API with Choose not in the browser
-  (Engagement calls only). The order is read per page load, from when the first Choose went out
-  and when `api_static.js` ran. A link opens the identity flow.
+  DY's script ran) or script first; API only; script + API with Choose not in the browser
+  (Engagement calls only); or script + API with Choose on the server (the page held a Choose
+  decision's IDs that no Choose in the browser returned; "server too" when the browser calls
+  Choose as well). The order is read per page load, from when the first Choose went out and when
+  `api_static.js` ran. A link opens the identity flow.
 - **Across this visit:** calls send `dyid`, `dyid_server` and the session's `dy` whenever the
   cookies exist (none on a first visit is fine); the values match `_dyid`, `_dyid_server` and
   `_dyjsession` on the page at that moment; every call names one device; the cookies each Choose
   answer returned are on the page afterwards with their `maxAge`; each CLICK or IMP engagement
   names a `decisionId`, and each SLOT_CLICK a `slotId`, that a Choose answer in this visit
-  returned; every call answered with success. Then signs that Choose also runs on the customer's
-  server: a first-visit page response that sets `_dyid_server` or `_dyjsession`, `_dyjsession`
-  set by `Set-Cookie`, or engagements naming IDs no Choose in the browser returned. A server's
-  calls never reach the browser, so signs make that check "not known", with what to ask the
-  customer.
+  returned, or one the page got from the customer's server; every call answered with success;
+  your clicks on content Choose picked were followed by a CLICK or SLOT_CLICK naming it (when
+  none left the browser, "not known": the customer's server may report them). Then signs that
+  Choose also runs on the customer's server: the page holding a decision's or slot's IDs that no
+  Choose in the browser returned, a first-visit page response that sets `_dyid_server` or
+  `_dyjsession`, `_dyjsession` set by `Set-Cookie`, or engagements naming IDs no Choose in the
+  browser returned. A server's calls never reach the browser, and can leave none of these marks,
+  so that check is "not known" with or without signs, with what to ask the customer.
 - **Each page load:** with Choose first and new IDs, whether `_dyid_server` and `_dyjsession` were
   set before DY's script ran and the script kept `_dyid` equal to the `_dyid_server` Choose
   returned; with more than one Choose sent without IDs, whether DY returned one visitor or
   several; and whether every campaign came back NO_DECISION (not known rather than differs when
   the visitor's bucket is in the global control group).
+- **Chosen on the server:** each decision whose IDs the page held without a Choose in the browser
+  returning them: its variation, the products (SKUs) for recommendations, and where the page held
+  them (an element, or one of the site's own answers). DY's decision IDs are base64 of one
+  MessagePack array, and its slot IDs two of them joined by `*` (the second is the decision's), so
+  they are recognised by shape; the variation and SKU are read from where the IDs keep them today.
+  Below it, your clicks on that content and whether a CLICK or SLOT_CLICK followed.
 - **Each call:** what it asked for (selector names or groups, and the page context), the IDs sent
   beside the cookies on the page, each campaign returned (name, ID, decision type, and a
   variation, products or nothing), the cookies returned and whether the page has them afterwards,
@@ -171,10 +184,16 @@ gaps between its own notes stay exact). Exported logs keep the notes as stored, 
   added them, if one did), a one-letter map of what else is in `<head>`, the page's `<html lang>`
   and breadcrumb (for reference), DY cookie writes, the
   names of DY's local and session storage keys, DY's copy of `_dyid` and its `_dyexps` values in
-  local storage, whether `DY` and `DYO` exist (at the load event, and a second after DY's
-  scripts run) with the names of the page's other DY globals, the answers DY's hosts
+  local storage, whether `DY` and `DYO` exist (at the load event, and a quarter of a second after
+  DY's scripts run) with the names of the page's other DY globals, the answers DY's hosts
   give to fetch and XHR calls, the body of each Experience API request, and your own clicks (the
   element and a CSS selector for it, never what you type).
+- **DY's decision and slot IDs in the page:** the page's attributes and inline scripts (when the
+  page has loaded, a second after its load event, and as it adds elements), and the site's own
+  JSON, HTML and text answers to fetch and XHR calls. Only a fingerprint of each ID is kept, with
+  its variation, a slot's SKU and where it was, never the ID itself or the rest of the answer.
+  A click on an element that holds IDs carries their fingerprints, to match it with an
+  Engagement call.
 
 Chrome's request log never shows a response body, so the watcher reads the answers to API calls
 inside the page, and pairs each with its request by a fingerprint of the request body (the same

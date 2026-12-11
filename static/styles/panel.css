@@ -347,7 +347,7 @@ button { font: inherit; }
 /* ---- Milestone 3: API calls and Experiences, as in the approved mockup ---- */
 .setup-found { display: flex; flex-direction: column; gap: 6px; }
 .setup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
-.setup-row .dsi-tag { font-size: 11px; }
+.setup-row .dsi-tag { font-size: 11px; flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .setup-link { font-size: 12px; text-decoration: none; }
 .setup-link:hover { text-decoration: underline; }
 .setup-detail { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-2); }
@@ -391,6 +391,9 @@ button { font: inherit; }
 .eng-row { display: flex; flex-direction: column; gap: 6px; }
 .eng-line { display: flex; align-items: center; gap: 8px; }
 .eng-target { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
+.srv-what { font-size: 12px; line-height: 1.4; color: var(--ink-2); overflow-wrap: anywhere; }
+.srv-where { font-size: 11px; line-height: 1.4; color: var(--ink-3); overflow-wrap: anywhere; }
+.srv-note { margin: 0; padding: 0 12px 10px; }
 .eng .inline-check { font-size: 12px; line-height: 1.4; }
 .eng-raw-link { align-self: flex-start; font-size: 12px; text-decoration: none; }
 .eng-raw-link:hover { text-decoration: underline; }

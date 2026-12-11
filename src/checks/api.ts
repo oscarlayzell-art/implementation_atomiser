@@ -23,6 +23,7 @@ import {
   type Variation,
 } from '../shared/api.ts';
 import { parseSetCookie } from '../shared/decode.ts';
+import { decisionHash, findDyIds, type DyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
 import { groupByPage, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
@@ -40,6 +41,7 @@ export const FIX_ENGAGEMENT = 'Report CLICK with the decisionId, and SLOT_CLICK 
 export const FIX_DECISIONS = 'Rule out the global control group, then check selector names, targeting and schedule in Experience OS';
 export const FIX_SERVER = 'Ask the customer which calls run on the server, then hold those calls to the API-first or script-first rules';
 export const FIX_FAILED = 'Check the request’s status and the Content Security Policy';
+export const FIX_CLICKS = 'Report SLOT_CLICK with the slot’s slotId, or CLICK with the decisionId, on every click: from the browser or the server';
 
 /** The visitor's cookies each call is compared with, and the request field that carries each. */
 export const ID_FIELDS = [
@@ -313,6 +315,10 @@ export interface ApiLoad {
   scriptAt: number | null;
   scriptFile: string | null;
   firstChooseAt: number | null;
+  /** Content a Choose on the customer's server picked, first seen on this load. */
+  server: ServerChoice[];
+  /** Clicks on content that holds a Choose decision's IDs. */
+  clicks: DyClick[];
   /** Checks that belong to this load (API first, first call alone, NO_DECISION). */
   checks: Check[];
 }
@@ -350,14 +356,30 @@ export interface SetupFound {
   counts: Record<LoadSetup, number>;
 }
 
-function setupFound(loads: ApiLoad[], engagementOnly: boolean): SetupFound {
+/** "IDs of 2 decisions (12 products)": content a Choose on the server picked, in a few words. */
+function serverText(server: ServerChoice[]): string {
+  const slots = server.reduce((n, c) => n + c.slots.length, 0);
+  return `IDs of ${plural(server.length, 'Choose decision')}${slots ? ` (${plural(slots, 'product')})` : ''}`;
+}
+
+function setupFound(loads: ApiLoad[], engagementOnly: boolean, server: ServerChoice[]): SetupFound {
   const counts: Record<LoadSetup, number> = { none: 0, script: 0, 'api-first': 0, 'script-first': 0, 'api-only': 0 };
   for (const l of loads) if (l.full) counts[l.setup]++;
   const hybrid = counts['api-first'] + counts['script-first'];
   const withChoose = hybrid + counts['api-only'];
   const scripted = counts.script + hybrid;
+  const onServer = server.length
+    ? ` The page held ${serverText(server)} that no Choose in the browser returned, so the customer’s server called Choose${withChoose ? ' too' : ''}.`
+    : '';
   if (!withChoose) {
-    if (!scripted) return { label: 'nothing seen yet', detail: 'No page load in this tab has run DY’s script or called the Experience API yet.', counts };
+    if (!scripted && !server.length) return { label: 'nothing seen yet', detail: 'No page load in this tab has run DY’s script or called the Experience API yet.', counts };
+    if (server.length) {
+      return {
+        label: scripted ? 'script + API · Choose on the server' : 'API · Choose on the server',
+        detail: `${scripted ? `DY’s script ran on ${plural(scripted, 'page load')}, and no` : 'No'} page called Choose from the browser.${onServer}${engagementOnly ? ' Engagement calls go out from the browser.' : ''}`,
+        counts,
+      };
+    }
     return {
       label: engagementOnly ? 'script + API · Choose not in the browser' : 'script only',
       detail: engagementOnly
@@ -366,7 +388,7 @@ function setupFound(loads: ApiLoad[], engagementOnly: boolean): SetupFound {
       counts,
     };
   }
-  if (!scripted) return { label: 'API only', detail: `Choose went out on ${plural(withChoose, 'page load')}, and DY’s script didn’t run on any.`, counts };
+  if (!scripted) return { label: 'API only', detail: `Choose went out on ${plural(withChoose, 'page load')}, and DY’s script didn’t run on any.${onServer}`, counts };
   const label =
     counts['api-first'] && !counts['script-first'] ? 'script + API · Choose first'
     : counts['script-first'] && !counts['api-first'] ? 'script + API · script first'
@@ -380,7 +402,167 @@ function setupFound(loads: ApiLoad[], engagementOnly: boolean): SetupFound {
     : after ? `On ${every(after)} with Choose, the first Choose went out after DY’s script ran.`
     : `Choose went out on ${plural(counts['api-only'], 'page load')} without DY’s script.`;
   const without = counts.script ? ` ${plural(counts.script, 'other page load')} ran the script with no Choose.` : '';
-  return { label, detail: `${order}${without}`, counts };
+  return { label: server.length ? `${label} · server too` : label, detail: `${order}${without}${onServer}`, counts };
+}
+
+// ---- Content a Choose on the customer's server picked ---------------------------------------------
+
+/** A DY decision or slot ID the page held: in its HTML or scripts, or in one of the site's own answers. */
+export interface PageId extends DyId {
+  /** Where: the element's place for the page, the answer's address for the site's answers. */
+  where: string;
+  source: 'page' | 'response';
+  t: number;
+  load: number;
+}
+
+/** One decision a Choose on the customer's server made, with the products the page held from it. */
+export interface ServerChoice {
+  decision: string;
+  /** The variation IDs, read from the decision's ID. */
+  variations: number[];
+  slots: Array<{ hash: string; sku: string | null }>;
+  /** Where the page held its IDs, up to three places. */
+  where: string[];
+  /** The site's own answers that carried them, by address without the query. */
+  answers: string[];
+  t: number;
+  load: number;
+  at: number | null;
+}
+
+/** A click on content that holds a decision's IDs, and the Engagement call that reported it, if one did. */
+export interface DyClick {
+  t: number;
+  load: number;
+  at: number | null;
+  text: string;
+  where: string;
+  hashes: string[];
+  decisions: string[];
+  /** How many IDs the clicked content held: 1 for one product or banner. */
+  count: number;
+  /** A Choose on the customer's server picked it. */
+  server: boolean;
+  reported: { call: ApiCall; type: string } | null;
+  /** Engagement calls went out after it, but named other content. */
+  other: number;
+}
+
+/** Engagements of these types report a click. */
+const CLICK_TYPES = new Set(['CLICK', 'SLOT_CLICK']);
+/** How long after a click its Engagement call may leave. */
+const CLICK_WINDOW_MS = 10_000;
+
+function pageIdsOf(log: LogEntry[], loadOf: Map<LogEntry, number>): PageId[] {
+  const out: PageId[] = [];
+  const seen = new Set<string>();
+  for (const n of log) {
+    if (n.k !== 'note' || n.kind !== 'dy-ids') continue;
+    const d = dataOf(n.data);
+    const source = d.source === 'response' ? 'response' : 'page';
+    for (const raw of Array.isArray(d.items) ? d.items : []) {
+      const x = dataOf(raw);
+      if ((x.kind !== 'decision' && x.kind !== 'slot') || typeof x.hash !== 'string' || typeof x.decision !== 'string' || seen.has(x.hash)) continue;
+      seen.add(x.hash);
+      out.push({
+        kind: x.kind,
+        hash: x.hash,
+        decision: x.decision,
+        variations: Array.isArray(x.variations) ? x.variations.filter((v): v is number => typeof v === 'number') : [],
+        sku: typeof x.sku === 'string' ? x.sku : null,
+        where: String((source === 'response' ? d.url : x.where) ?? ''),
+        source,
+        t: n.t,
+        load: loadOf.get(n) ?? -1,
+      });
+    }
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/** The decisions and slots the browser's own Choose calls returned, as fingerprints. */
+function returnedIds(chooses: ApiCall[]): { decisions: Set<string>; slots: Set<string> } {
+  const decisions = new Set<string>();
+  const slots = new Set<string>();
+  for (const c of chooses) {
+    for (const choice of c.answer?.choices ?? []) {
+      if (choice.decisionId) decisions.add(decisionHash(choice.decisionId));
+      for (const v of choice.variations) for (const x of v.slots) if (x.slot) slots.add(x.slot);
+    }
+    // An answer an older build cut short: read the IDs in what it kept.
+    if (!c.answer && c.answerText) {
+      for (const x of findDyIds(c.answerText, 5000)) {
+        if (x.kind === 'slot') slots.add(x.hash);
+        decisions.add(x.decision);
+      }
+    }
+  }
+  return { decisions, slots };
+}
+
+/** Page IDs no Choose in the browser returned, one entry per decision. */
+function serverChoices(ids: PageId[], returned: { decisions: Set<string>; slots: Set<string> }, groups: PageGroup[]): ServerChoice[] {
+  const byDecision = new Map<string, ServerChoice>();
+  for (const id of ids) {
+    if (returned.decisions.has(id.decision) || returned.slots.has(id.hash)) continue;
+    let c = byDecision.get(id.decision);
+    if (!c) {
+      const group = id.load >= 0 ? groups[id.load] : null;
+      c = { decision: id.decision, variations: [], slots: [], where: [], answers: [], t: id.t, load: id.load, at: group?.page ? clockOf(group).rel(id.t) : null };
+      byDecision.set(id.decision, c);
+    }
+    for (const v of id.variations) if (!c.variations.includes(v)) c.variations.push(v);
+    if (id.kind === 'slot') c.slots.push({ hash: id.hash, sku: id.sku });
+    const list = id.source === 'response' ? c.answers : c.where;
+    if (id.where && !list.includes(id.where) && list.length < 3) list.push(id.where);
+  }
+  return [...byDecision.values()];
+}
+
+/** The engagement that reported a click: a CLICK or SLOT_CLICK naming the clicked content, soon after it. */
+function clicksOf(log: LogEntry[], loadOf: Map<LogEntry, number>, groups: PageGroup[], calls: ApiCall[], server: ServerChoice[]): DyClick[] {
+  const onServer = new Set(server.map((c) => c.decision));
+  const out: DyClick[] = [];
+  for (const n of log) {
+    if (n.k !== 'note' || n.kind !== 'user-click') continue;
+    const d = dataOf(n.data);
+    const dy = dataOf(d.dy);
+    const hashes = Array.isArray(dy.hashes) ? dy.hashes.map(String) : [];
+    const decisions = Array.isArray(dy.decisions) ? dy.decisions.map(String) : [];
+    if (!hashes.length && !decisions.length) continue;
+    const load = loadOf.get(n) ?? -1;
+    const group = load >= 0 ? groups[load] : null;
+    const after = calls.filter((c) => c.kind === 'engagement' && c.t >= n.t - 200 && c.t <= n.t + CLICK_WINDOW_MS);
+    let reported: DyClick['reported'] = null;
+    let other = 0;
+    for (const call of after) {
+      const hit = call.items.find((item) => {
+        if (!CLICK_TYPES.has(item.type)) return false;
+        if (item.slotId) return hashes.includes(hash53(item.slotId));
+        return !!item.decisionId && decisions.includes(decisionHash(item.decisionId));
+      });
+      if (hit) {
+        reported = { call, type: hit.type };
+        break;
+      }
+      if (call.items.some((item) => CLICK_TYPES.has(item.type))) other++;
+    }
+    out.push({
+      t: n.t,
+      load,
+      at: group?.page ? clockOf(group).rel(n.t) : null,
+      text: String(d.text ?? '').slice(0, 60),
+      where: String(dy.where ?? d.selector ?? ''),
+      hashes,
+      decisions,
+      count: Number(dy.count ?? hashes.length) || hashes.length,
+      server: decisions.some((x) => onServer.has(x)),
+      reported,
+      other,
+    });
+  }
+  return out;
 }
 
 // ---- The report --------------------------------------------------------------------------------
@@ -395,7 +577,11 @@ export interface Bucket {
 export interface ApiReport {
   loads: ApiLoad[];
   calls: ApiCall[];
-  counts: { choose: number; engagement: number; other: number; failed: number };
+  counts: { choose: number; engagement: number; other: number; failed: number; server: number };
+  /** Content a Choose on the customer's server picked: decisions whose IDs the page held. */
+  server: ServerChoice[];
+  /** Clicks on content that holds a Choose decision's IDs, and whether DY heard of them. */
+  clicks: DyClick[];
   setup: SetupFound;
   /** Visit-wide checks, in the page's order. */
   checks: Check[];
@@ -432,12 +618,29 @@ function servedBy(id: string, slot: boolean, chooses: ApiCall[], t: number): Ser
   return null;
 }
 
-function engagementRow(item: EngagementItem, chooses: ApiCall[], t: number): EngagementRow {
+/** The page's ID for an engagement's decision or slot, when a Choose on the server picked it. */
+function fromServer(id: string, slot: boolean, server: ServerChoice[]): { choice: ServerChoice; sku: string | null } | null {
+  const h = slot ? hash53(id) : decisionHash(id);
+  for (const choice of server) {
+    if (slot) {
+      const s = choice.slots.find((x) => x.hash === h);
+      if (s) return { choice, sku: s.sku };
+    } else if (choice.decision === h) return { choice, sku: null };
+  }
+  return null;
+}
+
+function engagementRow(item: EngagementItem, chooses: ApiCall[], t: number, server: ServerChoice[]): EngagementRow {
   const slot = item.type.startsWith('SLOT_');
   const id = slot ? item.slotId : item.decisionId;
   const field = slot ? 'slotId' : 'decisionId';
   if (item.type === 'PN_CLICK') return { item, status: 'na', campaign: null, text: 'A push notification click: no Choose answer to compare with' };
   if (!id) return { item, status: 'differs', campaign: null, text: `No ${field} in this ${item.type}` };
+  const picked = fromServer(id, slot, server);
+  if (picked) {
+    const v = picked.choice.variations.length ? `, variation ${picked.choice.variations.join(', ')}` : '';
+    return { item, status: 'ok', campaign: null, text: `${field} matches one the page got from a Choose on the customer’s server${picked.sku ? ` (SKU ${picked.sku})` : ''}${v}` };
+  }
   const earlier = chooses.filter((c) => c.t <= t && (c.answer || c.answerText));
   if (!earlier.length) {
     const none = chooses.some((c) => c.t <= t)
@@ -526,8 +729,10 @@ export function apiReport(log: LogEntry[]): ApiReport {
   });
 
   const chooses = calls.filter((c) => c.kind === 'choose');
-  for (const c of calls) if (c.kind === 'engagement') c.engagementRows = c.items.map((item) => engagementRow(item, chooses, c.t));
+  const server = serverChoices(pageIdsOf(log, loadOf), returnedIds(chooses), groups);
+  for (const c of calls) if (c.kind === 'engagement') c.engagementRows = c.items.map((item) => engagementRow(item, chooses, c.t, server));
   for (const c of chooses) c.cookieRows = (c.answer?.cookies ?? []).map((ck) => cookieRow(ck, c, timeline));
+  const clicks = clicksOf(log, loadOf, groups, calls, server);
 
   const bucket = bucketOf(log, timeline, calls);
 
@@ -552,6 +757,8 @@ export function apiReport(log: LogEntry[]): ApiReport {
       scriptAt: script.at,
       scriptFile: script.file,
       firstChooseAt,
+      server: server.filter((c) => c.load === index),
+      clicks: clicks.filter((c) => c.load === index),
       checks: [],
     };
     load.checks = loadChecks(load, timeline, bucket);
@@ -559,9 +766,9 @@ export function apiReport(log: LogEntry[]): ApiReport {
   });
 
   const engagementOnly = !chooses.length && calls.some((c) => c.kind === 'engagement');
-  const setup = setupFound(loads, engagementOnly);
+  const setup = setupFound(loads, engagementOnly, server);
   const device = oneDevice(calls, loads);
-  const checks = visitChecks(log, calls, loads, timeline, device);
+  const checks = visitChecks(log, calls, loads, timeline, device, server, clicks);
   return {
     loads,
     calls,
@@ -570,7 +777,10 @@ export function apiReport(log: LogEntry[]): ApiReport {
       engagement: calls.filter((c) => c.kind === 'engagement').length,
       other: calls.filter((c) => c.kind === 'other').length,
       failed: calls.filter(failed).length,
+      server: server.length,
     },
+    server,
+    clicks,
     setup,
     checks,
     device,
@@ -704,7 +914,7 @@ function oneDevice(calls: ApiCall[], loads: ApiLoad[]): Check | null {
   );
 }
 
-function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeline: CookieTimeline, device: Check | null): Check[] {
+function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeline: CookieTimeline, device: Check | null, server: ServerChoice[], clicks: DyClick[]): Check[] {
   const out: Check[] = [];
   const chooses = calls.filter((c) => c.kind === 'choose');
   const identified = calls.filter((c) => c.kind !== 'other' && c.readable);
@@ -767,20 +977,67 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
     out.push(check('api.failed', 'Every API call gets a successful answer', 'ok', `All ${plural(calls.length, 'call')} answered with success.`));
   }
 
-  // Signs that Choose runs on the customer's server.
-  const signs = serverSigns(log, calls, timeline);
+  // Clicks on content Choose picked reach DY as CLICK or SLOT_CLICK.
+  if (clicks.length) out.push(clicksCheck(clicks));
+
+  // Signs that Choose runs on the customer's server. A server's calls never reach the browser, so
+  // seeing none of its marks can't rule it out: only the customer can.
+  const signs = serverSigns(log, calls, timeline, server);
   const label = 'Signs that Choose runs on the customer’s server';
   if (signs.length) out.push({ id: 'api.server', label, status: 'unknown', detail: signs.join(' '), fix: FIX_SERVER });
   else if (loads.some((l) => l.full)) {
     const engaged = calls.some((c) => c.engagementRows.length);
-    out.push(check('api.server', label, 'ok', `None seen: no response from the site set _dyjsession, or _dyid_server on a first visit${engaged ? ', and every engagement named an ID a Choose in the browser returned' : ''}. Calls a server makes never reach the browser, so this rests on the marks they leave.`));
+    out.push({
+      id: 'api.server',
+      label,
+      status: 'unknown',
+      detail: `None seen in the browser: the pages held no DY decision or slot IDs beyond those Choose in the browser returned, and no response from the site set _dyjsession, or _dyid_server on a first visit${engaged ? '. Every engagement named an ID a Choose in the browser returned' : ''}. A server’s calls never reach the browser, and can leave none of these marks, so only the customer can rule them out.`,
+      fix: FIX_SERVER,
+    });
   }
   return out;
 }
 
-/** The marks a server-side Choose leaves behind, as the catalogue lists them. */
-function serverSigns(log: LogEntry[], calls: ApiCall[], timeline: CookieTimeline): string[] {
+const quoted = (c: DyClick) => (c.text ? `“${c.text}”` : 'a click');
+
+function clicksCheck(clicks: DyClick[]): Check {
+  const label = 'Clicks on content Choose picked are reported';
+  const missed = clicks.filter((c) => !c.reported);
+  if (!missed.length) {
+    const types = [...new Set(clicks.map((c) => c.reported!.type))];
+    return check('api.clicks', label, 'ok', `${clicks.length === 1 ? 'Your click' : `All ${clicks.length} clicks`} on content Choose picked ${clicks.length === 1 ? 'was' : 'were'} followed by ${list(types)} naming it, from the browser.`);
+  }
+  const which =
+    clicks.length === 1 ? 'your click'
+    : missed.length === clicks.length ? `any of the ${clicks.length} clicks`
+    : `${missed.length} of the ${clicks.length} clicks`;
+  const named = missed.slice(0, 3).map((c) => `${quoted(c)} in ${c.where}`);
+  const others = missed.filter((c) => c.other).length;
+  const otherText = others ? ` Engagement calls did go out after ${others === 1 && missed.length === 1 ? 'it' : `${others} of them`}, naming other content.` : '';
+  const why = missed.some((c) => c.server)
+    ? ' A Choose on the customer’s server picked that content, so the server may report its clicks: DY counts a click only once CLICK or SLOT_CLICK reaches it, so ask whether it does.'
+    : ' DY counts a click only once CLICK or SLOT_CLICK reaches it.';
+  return {
+    id: 'api.clicks',
+    label,
+    status: 'unknown',
+    detail: `No CLICK or SLOT_CLICK naming it left the browser after ${which} on content Choose picked (${list(named)}${missed.length > 3 ? ' and more' : ''}).${otherText}${why}`,
+    fix: FIX_CLICKS,
+  };
+}
+
+/** The marks a server-side Choose leaves behind: the catalogue's, and the IDs of what it picked. */
+function serverSigns(log: LogEntry[], calls: ApiCall[], timeline: CookieTimeline, server: ServerChoice[]): string[] {
   const out: string[] = [];
+  if (server.length) {
+    const places = [...new Set(server.flatMap((c) => c.where))];
+    const answers = [...new Set(server.flatMap((c) => c.answers))];
+    const where = [
+      places.length ? `in ${list(places.slice(0, 3))}${places.length > 3 ? ' and more' : ''}` : null,
+      answers.length ? `in the site’s own ${answers.length === 1 ? 'answer' : 'answers'} from ${list(answers.slice(0, 2).map(pathOnly))}${answers.length > 2 ? ' and more' : ''}` : null,
+    ].filter(Boolean) as string[];
+    out.push(`The page held ${serverText(server)} that no Choose in the browser returned, ${list(where)}: a Choose on the customer’s server picked them.`);
+  }
   const pages = log.filter((e): e is Extract<LogEntry, { k: 'page' }> => e.k === 'page');
   const sets = log.filter((e): e is Extract<LogEntry, { k: 'site-set-cookie' }> => e.k === 'site-set-cookie');
   const firstVisit = sets.find((s) => {
@@ -793,8 +1050,18 @@ function serverSigns(log: LogEntry[], calls: ApiCall[], timeline: CookieTimeline
   const session = sets.find((s) => s.cookies.some((c) => c.name === '_dyjsession'));
   if (session && session !== firstVisit) out.push(`A response from the site’s server set _dyjsession through Set-Cookie (${session.type === 'main_frame' ? 'the page itself' : session.type}).`);
   const stray = calls.flatMap((c) => c.engagementRows).filter((r) => r.status === 'differs' || (r.status === 'unknown' && /server/.test(r.text)));
+  // Engagements that name what the page got from the server are part of the sign above.
   if (stray.length) out.push(`${plural(stray.length, 'engagement')} named a decision or slot no Choose in the browser returned.`);
   return out;
+}
+
+/** An address without its scheme, host or query: "/api/recs". */
+function pathOnly(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url.split(/[?#]/)[0];
+  }
 }
 
 /** "Hero banner · Variation B", "8 products", "nothing": what one campaign returned, in a few words. */

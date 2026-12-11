@@ -324,7 +324,20 @@ function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
     case 'dom-ready': return { tag: 'page', style: 'plain', text: 'DOM ready' };
     case 'load': return { tag: 'page', style: 'plain', text: `Page loaded${d.hasDY ? '' : ', no DY object'}${d.hasDYO ? ', DYO present' : ''}` };
     case 'objects': return { tag: 'page', style: 'plain', text: `After DY's scripts ran: ${d.hasDY ? 'DY' : 'no DY object'}${d.hasDYO ? ' and DYO present' : ', no DYO'}` };
-    case 'user-click': return { tag: 'you', style: 'click', text: `You clicked ${clickName(d)}`, sub: d.selector ? String(d.selector) : 'no unique selector' };
+    case 'user-click': {
+      const dy = d.dy && typeof d.dy === 'object' ? (d.dy as Record<string, unknown>) : null;
+      const on = dy ? `, on content Choose picked (${Number(dy.count) === 1 ? 'one ID' : `${Number(dy.count)} IDs`} in ${String(dy.where)})` : '';
+      return { tag: 'you', style: 'click', text: `You clicked ${clickName(d)}${on}`, sub: d.selector ? String(d.selector) : 'no unique selector' };
+    }
+    case 'dy-ids': {
+      const items = Array.isArray(d.items) ? (d.items as Array<Record<string, unknown>>) : [];
+      const n = (kind: string) => items.filter((x) => x.kind === kind).length;
+      const what = [n('decision') ? `${n('decision')} decision ID${n('decision') === 1 ? '' : 's'}` : '', n('slot') ? `${n('slot')} slot ID${n('slot') === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+      const places = [...new Set(items.map((x) => String(x.where ?? '')).filter(Boolean))];
+      return d.source === 'response'
+        ? { tag: 'ids', style: 'plain', text: `The site's answer held ${what || 'DY IDs'}`, sub: String(d.url ?? '') }
+        : { tag: 'ids', style: 'plain', text: `The page held ${what || 'DY IDs'}`, sub: places.slice(0, 3).join(' · ') || undefined };
+    }
     case 'click-test':
       return {
         tag: 'script',

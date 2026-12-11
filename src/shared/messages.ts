@@ -39,6 +39,8 @@ export interface UserClick {
   tag: string;
   /** The element's visible label, cut short. Never what was typed into a field. */
   text: string;
+  /** DY decision or slot IDs (fingerprints) of the content clicked, when it holds any. */
+  dy?: { hashes: string[]; decisions: string[]; count: number; where: string };
 }
 
 export interface ClickTestResult {

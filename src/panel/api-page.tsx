@@ -3,7 +3,7 @@
 // checks across the visit, then each page load's Choose cards and Engagement rows, newest first.
 
 import { useMemo, useState } from 'preact/hooks';
-import { apiReport, idTail, returnedText, type ApiCall, type ApiLoad, type IdRow } from '../checks/api.ts';
+import { apiReport, idTail, returnedText, type ApiCall, type ApiLoad, type DyClick, type IdRow, type ServerChoice } from '../checks/api.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { lifeLabel, sizeLabel } from '../shared/text.ts';
@@ -23,7 +23,7 @@ export function ApiPage({ log, onNavigate }: { log: LogEntry[]; onNavigate: (p: 
   const latest = r.loads.at(-1);
   const host = latest?.url ? hostOf(latest.url) : null;
   const watched = r.loads.filter((l) => l.full).length;
-  const loads = r.loads.filter((l) => l.calls.length || l.checks.length).reverse();
+  const loads = r.loads.filter((l) => l.calls.length || l.checks.length || l.server.length || l.clicks.length).reverse();
   return (
     <>
       <PageHeader title="API calls" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} watched` : null}>
@@ -40,6 +40,11 @@ export function ApiPage({ log, onNavigate }: { log: LogEntry[]; onNavigate: (p: 
         <span class="dsi-fact">
           failed <b>{r.counts.failed}</b>
         </span>
+        {r.counts.server > 0 && (
+          <span class="dsi-fact">
+            chosen on the server <b>{r.counts.server}</b>
+          </span>
+        )}
       </div>
 
       <div class="setup-found">
@@ -89,7 +94,8 @@ function LoadCalls({ load }: { load: ApiLoad }) {
           {path}
         </span>
         <span class="api-load-meta dsi-mono">
-          {SETUP_SHORT[load.setup]} · {load.full ? clock(load.t) : 'start not in the log'}
+          {SETUP_SHORT[load.setup]}
+          {load.server.length ? ' + server' : ''} · {load.full ? clock(load.t) : 'start not in the log'}
         </span>
       </div>
       {load.checks.length > 0 && (
@@ -99,9 +105,11 @@ function LoadCalls({ load }: { load: ApiLoad }) {
           ))}
         </ul>
       )}
+      {load.server.length > 0 && <ServerCard choices={load.server} />}
       {chooses.map((c) => (
         <ChooseCard key={c.id} call={c} />
       ))}
+      {load.clicks.length > 0 && <ClicksCard clicks={load.clicks} />}
       {engagements.length > 0 && <EngagementCard calls={engagements} />}
       {others.map((c) => (
         <OtherCard key={c.id} call={c} />
@@ -387,6 +395,85 @@ function OtherCard({ call }: { call: ApiCall }) {
           <span class="api-time dsi-mono">{timing(call)}</span>
         </div>
         <span class="api-url dsi-mono">{endpoint(call)}</span>
+      </div>
+    </section>
+  );
+}
+
+/** Content a Choose on the customer's server picked: the decisions whose IDs the page held. */
+function ServerCard({ choices }: { choices: ServerChoice[] }) {
+  const n = choices.length;
+  return (
+    <section class="api-card" aria-label="Chosen on the server">
+      <div class="api-head">
+        <div class="api-title-row">
+          <span class="dsi-tag dsi-tag--api">server</span>
+          <span class="api-title">Chosen on the server</span>
+          <span class="api-time dsi-mono">{clock(choices[0].t)}</span>
+        </div>
+        <span class="api-asked">
+          The page held the IDs of {n === 1 ? 'a Choose decision' : `${n} Choose decisions`} that no Choose in the browser returned.
+        </span>
+      </div>
+      <div class="eng">
+        {choices.map((c) => {
+          const skus = c.slots.map((x) => x.sku).filter((x): x is string => !!x);
+          const where = [...c.where, ...c.answers.map((u) => `answer ${pathOf(u)}`)];
+          return (
+            <div class="eng-row" key={c.decision}>
+              <div class="eng-line">
+                <span class="dsi-tag dsi-tag--api">{c.slots.length ? 'products' : 'decision'}</span>
+                <span class="eng-target">{c.variations.length ? `Variation ${c.variations.join(', ')}` : `Decision ${idTail(c.decision)}`}</span>
+              </div>
+              {c.slots.length > 0 && (
+                <span class="srv-what">
+                  {c.slots.length} product{c.slots.length === 1 ? '' : 's'}
+                  {skus.length ? `: ${skus.slice(0, 6).join(', ')}${skus.length > 6 ? ` and ${skus.length - 6} more` : ''}` : ''}
+                </span>
+              )}
+              {where.length > 0 && <span class="srv-where dsi-mono">{where.join(' · ')}</span>}
+            </div>
+          );
+        })}
+      </div>
+      <p class="note srv-note">Read from the IDs’ shape: a decision ID names its variations, and a slot ID its product’s SKU.</p>
+    </section>
+  );
+}
+
+/** The TAM's clicks on content Choose picked, and whether a CLICK or SLOT_CLICK followed. */
+function ClicksCard({ clicks }: { clicks: DyClick[] }) {
+  return (
+    <section class="api-card" aria-label="Your clicks on content Choose picked">
+      <div class="api-head api-head--row">
+        <span class="api-title">Your clicks on it</span>
+        <span class="api-time dsi-mono">
+          {clicks.length} click{clicks.length === 1 ? '' : 's'}
+        </span>
+      </div>
+      <div class="eng">
+        {clicks.map((c) => {
+          const status = c.reported ? 'ok' : 'unknown';
+          const text = c.reported
+            ? `${c.reported.type} went out from the browser ${Math.max(0, Math.round(c.reported.call.t - c.t))} ms later`
+            : c.server
+              ? 'No CLICK or SLOT_CLICK from the browser: the customer’s server may report it'
+              : 'No CLICK or SLOT_CLICK from the browser';
+          return (
+            <div class="eng-row" key={c.t}>
+              <div class="eng-line">
+                <span class="dsi-tag dsi-tag--api">click</span>
+                <span class="eng-target">{c.text ? `“${c.text}”` : 'A click'}</span>
+                <span class="api-time dsi-mono">{clock(c.t)}</span>
+              </div>
+              <span class={`inline-check inline-check--${status}`}>
+                <StatusIcon status={status} size={11} />
+                <span>{text}</span>
+              </span>
+              {c.where && <span class="srv-where dsi-mono">{c.where}</span>}
+            </div>
+          );
+        })}
       </div>
     </section>
   );

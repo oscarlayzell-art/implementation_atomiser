@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { groupByPage } from '../../src/shared/log.ts';
+import { decisionIdFor, slotIdFor } from '../fixtures.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
@@ -51,20 +52,28 @@ const shopPage = (title, ctx, body) => `<!doctype html><html lang="en-GB"><head>
 addEventListener('pagehide', () => navigator.sendBeacon('https://async-px.dynamicyield.com/dpx?cnst=1', JSON.stringify({ name: 'Leaving', url: location.href, props: '{}' })));</script>
 <script src="/consent.js"></script>
 </body></html>`;
-const productBody = (title) => `<nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/category/socks">Socks</a></li><li>${title}</li></ol></nav>
+const productBody = (title, extra = '') => `<nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/category/socks">Socks</a></li><li>${title}</li></ol></nav>
 <h1>${title}</h1><button id="atc" onclick="addToCart('SKU-123')">Add to cart</button>
 <ul class="grid"><li><button class="add" onclick="addToCart('SKU-1')">Add</button></li><li><button class="add" onclick="addToCart('SKU-2')">Add</button></li></ul>
-<a id="next" href="/product/hat">Next product</a>`;
+${extra}<a id="next" href="/product/hat">Next product</a>`;
+// The hat page as a site whose server calls Choose: recommendations rendered in its HTML with their
+// slot IDs, and a banner whose decision ID comes in the site's own JSON. DY's IDs in their shape,
+// with made-up contents.
+const serverDecision = decisionIdFor([3003], 3);
+const bannerDecision = decisionIdFor([4004], 4);
+const serverRecs = `<div id="recs"><h2>Picked for you</h2>${['SKU-31', 'SKU-32'].map((sku, i) => `<div class="tile" data-dy-slot="${slotIdFor(sku, serverDecision, i + 1)}"><span>${sku}</span><button class="rec-add">Add</button></div>`).join('')}</div>
+<script>fetch('/api/banner').then((r) => r.json());</script>`;
 const server = createServer((req, res) => {
   if (req.url === '/favicon.ico') return void res.writeHead(404).end();
   if (req.url === '/consent.js') return void res.writeHead(200, { 'content-type': 'text/javascript' }).end('DY.userActiveConsent.accepted = true;');
   if (req.url.startsWith('/go/')) return void res.writeHead(302, { location: req.url.replace('/go/', '/product/') }).end();
+  if (req.url === '/api/banner') return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ banner: { title: 'Winter sale', decisionId: bannerDecision } }));
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': '_dyid_server=-4242; Max-Age=31536000; Path=/' });
   if (req.url.startsWith('/category/')) {
     return void res.end(shopPage('Socks', { type: 'CATEGORY', data: ['Clothing', 'Socks'] }, `${crumbsLd}<h1>Socks</h1><a id="to-socks" href="/go/socks">Merino socks</a>`));
   }
   const hat = req.url.includes('hat');
-  res.end(shopPage(hat ? 'Wool hat' : 'Merino socks', { type: 'PRODUCT', data: [hat ? 'SKU-777' : 'SKU-123'] }, productBody(hat ? 'Wool hat' : 'Merino socks')));
+  res.end(shopPage(hat ? 'Wool hat' : 'Merino socks', { type: 'PRODUCT', data: [hat ? 'SKU-777' : 'SKU-123'] }, productBody(hat ? 'Wool hat' : 'Merino socks', hat ? serverRecs : '')));
 });
 await new Promise((r) => server.listen(0, r));
 const port = server.address().port;
@@ -218,7 +227,7 @@ try {
   check(text.includes('DY.recommendationContext = {') && text.includes('type: "PRODUCT"') && text.includes('by an inline script (line 3)'), 'Context shows the code as set, and who set it');
   const ctxChecks = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', '')]));
   const ctxState = (label) => ctxChecks.find(([l]) => l === label)?.[1];
-  check(ctxState('Same SKU as the Add to Cart on this page') === 'differs' && text.includes('Add to Cart sent productId SKU-2, but the context said SKU-123.'),
+  check(ctxState('Same SKU as the Add to Cart on this page') === 'differs' && text.includes('1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123.'),
     `Context: the SKU-2 adds differ from the product page's SKU (${ctxChecks.map((c) => c.join('=')).join(', ')})`);
   check(ctxState('DY received the context the page set') === 'ok' && ctxState('type is a DY page type, in capitals') === 'ok' && ctxState('data is an array with one SKU') === 'ok', 'Context format and page view as expected');
   // An ok check keeps its detail folded: read it from the row.
@@ -403,6 +412,39 @@ try {
   const hatSync = groups[2].entries.find((e) => e.k === 'dy' && e.body?.value?.name === 'Sync Cart');
   const synced = hatSync ? JSON.parse(hatSync.body.value.props).cart.map((x) => `${x.productId}×${x.quantity}`).join(' ') : '';
   check(synced === 'SKU-123×1 SKU-2×2', `the next page's Sync Cart carries the cart (${synced})`);
+
+  // The hat page's server picked recommendations and a banner: their IDs are found in the page and
+  // in the site's own answer, and a click on one is checked for an Engagement call.
+  await shop.click('#recs .tile:nth-of-type(1) .rec-add');
+  await wait(1500);
+  log = await readLog();
+  const hat = groupByPage(log).at(-1)?.entries ?? [];
+  const found = (source) => hat.filter((e) => e.k === 'note' && e.kind === 'dy-ids' && e.data.source === source).flatMap((e) => e.data.items);
+  const inPage = found('page');
+  const inAnswer = found('response');
+  check(inPage.length === 2 && inPage.every((x) => x.kind === 'slot' && x.where === '#recs … div.tile' && x.variations[0] === 3003) && inPage.map((x) => x.sku).join(',') === 'SKU-31,SKU-32',
+    `slot IDs found in the page's HTML (${inPage.map((x) => `${x.kind} ${x.sku} ${x.where}`).join(' | ')})`);
+  check(inAnswer.length === 1 && inAnswer[0].kind === 'decision' && inAnswer[0].variations[0] === 4004 && hat.some((e) => e.k === 'note' && e.kind === 'dy-ids' && e.data.url === `http://localhost:${port}/api/banner`),
+    `a decision ID found in the site's own answer (${inAnswer.map((x) => x.kind).join(',')})`);
+  check(!JSON.stringify(hat.filter((e) => e.k === 'note' && e.kind === 'dy-ids')).includes(serverDecision.slice(0, 40)), 'only fingerprints of the IDs are kept, never the IDs');
+  const recClick = hat.find((e) => e.k === 'note' && e.kind === 'user-click' && e.data.text === 'Add');
+  check(recClick?.data.dy?.count === 1 && recClick.data.dy.where === '#recs … div.tile', `the click on a recommendation carries its slot (${JSON.stringify(recClick?.data.dy ?? null).slice(0, 120)})`);
+
+  await panel.getByRole('button', { name: 'API', exact: true }).click();
+  await wait(300);
+  text = await panel.locator('main').innerText();
+  const facts2 = (await panel.locator('.facts .dsi-fact').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
+  check(facts2.includes('chosen on the server 2') && (await panel.locator('.setup-row .dsi-tag').innerText()) === 'script + API · script first · server too', `API calls: two decisions chosen on the server, and the setup says so (${facts2.join(' | ')})`);
+  const serverCard = await panel.locator('.api-card', { hasText: 'Chosen on the server' }).first().innerText();
+  check(/Variation 3003[\s\S]*2 products: SKU-31, SKU-32[\s\S]*#recs … div\.tile/.test(serverCard) && /Variation 4004[\s\S]*answer \/api\/banner/.test(serverCard), `API calls: the server card names the variations, SKUs and places (${serverCard.replace(/\s+/g, ' ').slice(0, 200)})`);
+  const clicksCard = await panel.locator('.api-card', { hasText: 'Your clicks on it' }).first().innerText();
+  check(clicksCard.includes('No CLICK or SLOT_CLICK from the browser: the customer\u2019s server may report it'), `API calls: the click on a recommendation, with no Engagement from the browser (${clicksCard.replace(/\s+/g, ' ').slice(0, 160)})`);
+  const signs2 = await panel.locator('.check', { hasText: 'Signs that Choose runs on the customer' }).first().locator('.check-detail').textContent();
+  check((signs2 ?? '').startsWith('The page held IDs of 2 Choose decisions (2 products) that no Choose in the browser returned, in #recs … div.tile and in the site\u2019s own answer from /api/banner'), `API calls: the page's IDs are the first sign of Choose on the server (${signs2})`);
+  const clickCheck = await panel.locator('.check', { hasText: 'Clicks on content Choose picked are reported' }).first().locator('.check-detail').textContent();
+  check(/^No CLICK or SLOT_CLICK naming it left the browser after your click on content Choose picked \(\u201cAdd\u201d in #recs … div\.tile\)/.test(clickCheck ?? ''), `API calls: the click check (${clickCheck})`);
+  await shots('api-server');
+
   writeFileSync(join(out, 'log.json'), JSON.stringify(log, null, 2));
   check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);
 } finally {

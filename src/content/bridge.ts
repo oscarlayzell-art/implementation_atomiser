@@ -3,6 +3,7 @@
 // notes the TAM's own clicks so the panel can offer to repeat one as a scripted click.
 
 import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ToBridge, type UserClick, type WatcherNote } from '../shared/messages.ts';
+import { PageIdScanner } from './page-ids.ts';
 import { clickTarget, isShown, labelOf, selectorFor } from './selector.ts';
 
 (() => {
@@ -42,6 +43,24 @@ import { clickTarget, isShown, labelOf, selectorFor } from './selector.ts';
   document.dispatchEvent(new CustomEvent(EV_HELLO));
   window.addEventListener('pagehide', flush);
 
+  // DY decision and slot IDs in the page: content a Choose on the customer's server picked.
+  const ids = new PageIdScanner((items, how) => {
+    for (let i = 0; i < items.length; i += 100) {
+      add({ kind: 'dy-ids', t: performance.timeOrigin + performance.now(), url: location.href, data: { source: 'page', how, items: items.slice(i, i + 100) } });
+    }
+  });
+  const safely = (f: () => void) => () => {
+    try {
+      f();
+    } catch {
+      // never get in the way of the page
+    }
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', safely(() => ids.start('dom-ready')), { once: true });
+  else safely(() => ids.start('dom-ready'))();
+  // Attributes a page fills in after adding its elements: look once more after the load event.
+  window.addEventListener('load', () => setTimeout(safely(() => ids.rescan('load')), 1000), { once: true });
+
   // The TAM's own clicks (trusted ones only, so a scripted click never records itself).
   window.addEventListener(
     'click',
@@ -51,6 +70,8 @@ import { clickTarget, isShown, labelOf, selectorFor } from './selector.ts';
         const el = clickTarget(e.target);
         if (!el) return;
         const click: UserClick = { selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: labelOf(el) };
+        const dy = ids.clickIds(e.target);
+        if (dy) click.dy = dy;
         add({ kind: 'user-click', t: performance.timeOrigin + performance.now(), url: location.href, data: click });
       } catch {
         // never get in the way of the page

@@ -19,7 +19,7 @@ export function clickTarget(target: EventTarget | null): Element | null {
 }
 
 /** IDs made up at runtime (React's :r1:, long numbers, UUIDs) change between page loads. */
-function stableId(id: string): boolean {
+export function stableId(id: string): boolean {
   return !!id && !/^:|\d{4,}|[0-9a-f]{8}-[0-9a-f]{4}/i.test(id);
 }
 
@@ -88,4 +88,21 @@ export function labelOf(el: Element): string {
 /** Whether the element takes up space on the page; a hidden one may ignore a scripted click. */
 export function isShown(el: Element): boolean {
   return el.getClientRects().length > 0;
+}
+
+/** An element in a few words: its tag and first class, such as div.product-card. */
+function brief(el: Element): string {
+  const tag = el.tagName.toLowerCase();
+  const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/)[0] ?? '' : '';
+  return cls ? `${tag}.${cls.slice(0, 40)}` : tag;
+}
+
+/** Where an element sits, for reading rather than finding again: "#recs … div.product-card". */
+export function placeOf(el: Element): string {
+  if (stableId(el.id)) return `#${el.id.slice(0, 60)}`;
+  let cur = el.parentElement;
+  for (let depth = 0; cur && depth < 40; depth++, cur = cur.parentElement) {
+    if (stableId(cur.id)) return `#${cur.id.slice(0, 60)} … ${brief(el)}`;
+  }
+  return brief(el);
 }

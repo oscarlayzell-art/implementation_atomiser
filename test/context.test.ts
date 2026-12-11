@@ -146,6 +146,10 @@ test('Add to Cart is checked against the product context in force when it fired'
   assert.equal(find(other, 'context.sku')?.status, 'differs');
   assert.equal(find(other, 'context.sku')?.detail, 'Add to Cart sent productId SKU-1-RED, but the context said SKU-1.');
   assert.equal(find(other, 'context.sku')?.fix, 'Check both SKUs in the feed. Picking another variant before adding explains a difference');
+
+  const empty = contextReport(one({ extra: [(t0) => dpx(t0 + 5000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: '', quantity: 1, value: 10 }, url)] }));
+  assert.equal(find(empty, 'context.sku')?.detail, 'Add to Cart sent an empty productId (""), but the context said SKU-1.');
+  assert.equal(find(empty, 'context.sku')?.fix, 'Send the SKU of the product added as productId');
 });
 
 test('a cart context found by looking is dated from the page view that carried it, and checked against the adds', () => {

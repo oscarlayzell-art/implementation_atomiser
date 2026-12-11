@@ -15,6 +15,7 @@ const FIX_NUMBERS = 'Send numbers without quotes';
 const FIX_FIELDS = "Add the properties DY's schema for this event needs";
 const FIX_STRING = 'Send it as a string, as in the product feed';
 const FIX_ATC_VALUE = 'Send price times quantity of the items added';
+const FIX_QUANTITY = 'Send how many items were added or removed: 1 or more';
 const FIX_CART_VALUE = "Send the whole cart's value: price times quantity of every item";
 const FIX_SKUS = "Use the feed's SKU in every event. Items left in the cart from an earlier visit also explain a difference";
 const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
@@ -232,7 +233,9 @@ function schemaRows(kind: Kind, p: Record<string, unknown>): PropRow[] {
       : row('currency', p.currency, 'Not a three-letter currency code', 'differs', FIX_CURRENCY));
   if (kind === 'cart') {
     rows.push(stringRow('productId', p.productId, true));
-    rows.push(numberRow('quantity', p.quantity, true));
+    const q = numberRow('quantity', p.quantity, true);
+    // Adding or removing nothing isn't an add or a removal: DY counts the items it's told of.
+    rows.push(q?.status === 'ok' && typeof p.quantity === 'number' && p.quantity <= 0 ? row('quantity', p.quantity, `${p.quantity}: no item added or removed`, 'differs', FIX_QUANTITY) : q);
   }
   if (kind === 'purchase') {
     const id = p.uniqueTransactionId;

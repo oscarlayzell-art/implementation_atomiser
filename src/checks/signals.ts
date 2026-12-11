@@ -176,6 +176,14 @@ export interface EventOrder {
  * switch in place such as to CART as an item is added) credits the wrong campaigns. Page views and
  * events are both timed by the browser as they leave, so the order is the order DY was sent them.
  */
+/** How long before an event the visitor's click that sent it can come. */
+const ACT_WINDOW_MS = 10_000;
+
+/** The visitor's last click on this page before an event, when it came soon enough to have sent it. */
+function clickBefore(group: PageGroup, t: number): NoteEntry | null {
+  return group.entries.filter((n): n is NoteEntry => n.k === 'note' && n.kind === 'user-click' && n.t <= t && t - n.t <= ACT_WINDOW_MS).at(-1) ?? null;
+}
+
 export function eventOrder(views: TabViews, groups: PageGroup[], group: PageGroup, e: DyRequestEntry, what: string): EventOrder {
   const gi = groups.indexOf(group);
   const before = views.filter((v) => v.e.t <= e.t);
@@ -190,11 +198,15 @@ export function eventOrder(views: TabViews, groups: PageGroup[], group: PageGrou
   if (!own.length) {
     return { status: 'differs', detail: `This page's own page view hadn't reached DY yet: the latest context DY had was ${ctxShort(last.ctx)}, from the page before, so DY credits it to that page's campaigns.`, spare: null };
   }
-  // The page the event came from: its first page view, on a site that changes its URL in place too.
+  // The context the visitor acted in: the latest page view before their click, when a click sent
+  // the event (a variant picked before adding is that variant's context). Else the page the event
+  // came from: its first page view, on a site that changes its URL in place too.
+  const click = clickBefore(group, e.t);
+  const atClick = click ? own.filter((v) => v.e.t <= click.t).at(-1) : undefined;
   const url = sentFromUrl(e);
-  const home = (url ? own.find((v) => { const u = sentFromUrl(v.e); return !!u && samePath(u, url); }) : undefined) ?? own[0];
+  const home = atClick ?? (url ? own.find((v) => { const u = sentFromUrl(v.e); return !!u && samePath(u, url); }) : undefined) ?? own[0];
   if (!sameCtx(last.ctx, home.ctx)) {
-    return { status: 'differs', detail: `DY got a new page context, ${ctxShort(last.ctx)}, ${ago} before this ${what}, so DY credits it to that context's campaigns, not to ${ctxShort(home.ctx)}'s.`, spare: null };
+    return { status: 'differs', detail: `DY got a new page context, ${ctxShort(last.ctx)}, ${ago} before this ${what}${atClick ? ' and after the click that sent it' : ''}, so DY credits it to that context's campaigns, not to ${ctxShort(home.ctx)}'s.`, spare: null };
   }
   const spare = next ? next.e.t - e.t : null;
   let detail = `DY got it while ${ctxShort(home.ctx)} was the latest page context${next ? `, ${formatGap(spare!)} before the next page view (${ctxShort(next.ctx)})` : ''}.`;

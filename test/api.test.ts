@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   apiReport,
   FIX_API_FIRST,
+  FIX_CLICKS,
   FIX_COOKIES,
   FIX_DECISIONS,
   FIX_ENGAGEMENT,
@@ -17,6 +18,7 @@ import {
 } from '../src/checks/api.ts';
 import { chooseAnswer, compactApiNote, controlBucket, MAX_SLOTS } from '../src/shared/api.ts';
 import { MAX_TEXT } from '../src/shared/decode.ts';
+import { decisionHash } from '../src/shared/dyids.ts';
 import { hash53 } from '../src/shared/hash.ts';
 import type { DyRequestEntry, LogEntry } from '../src/shared/log.ts';
 import {
@@ -26,15 +28,19 @@ import {
   cookie,
   cookieChange,
   decision,
+  decisionIdFor,
   DYID,
   engagement,
+  idsNote,
   load,
   noDecision,
   recs,
   SESSION,
   SITE,
+  slotIdFor,
   snapshot,
   T0,
+  userClick,
   YEAR_S,
 } from './fixtures.ts';
 
@@ -76,7 +82,7 @@ test('script first: a returning visitor’s Choose and Engagement calls pass eve
   const r = apiReport(log);
   assert.equal(r.setup.label, 'script + API · script first');
   assert.match(r.setup.detail, /the first Choose went out after DY’s script ran/);
-  assert.deepEqual(r.counts, { choose: 1, engagement: 2, other: 0, failed: 0 });
+  assert.deepEqual(r.counts, { choose: 1, engagement: 2, other: 0, failed: 0, server: 0 });
   const call = r.calls[0];
   assert.deepEqual(call.idRows.map((x) => [x.field, x.status, x.text]), [
     ['user.dyid', 'ok', 'Same as _dyid'],
@@ -92,9 +98,14 @@ test('script first: a returning visitor’s Choose and Engagement calls pass eve
   const rows = r.calls.flatMap((c) => c.engagementRows);
   assert.deepEqual(rows.map((x) => [x.status, x.campaign]), [['ok', 'Hero banner'], ['ok', 'PDP similar items']]);
   assert.match(rows[1].text, /slotId matches the Choose response for PDP similar items, slot 2 \(SKU SKU-2\)/);
-  for (const id of ['api.ids-sent', 'api.ids-match', 'api.one-device', 'api.cookies-set', 'api.engagement-ids', 'api.failed', 'api.server']) {
+  for (const id of ['api.ids-sent', 'api.ids-match', 'api.one-device', 'api.cookies-set', 'api.engagement-ids', 'api.failed']) {
     assert.equal(find(r, id)?.status, 'ok', id);
   }
+  // A server's calls never reach the browser: seeing no sign of them can't rule them out.
+  const server = find(r, 'api.server')!;
+  assert.equal(server.status, 'unknown');
+  assert.match(server.detail, /^None seen in the browser: the pages held no DY decision or slot IDs beyond those Choose in the browser returned, .*\. Every engagement named an ID a Choose in the browser returned\. A server’s calls never reach the browser/);
+  assert.equal(server.fix, FIX_SERVER);
   assert.equal(find(r, 'api.decisions'), undefined, 'one NO_DECISION among decisions is fine');
 });
 
@@ -302,4 +313,55 @@ test('the control bucket follows DY’s evaluator: the high 32 bits, shifted by 
   assert.equal(controlBucket('9223372036854775807'), 47);
   assert.equal(controlBucket('-9223372036854775808'), 48);
   assert.equal(controlBucket('not-an-id'), null);
+});
+
+// ---- Content a Choose on the customer's server picked ---------------------------------------------
+
+test('a page holding IDs no Choose in the browser returned reads as Choose on the customer’s server', () => {
+  const dec = decisionIdFor([2000001]);
+  const r = apiReport(visit([idsNote(at(900), [dec, slotIdFor('SKU-1', dec, 1), slotIdFor('SKU-2', dec, 2)], '#recs … div.tile')]));
+  assert.equal(r.setup.label, 'script + API · Choose on the server');
+  assert.match(r.setup.detail, /no page called Choose from the browser\. The page held IDs of 1 Choose decision \(2 products\) that no Choose in the browser returned, so the customer’s server called Choose\./);
+  assert.equal(r.counts.server, 1);
+  assert.deepEqual(r.server.map((c) => [c.variations, c.slots.map((x) => x.sku), c.where]), [[[2000001], ['SKU-1', 'SKU-2'], ['#recs … div.tile']]]);
+  assert.equal(r.loads.at(-1)!.server.length, 1);
+  const s = find(r, 'api.server')!;
+  assert.equal(s.status, 'unknown');
+  assert.match(s.detail, /^The page held IDs of 1 Choose decision \(2 products\) that no Choose in the browser returned, in #recs … div\.tile: a Choose on the customer’s server picked them\./);
+  assert.equal(s.fix, FIX_SERVER);
+});
+
+test('IDs a Choose in the browser returned belong to the browser, not the server', () => {
+  const dec = decisionIdFor([2000001]);
+  const slot = slotIdFor('SKU-1', dec);
+  const r = apiReport(visit([...choose(at(600), { answer: answer([recs('PDP recs', dec, [['SKU-1', slot]])]) }), idsNote(at(900), [slot, dec], '#recs')]));
+  assert.equal(r.counts.server, 0);
+  assert.equal(r.setup.label, 'script + API · script first');
+});
+
+test('IDs in the site’s own answers count too, named by the answer’s address', () => {
+  const r = apiReport(visit([idsNote(at(900), [decisionIdFor([2000002], 2)], '', 'response', `${SITE}/api/recs`)]));
+  assert.match(find(r, 'api.server')!.detail, /IDs of 1 Choose decision that no Choose in the browser returned, in the site’s own answer from \/api\/recs: /);
+});
+
+test('a click on what the server picked: reported by a SLOT_CLICK from the browser, or left to the server', () => {
+  const dec = decisionIdFor([2000001]);
+  const slot = slotIdFor('SKU-1', dec);
+  const page = idsNote(at(900), [slot], '#recs … div.tile');
+  const click = userClick(at(3000), 'Add', { hashes: [hash53(slot)], decisions: [decisionHash(dec)], count: 1, where: '#recs … div.tile' });
+
+  const silent = apiReport(visit([page, click]));
+  const c = find(silent, 'api.clicks')!;
+  assert.equal(c.status, 'unknown');
+  assert.match(c.detail, /^No CLICK or SLOT_CLICK naming it left the browser after your click on content Choose picked \(“Add” in #recs … div\.tile\)\. A Choose on the customer’s server picked that content/);
+  assert.equal(c.fix, FIX_CLICKS);
+  assert.equal(silent.loads.at(-1)!.clicks.length, 1);
+
+  const heard = apiReport(visit([page, click, engagement(at(3100), [{ type: 'SLOT_CLICK', slotId: slot }])]));
+  assert.equal(find(heard, 'api.clicks')?.status, 'ok');
+  assert.equal(find(heard, 'api.clicks')?.detail, 'Your click on content Choose picked was followed by SLOT_CLICK naming it, from the browser.');
+  const row = heard.calls[0].engagementRows[0];
+  assert.equal(row.status, 'ok');
+  assert.equal(row.text, 'slotId matches one the page got from a Choose on the customer’s server (SKU SKU-1), variation 2000001');
+  assert.equal(find(heard, 'api.engagement-ids')?.status, 'ok');
 });

@@ -32,6 +32,7 @@ import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 const FIX_SET = "Set the context once, in the page's own code, above the DY scripts";
 const FIX_FORMAT = 'Send the type in capitals and data as an array of strings, with one SKU for a product page';
 const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
+const FIX_SKU_EMPTY = 'Send the SKU of the product added as productId';
 const FIX_CART = 'Build the cart context and Sync Cart from the same cart data';
 const FIX_SPA = 'Set the context on every route change, or enable context detection rules for the section';
 const FIX_LNG = 'Use a language and a country code, such as en_GB';
@@ -289,11 +290,13 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
       .filter((x) => x.ctx !== null);
     const off = adds.filter((x) => String(x.id ?? '') !== ctxData(x.ctx)[0]);
     const skus = [...new Set(adds.map((x) => ctxData(x.ctx)[0]))];
+    const sent = (id: unknown) => (id === undefined || id === null ? 'no productId' : id === '' ? 'an empty productId ("")' : `productId ${String(id)}`);
+    const which = off.length === adds.length ? (adds.length === 1 ? 'Add to Cart' : `All ${adds.length} Add to Cart events`) : `${off.length} of ${adds.length} Add to Cart events`;
     out.push(
       !adds.length
         ? check('context.sku', SKU, 'unknown', 'No Add to Cart on this page yet.')
         : off.length
-          ? check('context.sku', SKU, 'differs', `Add to Cart sent productId ${list([...new Set(off.map((x) => (x.id === undefined ? '(none)' : String(x.id))))])}, but the context said ${list([...new Set(off.map((x) => ctxData(x.ctx)[0] ?? '(none)'))])}.`, FIX_SKU)
+          ? check('context.sku', SKU, 'differs', `${which} sent ${list([...new Set(off.map((x) => sent(x.id)))])}, but the context said ${list([...new Set(off.map((x) => ctxData(x.ctx)[0] ?? '(none)'))])}.`, off.every((x) => x.id === undefined || x.id === null || x.id === '') ? FIX_SKU_EMPTY : FIX_SKU)
           : check('context.sku', SKU, 'ok', `Add to Cart sent productId ${list(skus)}, the same SKU as the context${adds.length > 1 ? `, ${adds.length} times` : ''}.`),
     );
   }

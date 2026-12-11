@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { eventsReport, type EventRow, type EventsReport } from '../src/checks/events.ts';
 import type { LogEntry } from '../src/shared/log.ts';
-import { SITE, T0, dpx, load, page, uia, type LoadOptions } from './fixtures.ts';
+import { SITE, T0, dpx, load, note, page, uia, type LoadOptions } from './fixtures.ts';
 
 const PRODUCT = { type: 'PRODUCT', data: ['SKU-1'] };
 const ADD = { dyType: 'add-to-cart-v1', value: 20, currency: 'GBP', productId: 'SKU-1', quantity: 2, cart: [{ productId: 'SKU-9', quantity: 1, itemPrice: 5 }, { productId: 'SKU-1', quantity: 2, itemPrice: 10 }] };
@@ -215,4 +215,25 @@ test('an Add to Cart counts only if DY gets it before the next page context', ()
   assert.equal(order.detail, "DY got the next page's context, CATEGORY · Men, 100 ms before this Add to Cart, so DY credits it to that page's campaigns.");
   assert.equal(order.fix, 'Send the event on the page where it happened, before the page sets its next context');
   assert.equal(late.checks.find((c) => c.id === 'event.order')?.detail, "The Add to Cart reached DY after the next page context, so DY credits it to that context's campaigns.");
+});
+
+test('an Add to Cart after picking a variant belongs to that variant’s context; a switch after the click doesn’t', () => {
+  const url = `${SITE}/p/sku-1`;
+  const variant = { type: 'PRODUCT', data: ['SKU-2'] };
+  const click = (ms: number): LogEntry => note(T0 + ms, 'user-click', { selector: '#add', tag: 'button', text: 'Add to basket' }, url);
+  // The visitor picks variant SKU-2 (its page view at +3000), then clicks Add at +4000.
+  const picked = eventsReport(productLoad([[4200, 'Add to Cart', { ...ADD, productId: 'SKU-2' }]]).concat(uia(T0 + 3000, variant, url), click(4000)));
+  assert.equal(row(picked, 'Add to Cart').checks.find((c) => c.id === 'event.order')?.status, 'ok');
+  // The page sends a new context between the click and the event: DY credits the new one.
+  const raced = eventsReport(productLoad([[4200, 'Add to Cart', ADD]]).concat(click(4000), uia(T0 + 4100, variant, url)));
+  const late = row(raced, 'Add to Cart').checks.find((c) => c.id === 'event.order')!;
+  assert.equal(late.status, 'differs');
+  assert.equal(late.detail, "DY got a new page context, PRODUCT · SKU-2, 100 ms before this Add to Cart and after the click that sent it, so DY credits it to that context's campaigns, not to PRODUCT · SKU-1's.");
+});
+
+test('an Add to Cart of no items differs', () => {
+  const add = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, quantity: 0, value: 0 }]])), 'Add to Cart');
+  assert.equal(prop(add, 'quantity')?.status, 'differs');
+  assert.equal(prop(add, 'quantity')?.check, '0: no item added or removed');
+  assert.equal(add.fix, 'Send how many items were added or removed: 1 or more');
 });

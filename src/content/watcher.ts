@@ -6,8 +6,10 @@
 import { isApiUrl, MAX_API_RESPONSE } from '../shared/api.ts';
 import { CookieFilter, parseCookieWrite } from '../shared/cookies.ts';
 import { DY_HOSTS, isDyHost, isDyName } from '../shared/dy.ts';
+import { findDyIds, mayHoldDyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
 import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared/messages.ts';
+import { siteOf } from '../shared/site.ts';
 
 (() => {
   const w = window as unknown as Record<string, unknown>;
@@ -307,11 +309,11 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     return { hasDY: !!dy, hasDYO: !!w.DYO, dyKeys: dy ? Object.keys(dy).slice(0, 40) : [], globals: globalNames() };
   }
   // A tag manager can add DY's scripts after the page's load event, when the look at load comes too
-  // early: look again a second after each of DY's two scripts runs.
+  // early: look again shortly after each of DY's two scripts runs (soon, as a visitor can leave fast).
   let objectsTimer = 0;
   function objectsLater(): void {
     window.clearTimeout(objectsTimer);
-    objectsTimer = window.setTimeout(() => note('objects', objectsNow()), 1000);
+    objectsTimer = window.setTimeout(() => note('objects', objectsNow()), 250);
   }
 
   function inspectNode(node: Node): void {
@@ -598,6 +600,38 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     return !known || !!text || status < 200 || status >= 300;
   }
 
+  // ---- DY IDs in the site's own answers ------------------------------------------------------
+  // Content a Choose on the customer's server picked can reach the page in the site's own JSON or
+  // HTML: note the DY decision and slot IDs those answers hold (fingerprints only, never the text).
+  const MAX_SCANNED = 2 * 1024 * 1024;
+  const MAX_ANSWERS = 300;
+  const pageSite = siteOf(location.hostname);
+  const idsSeen = new Set<string>();
+  let answersScanned = 0;
+  function ownSite(url: string): boolean {
+    try {
+      const u = new URL(url, location.href);
+      return (u.protocol === 'https:' || u.protocol === 'http:') && !isDyHost(u.hostname) && siteOf(u.hostname) === pageSite;
+    } catch {
+      return false;
+    }
+  }
+  const scannable = (type: string | null) => !type || /json|html|text|javascript/i.test(type);
+  function scanAnswer(url: string, text: string): void {
+    if (answersScanned++ >= MAX_ANSWERS || !mayHoldDyId(text)) return;
+    const found = findDyIds(text.length > MAX_SCANNED ? text.slice(0, MAX_SCANNED) : text, 200).filter((x) => !idsSeen.has(x.hash));
+    if (!found.length) return;
+    for (const x of found) idsSeen.add(x.hash);
+    let where = url;
+    try {
+      const u = new URL(url, location.href);
+      where = u.origin + u.pathname;
+    } catch {
+      // keep it as it was
+    }
+    note('dy-ids', { source: 'response', url: where, items: found.slice(0, 100) });
+  }
+
   const originalFetch = window.fetch;
   window.fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     // An API call's body is read before the call starts: a Request's body can be read only once.
@@ -631,6 +665,15 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
             );
           },
           (err: unknown) => note('fetch-error', { url, method, error: String(err) }),
+        );
+      } else if (ownSite(url) && answersScanned < MAX_ANSWERS) {
+        promise.then(
+          (res) => {
+            const len = Number(res.headers.get('content-length') ?? 0);
+            if (!scannable(res.headers.get('content-type')) || len > MAX_SCANNED || res.type === 'opaque') return;
+            res.clone().text().then((text) => scanAnswer(url, text), () => undefined);
+          },
+          () => undefined,
         );
       }
     } catch {
@@ -670,6 +713,19 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
             text = '';
           }
           if (worthNoting(known, this.status, text)) responseNote('xhr-response', { ...info, status: this.status, ms: Math.round(now() - started) }, text, api, sent);
+        });
+      } else if (info && ownSite(info.url) && answersScanned < MAX_ANSWERS) {
+        this.addEventListener('loadend', () => {
+          try {
+            if (!scannable(this.getResponseHeader('content-type'))) return;
+            const text =
+              this.responseType === '' || this.responseType === 'text' ? this.responseText
+              : this.responseType === 'json' && this.response != null ? JSON.stringify(this.response)
+              : '';
+            if (text) scanAnswer(info.url, text);
+          } catch {
+            // never break the page's XHR
+          }
         });
       }
     } catch {
