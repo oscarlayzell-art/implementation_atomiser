@@ -18,6 +18,81 @@ export function clickTarget(target: EventTarget | null): Element | null {
   return el.closest(INTERACTIVE) ?? el;
 }
 
+/** Where a click really landed: inside an open shadow root (such as a consent tool's), not its host. */
+export function eventTarget(e: Event): EventTarget | null {
+  const path = e.composedPath();
+  return path.length ? path[0] : e.target;
+}
+
+/** Between a shadow root's host and a selector inside it. */
+export const SHADOW = ' >>> ';
+
+/** Every element a selector finds, through open shadow roots where it names them. */
+export function queryAllDeep(selector: string): Element[] {
+  const parts = selector.split(SHADOW);
+  let roots: Array<Document | ShadowRoot> = [document];
+  for (let i = 0; i < parts.length; i++) {
+    const found: Element[] = [];
+    for (const root of roots) {
+      try {
+        found.push(...Array.from(root.querySelectorAll(parts[i])));
+      } catch {
+        return [];
+      }
+    }
+    if (i === parts.length - 1) return found;
+    roots = found.map((el) => el.shadowRoot).filter((r): r is ShadowRoot => !!r);
+  }
+  return [];
+}
+
+/** The role an element has, given or implied by its tag. */
+export function roleOf(el: Element): string | null {
+  const given = el.getAttribute('role');
+  if (given) return given.split(/\s+/)[0];
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'button' || tag === 'summary') return 'button';
+  if (tag === 'a' && el.hasAttribute('href')) return 'link';
+  if (tag === 'select') return 'combobox';
+  if (tag === 'input') {
+    const type = (el as HTMLInputElement).type;
+    if (type === 'radio' || type === 'checkbox') return type;
+    if (type === 'submit' || type === 'button' || type === 'reset' || type === 'image') return 'button';
+    return 'textbox';
+  }
+  return null;
+}
+
+/** Attributes that name an element. A value only for buttons, boxes and radio buttons: never what was typed. */
+export function attrsOf(el: Element): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const a of [...NAMING_ATTRS, 'type', 'role']) {
+    const v = el.getAttribute(a);
+    if (v && v.length <= 100) out[a] = v;
+  }
+  if (stableId(el.id) && el.id.length <= 100) out.id = el.id;
+  const tag = el.tagName.toLowerCase();
+  const type = el.getAttribute('type') ?? '';
+  if ((tag === 'button' || (tag === 'input' && ['radio', 'checkbox', 'submit', 'button'].includes(type))) && el.getAttribute('value')) {
+    const v = el.getAttribute('value')!;
+    if (v.length <= 60) out.value = v;
+  }
+  return out;
+}
+
+/** A link that leaves for another page, rather than a control dressed as a link. */
+export function isLink(el: Element): boolean {
+  if (el.tagName.toLowerCase() !== 'a') return false;
+  const href = el.getAttribute('href') ?? '';
+  if (!href || href.startsWith('#') || /^javascript:/i.test(href)) return false;
+  try {
+    const u = new URL(href, location.href);
+    return u.pathname !== location.pathname || u.search !== location.search;
+  } catch {
+    return false;
+  }
+}
+
 /** IDs made up at runtime (React's :r1:, long numbers, UUIDs) change between page loads. */
 export function stableId(id: string): boolean {
   return !!id && !/^:|\d{4,}|[0-9a-f]{8}-[0-9a-f]{4}/i.test(id);
@@ -27,33 +102,44 @@ function quote(value: string): string {
   return `"${value.replace(/["\\]/g, '\\$&')}"`;
 }
 
-function uniqueFor(selector: string, el: Element): boolean {
+function uniqueFor(selector: string, el: Element, root: Document | ShadowRoot = document): boolean {
   try {
-    const found = document.querySelectorAll(selector);
+    const found = root.querySelectorAll(selector);
     return found.length === 1 && found[0] === el;
   } catch {
     return false;
   }
 }
 
-/** A CSS selector that finds this element and nothing else, or null. */
+/** A CSS selector that finds this element and nothing else, or null. Inside a shadow root: its host's, then >>>. */
 export function selectorFor(el: Element): string | null {
+  const root = el.getRootNode();
+  if (typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot) {
+    const host = selectorFor(root.host);
+    const inner = selectorIn(el, root);
+    return host && inner ? `${host}${SHADOW}${inner}` : null;
+  }
+  return selectorIn(el, document);
+}
+
+function selectorIn(el: Element, root: Document | ShadowRoot): string | null {
+  const uniqueFor_ = (s: string, x: Element) => uniqueFor(s, x, root);
   const tag = el.tagName.toLowerCase();
   if (stableId(el.id)) {
     const s = `#${CSS.escape(el.id)}`;
-    if (uniqueFor(s, el)) return s;
+    if (uniqueFor_(s, el)) return s;
   }
   for (const attr of NAMING_ATTRS) {
     const v = el.getAttribute(attr);
     if (!v || v.length > 100) continue;
     const s = `${tag}[${attr}=${quote(v)}]`;
-    if (uniqueFor(s, el)) return s;
+    if (uniqueFor_(s, el)) return s;
   }
   // A path of nth-of-type steps, from the nearest ancestor with a stable ID (or the body).
   const steps: string[] = [];
   let cur: Element | null = el;
   while (cur && cur !== document.documentElement && steps.length < 25) {
-    if (cur !== el && stableId(cur.id) && uniqueFor(`#${CSS.escape(cur.id)}`, cur)) {
+    if (cur !== el && stableId(cur.id) && uniqueFor_(`#${CSS.escape(cur.id)}`, cur)) {
       steps.unshift(`#${CSS.escape(cur.id)}`);
       break;
     }
@@ -69,7 +155,7 @@ export function selectorFor(el: Element): string | null {
     cur = parent;
   }
   const s = steps.join(' > ');
-  return s && uniqueFor(s, el) ? s : null;
+  return s && uniqueFor_(s, el) ? s : null;
 }
 
 /** The element's visible label, cut short. Never the text typed into a field. */

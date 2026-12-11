@@ -1,5 +1,7 @@
 // Messages between the parts of the extension.
 
+import type { Target } from './recheck.ts';
+
 /** A note from the page watcher, carried by the bridge. */
 export interface WatcherNote {
   kind: string;
@@ -28,9 +30,74 @@ export type ToBackground =
   | { type: 'notes'; notes: WatcherNote[]; sentAt?: number; doc?: string }
   | { type: 'sync' }
   | { type: 'clear'; tabId: number }
-  | { type: 'click-test'; tabId: number; selector: string };
+  | { type: 'click-test'; tabId: number; selector: string }
+  /** A run opened this tab (on) or ended (off): never record it. */
+  | { type: 'run-tab'; tabId: number; on: boolean }
+  /** A run is waiting for the TAM in this tab: the toolbar shows it. Null when it carries on. */
+  | { type: 'run-pause'; tabId: number; text: string | null }
+  /** Read this tab's log into the site's recording now, rather than in a moment. */
+  | { type: 'record-now'; tabId: number }
+  /** Change the site's recording: pin or drop a page or action, pause, learn a new target, or start again. */
+  | { type: 'rec-edit'; site: string; edit: RecEdit };
 
-export type ToBridge = { type: 'click-test'; selector: string };
+export type RecEdit =
+  | { page: string; pin?: boolean; drop?: boolean }
+  | { action: string; pin?: boolean; drop?: boolean }
+  | { action: string; learned: Target }
+  | { paused: boolean }
+  | { clear: true };
+
+/** From any panel to the panel running a re-check. */
+export interface RunControl {
+  type: 'run-control';
+  action: 'stop' | 'skip' | 'continue';
+}
+
+export type ToBridge =
+  | { type: 'click-test'; selector: string }
+  /** Re-check: find an element by its target's cues. */
+  | { type: 'rc-find'; target: Target }
+  /** Re-check: click it, or pick the option or box a choice recorded. Never a button that places an order. */
+  | { type: 'rc-act'; target: Target }
+  /** Re-check: accept the cookie banner of a consent tool this build knows. */
+  | { type: 'rc-consent' }
+  /** Re-check: fill the site's test login and send the form. */
+  | { type: 'rc-login'; login: { user: Target | null; password: Target | null; submit: Target | null }; user: string; password: string }
+  /** Re-check: a look at the page: bot checks, payment fields, sold-out wording, sign-in fields, a cookie banner. */
+  | { type: 'rc-probe'; consent: Target | null };
+
+export interface FindResult {
+  found: boolean;
+  /** Found by cues that agree; not sure when only a changed element or several matched. */
+  sure: boolean;
+  how: string | null;
+  count: number;
+  disabled: boolean;
+  label: string;
+}
+
+export interface ActResult {
+  done: boolean;
+  /** missing, several, disabled, order (it would place an order) or payment (the page takes card details). */
+  error?: string;
+  label?: string;
+}
+
+export interface LoginResult {
+  filled: boolean;
+  submitted: boolean;
+  error?: string;
+}
+
+export interface ProbeResult {
+  /** The bot check or CAPTCHA showing, in a few words, or null. */
+  captcha: string | null;
+  /** The page asks for card details: a run never clicks on it. */
+  payment: boolean;
+  soldOut: boolean;
+  passwords: number;
+  consent: { found: boolean; which: string | null };
+}
 
 /** A click the TAM made on the page (a 'user-click' note), so the panel can offer to repeat it. */
 export interface UserClick {
@@ -39,6 +106,12 @@ export interface UserClick {
   tag: string;
   /** The element's visible label, cut short. Never what was typed into a field. */
   text: string;
+  /** Its role, given or implied (button, link, radio), from 0.5.0. */
+  role?: string;
+  /** Attributes that name it (data-testid, name, aria-label, type), from 0.5.0. Never a typed value. */
+  attrs?: Record<string, string>;
+  /** A link to another page: a click that moves on rather than picks something. */
+  link?: boolean;
   /** DY decision or slot IDs (fingerprints) of the content clicked, when it holds any. */
   dy?: { hashes: string[]; decisions: string[]; count: number; where: string };
 }

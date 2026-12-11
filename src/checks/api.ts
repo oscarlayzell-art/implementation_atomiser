@@ -1,7 +1,7 @@
 // The API calls page: Experience API calls made from the browser (Choose and Engagement), the
 // setup the site uses, and whether every call identifies the visitor the way that setup needs.
 // Rules: the TAM identification write-up (script only, API first, script first, calls on the
-// customer's server), the check catalogue's API rows with Oscar's comments, and dy.dev's Choose and
+// customer's server), the check catalogue's API rows with the TAM review's comments, and dy.dev's Choose and
 // Engagement references. Each fix is the catalogue's "Next step". Cookies outlive page loads, so
 // this reads the whole visit in the tab's log.
 

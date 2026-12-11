@@ -3,8 +3,10 @@
 // notes the TAM's own clicks so the panel can offer to repeat one as a scripted click.
 
 import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ToBridge, type UserClick, type WatcherNote } from '../shared/messages.ts';
+import type { Target } from '../shared/recheck.ts';
 import { PageIdScanner } from './page-ids.ts';
-import { clickTarget, isShown, labelOf, selectorFor } from './selector.ts';
+import { acceptConsent, act, fillLogin, findResult, loginNoteFor, probe, SIGN_IN_WORDS } from './replay.ts';
+import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDeep, roleOf, selectorFor } from './selector.ts';
 
 (() => {
   // One ID per page document, so the background can tell this page's notes from another's.
@@ -61,18 +63,36 @@ import { clickTarget, isShown, labelOf, selectorFor } from './selector.ts';
   // Attributes a page fills in after adding its elements: look once more after the load event.
   window.addEventListener('load', () => setTimeout(safely(() => ids.rescan('load')), 1000), { once: true });
 
+  const now = () => performance.timeOrigin + performance.now();
+  const targetOf = (el: Element): Target => ({ selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: labelOf(el), role: roleOf(el), attrs: attrsOf(el) });
+
+  // A sign-in the TAM sends: the fields to fill next time, never what was typed in them.
+  let lastLogin = 0;
+  function noteLogin(form: HTMLFormElement | null, button: Element | null): void {
+    if (now() - lastLogin < 2000) return;
+    const data = loginNoteFor(form, button);
+    if (!data) return;
+    lastLogin = now();
+    add({ kind: 'user-login', t: lastLogin, url: location.href, data });
+  }
+
   // The TAM's own clicks (trusted ones only, so a scripted click never records itself).
   window.addEventListener(
     'click',
     (e) => {
       if (!e.isTrusted) return;
       try {
-        const el = clickTarget(e.target);
+        const where = eventTarget(e);
+        const el = clickTarget(where);
         if (!el) return;
-        const click: UserClick = { selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: labelOf(el) };
-        const dy = ids.clickIds(e.target);
+        const click: UserClick = { selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: labelOf(el), role: roleOf(el) ?? undefined, attrs: attrsOf(el), link: isLink(el) };
+        if (!click.role) delete click.role;
+        const dy = ids.clickIds(where);
         if (dy) click.dy = dy;
-        add({ kind: 'user-click', t: performance.timeOrigin + performance.now(), url: location.href, data: click });
+        add({ kind: 'user-click', t: now(), url: location.href, data: click });
+        // A sign-in button on a page with no form: its form submit never fires.
+        const form = (el as HTMLButtonElement).form ?? el.closest('form');
+        if (!form && SIGN_IN_WORDS.test(click.text) && click.role === 'button') noteLogin(null, el);
       } catch {
         // never get in the way of the page
       }
@@ -80,20 +100,67 @@ import { clickTarget, isShown, labelOf, selectorFor } from './selector.ts';
     true,
   );
 
-  // The scripted click test: click the element the panel names, as a script would.
-  chrome.runtime.onMessage.addListener((msg: ToBridge, _sender, sendResponse: (r: ClickTestResult) => void) => {
+  // Choices the TAM makes in a list or a box (a size, a colour): kept with the action they lead to.
+  window.addEventListener(
+    'change',
+    (e) => {
+      if (!e.isTrusted) return;
+      try {
+        const el = eventTarget(e);
+        if (el instanceof HTMLSelectElement) {
+          const opt = el.selectedOptions[0];
+          if (!opt) return;
+          add({ kind: 'user-choice', t: now(), url: location.href, data: { target: { ...targetOf(el), option: { value: opt.value.slice(0, 100), label: opt.text.trim().slice(0, 60) } } } });
+        } else if (el instanceof HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox')) {
+          add({ kind: 'user-choice', t: now(), url: location.href, data: { target: { ...targetOf(el), checked: el.checked } } });
+        }
+      } catch {
+        // never get in the way of the page
+      }
+    },
+    true,
+  );
+
+  window.addEventListener(
+    'submit',
+    (e) => {
+      if (!e.isTrusted) return;
+      try {
+        const form = eventTarget(e);
+        if (form instanceof HTMLFormElement) noteLogin(form, (e as SubmitEvent).submitter ?? null);
+      } catch {
+        // never get in the way of the page
+      }
+    },
+    true,
+  );
+
+  // The scripted click test, and a re-check run's steps: only ever when the TAM started them.
+  chrome.runtime.onMessage.addListener((msg: ToBridge, _sender, sendResponse: (r: unknown) => void) => {
+    if (msg.type === 'rc-find' || msg.type === 'rc-act' || msg.type === 'rc-consent' || msg.type === 'rc-login' || msg.type === 'rc-probe') {
+      try {
+        if (msg.type === 'rc-find') sendResponse(findResult(msg.target));
+        else if (msg.type === 'rc-act') sendResponse(act(msg.target));
+        else if (msg.type === 'rc-consent') sendResponse(acceptConsent());
+        else if (msg.type === 'rc-login') sendResponse(fillLogin(msg.login, msg.user, msg.password));
+        else sendResponse(probe(msg.consent));
+      } catch (e) {
+        sendResponse({ error: String(e) });
+      }
+      return;
+    }
     if (msg.type !== 'click-test') return;
     try {
-      const el = document.querySelector(msg.selector);
+      const el = queryAllDeep(msg.selector)[0] ?? null;
       if (!el) {
-        sendResponse({ found: false });
+        sendResponse({ found: false } satisfies ClickTestResult);
         return;
       }
       const shown = isShown(el);
       (el as HTMLElement).click();
-      sendResponse({ found: true, tag: el.tagName.toLowerCase(), text: labelOf(el), shown });
+      sendResponse({ found: true, tag: el.tagName.toLowerCase(), text: labelOf(el), shown } satisfies ClickTestResult);
     } catch (e) {
-      sendResponse({ found: false, error: String(e) });
+      sendResponse({ found: false, error: String(e) } satisfies ClickTestResult);
     }
   });
 })();

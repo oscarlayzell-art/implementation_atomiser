@@ -12,9 +12,9 @@ import { identityReport, type IdentityReport } from './identity.ts';
 import { currentLoad, setupReport, type SetupReport } from './setup.ts';
 import type { Check } from './types.ts';
 
-/** The pages a finding can belong to. */
-export type FindingPage = 'setup' | 'context' | 'events' | 'api' | 'identity' | 'errors';
-export const FINDING_PAGES: FindingPage[] = ['setup', 'context', 'events', 'api', 'identity', 'errors'];
+/** The pages a finding can belong to. Re-check's come from the comparison with the good run (recheck.ts). */
+export type FindingPage = 'setup' | 'context' | 'events' | 'api' | 'identity' | 'errors' | 'recheck';
+export const FINDING_PAGES: FindingPage[] = ['setup', 'context', 'events', 'api', 'identity', 'errors', 'recheck'];
 
 export interface Reports {
   groups: PageGroup[];
@@ -131,7 +131,7 @@ export function findingsOf(r: Reports): Finding[] {
 
 /** Findings not yet opened, by page. */
 export function unseenByPage(findings: Finding[], seen: ReadonlySet<string>): Record<FindingPage, number> {
-  const out: Record<FindingPage, number> = { setup: 0, context: 0, events: 0, api: 0, identity: 0, errors: 0 };
+  const out: Record<FindingPage, number> = { setup: 0, context: 0, events: 0, api: 0, identity: 0, errors: 0, recheck: 0 };
   for (const f of findings) if (!seen.has(f.key)) out[f.page]++;
   return out;
 }

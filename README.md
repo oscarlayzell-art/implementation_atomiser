@@ -2,8 +2,11 @@
 
 A Chrome side panel for Dynamic Yield TAMs that shows how DY runs on a customer site.
 
-This is milestone 4: a **Home** dashboard for the page in view, a go-live **QA** journey and an
-**Errors** page, on top of six pages of checks (**Setup**, **Context**, **Events**, **API calls**,
+This is milestone 5: **Re-check**, which records your browsing on a site, replays it later in a
+window of its own (a quick check of pages, or a full check with Add to Cart and the site's test
+login) and shows only what changed since the good run; with **New visitor**, which clears the
+site's cookies and storage. It comes on top of the **Home** dashboard, the go-live **QA** journey,
+the **Errors** page, six pages of checks (**Setup**, **Context**, **Events**, **API calls**,
 **Experiences** and **Identity**) and the **Log** from the spike. Every check reads the same per-tab log, so the checks run the
 same way on a live tab, an exported log and the test logs. Each check says **as expected**,
 **differs** (with the next step from the check catalogue), **not known yet** or **doesn't apply**.
@@ -94,6 +97,52 @@ the tab until **End the journey**, and its progress shows on Home.
 
 Each error and failed request has **Copy note**: what was seen, what DY expects, the evidence
 with its time and URL, and the page, for a ticket or an email to the customer.
+
+**Re-check** is for after the site's developers change something: run your browsing again and see
+only what changed since the good run.
+
+- **Recording as you browse.** On every site you've allowed, each page you open is kept with what
+  DY did there on its own (the page type DY was told, its events, the Choose selectors asked for),
+  and each click or choice DY answered within 2 seconds, with the choices made just before it
+  (such as a size before Add to Cart). A search is kept as its results page's address. A sign-in
+  is kept as the fields to fill, never what you typed. Pages on the way to paying, and pages after
+  an order, are kept but never run. **Pause** stops recording on the site.
+- **Replay set:** the pages of each type to run (3, 5, 10 or all), most varied first: a new
+  address pattern before a second page of one already kept, then other categories in turn. Any
+  page showing a DY signal no other page does joins the set. Home runs first, the cookie banner
+  right after it, each Add to Cart after its product page, the test login before account pages.
+  **See every step, pin or drop** lists the steps: a pinned step always runs, a dropped one never.
+- **Quick check** accepts the cookie banner and opens the pages. **Full check** also repeats the
+  recorded Add to Cart (with the choices before it) and other clicks DY answered, and signs in
+  with the site's test login. It stops before the order: it never opens a checkout page, never
+  clicks a button that places or pays for an order, and never clicks anything on a page that
+  takes card details.
+- Each run opens in a window of its own beside the panel, and starts as a new visitor unless you
+  untick it. If a recorded button can't be found, or the page ignores the scripted click, the run
+  pauses and asks you to click it yourself in the run's window; it then learns the new button. At
+  a bot check or CAPTCHA it hands over to you. A sold-out product is swapped for another in the
+  same category. **Carry on**, **Skip this step** and **Stop** are in the panel; a paused run's tab
+  shows **!** on the toolbar icon.
+- **Last run** compares the run with the **good run** (the first complete run of each kind, or
+  one you mark). Only changes of shape count: the page type and how its data looked, the events
+  and the type of each property, which Choose selectors decided, and each check's status. IDs,
+  prices and which variation was served are never compared (variations are listed as not
+  counted). Each change says where, on how many of the pages where it could happen, and how it
+  was in the good run. Every Choose answering NO_DECISION, when the good run's decided, may mean
+  the visitor landed in DY's global control group: **Run again as a new visitor**. **Copy
+  changes** copies them for the site's developers.
+- **While you browse by hand,** the page in view is compared with the good run too: a check that
+  differs now but was as expected there, or an event property sent with another type, lights the
+  Re-check dot.
+- **Test login:** a notepad for the site's test account, used by the full check. It is kept in
+  this browser alone (Chrome's local extension storage), never synced, never in an exported log,
+  masked on screen, with copy buttons. Test accounts only.
+- **New visitor** clears the site's cookies, local storage, IndexedDB, caches and service workers
+  (Chrome clears cookies for the whole registrable domain, storage on each address the recording
+  opened), and the tab's session storage, then opens the page again. The page leaves the tab
+  first, so it can't write the old visitor back as it unloads. DY's own sites, such as its admin,
+  are left alone. Another tab still open on the site can write the old `_dyid` back: the panel
+  says when the reloaded page still sent one.
 
 **Masking** (the eye on the rail, on Home and on Identity) hides the visitor's IDs, DY cookie
 values, CUIDs, order numbers and DY's decision and slot IDs wherever the panel shows them, and in
@@ -330,6 +379,11 @@ request).
 And scripts the browser serves from its memory cache never reach Chrome's request log, so a
 repeat visit may show `api_dynamic.js` only as a script tag and a timing note.
 
+What Re-check keeps lives in Chrome's local extension storage on this machine, per site: the
+recording (page addresses without sign-in, session or tracking parameters; click targets as a CSS
+selector, tag, label and naming attributes), the site's test login, and the last six runs with
+the good runs (shapes and check results, never the log). None of it is synced or exported.
+
 It never calls DY or any other API itself. The log lives in Chrome's session storage for that tab,
 and is cleared when the tab closes or Chrome quits. **Copy log** and **Download log** write JSON
 on your own machine only. The export holds DY cookie values and event data from your browsing, so
@@ -341,15 +395,18 @@ event for a call the page's Content Security Policy blocks. So while the tool wa
 code that listens for that event doesn't hear of those blocks in your browser. That is also why the
 Errors page reads the policy itself, from the page's headers and `<meta>` tags.
 
-The one thing it can do to a page is the **scripted click test**, and only when you press
-its button. Click something on the page yourself (such as Add to basket), then press **Repeat it
+It acts on a page only when you ask: **New visitor**, a Re-check run (which opens pages, clicks
+what you recorded, picks the choices you made, and types only the site's test login), and the
+**scripted click test**, only when you press its button. Click something on the page yourself (such as Add to basket), then press **Repeat it
 as a scripted click** in the panel: it clicks the same element as a script would, and says which
 DY events followed within five seconds. That tells us whether a site accepts the clicks the
 re-check will need. A CSS selector box is there for elements the panel can't name.
 
 ## Permissions
 
-- At install: DY's own hosts only (listed in `static/manifest.json`).
+- At install: DY's own hosts only (listed in `static/manifest.json`), and `browsingData` for
+  **New visitor** (it clears only the site you're on, and only when you click it or start a run
+  as a new visitor).
 - A customer site only when you click **Allow** and confirm Chrome's prompt. It asks for the whole
   site (`*.example.com`) over https and http, because DY's cookies sit on the root domain and
   Chrome only shows an extension the cookies of domains it may read. Cookies set without Secure
@@ -366,6 +423,7 @@ npm run typecheck
 npm test           # node --test, no browser needed
 npm run check      # all three
 npm run smoke      # the build in Chrome against a stand-in shop (see below)
+npm run smoke:recheck  # Re-check end to end on another stand-in shop
 ```
 
 - `src/background/` service worker: watches requests and cookies, keeps each tab's log.
@@ -380,6 +438,12 @@ npm run smoke      # the build in Chrome against a stand-in shop (see below)
   `api-page.tsx`, `experiences-page.tsx`, `identity-page.tsx`, `parts.tsx`, and the Log in
   `main.tsx`. `summary.ts` and `view.ts` are pure
   and tested.
+- Re-check: `src/checks/recording.ts` (the recording and the replay set), `src/checks/recheck.ts`
+  (run shapes, the comparison with the good run, and the live comparison),
+  `src/content/replay.ts` (finding an element again by several cues, clicking it, the test login,
+  bot checks and sold-out wording, in the page), `src/panel/runner.ts` (the run, driven from the
+  panel), `src/panel/reset.ts` (New visitor) and `src/panel/recheck-page.tsx`.
+  `src/shared/recheck.ts` holds the types and the address helpers.
 - `src/shared/dy.ts` holds everything known about DY's hosts and paths, so a change on DY's side
   is a one-file fix. `src/shared/api.ts` reads Experience API requests and answers, and works out
   the control bucket; `hash.ts` is the request fingerprint.
@@ -389,6 +453,11 @@ npm run smoke      # the build in Chrome against a stand-in shop (see below)
   `test/smoke/out/`. It answers DY's hosts itself, so nothing is sent to DY. It needs Playwright
   (`PLAYWRIGHT_DIR`, default the global npm folder) and a Chrome that accepts `--load-extension`
   (`CHROME_PATH`, default `/usr/bin/google-chrome`).
+- `test/smoke/recheck.mjs` browses another stand-in shop as a TAM would (cookie banner, a size then
+  Add to bag, a search, the cart, a test order, a sign-in), then runs a full check (the good run),
+  plants a change and moves the button (only the change is reported; the run pauses and learns
+  the button), marks a product sold out (another stands in), runs a quick check, lights the dot
+  while browsing by hand, and starts again as a new visitor.
 
 The `dsi-` CSS classes come from the design system, named before the tool was.
 

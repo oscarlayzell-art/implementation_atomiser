@@ -1,7 +1,7 @@
 // The side panel. Before watching: allow the site and reload, so the watcher starts before DY's
-// script. While watching: a rail with Setup, Context, Events, API calls, Experiences and Identity
-// (the checks, read from the tab's log) and the Log (every DY request, cookie and page note, and
-// the scripted click test).
+// script. While watching: a rail with Home, QA and the check pages (read from the tab's log), then
+// Re-check (replay the TAM's browsing and compare with the good run) and the Log (every DY request,
+// cookie and page note, and the scripted click test).
 
 import { render, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
@@ -9,9 +9,11 @@ import { dashboardReport } from '../checks/dashboard.ts';
 import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } from '../checks/findings.ts';
 import type { NoteContext } from '../checks/notes.ts';
 import { qaReport, type QaStepId } from '../checks/qa.ts';
+import { goodRun, liveDifferences } from '../checks/recheck.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { alignNotes, logKey, qaKey, seenKey, type LogEntry, type PageGroup, type QaState } from '../shared/log.ts';
 import { masker, secretsOf } from '../shared/mask.ts';
+import { runsKey, type SiteRuns } from '../shared/recheck.ts';
 import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground } from '../shared/messages.ts';
 import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
 import { ApiPage } from './api-page.tsx';
@@ -21,8 +23,10 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { MaskButton, MaskContext, NoteBase, PageHeader, RailIcon, useMask, type PageId } from './parts.tsx';
+import { MaskButton, MaskContext, NoteBase, PageHeader, RailIcon, useMask, useRemembered, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
+import { RecheckPage, useStored } from './recheck-page.tsx';
+import { clearSite } from './reset.ts';
 import { SetupPage } from './setup-page.tsx';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
@@ -526,27 +530,6 @@ const PAGES: Array<{ id: PageId; label: string }> = [
 
 const isFindingPage = (p: PageId): p is FindingPage => (FINDING_PAGES as string[]).includes(p);
 
-/** A choice the TAM made in this panel, kept for the next time it opens. */
-function useRemembered<T extends string | boolean>(key: string, initial: T): [T, (v: T) => void] {
-  const [value, setValue] = useState<T>(() => {
-    try {
-      const raw = localStorage.getItem(key);
-      return raw === null ? initial : (JSON.parse(raw) as T);
-    } catch {
-      return initial;
-    }
-  });
-  const set = (v: T): void => {
-    setValue(v);
-    try {
-      localStorage.setItem(key, JSON.stringify(v));
-    } catch {
-      // Not kept; fine for this session.
-    }
-  };
-  return [value, set];
-}
-
 interface LogViewProps {
   log: LogEntry[];
   groups: PageGroup[];
@@ -636,9 +619,25 @@ function Footer(props: { status: string; hasLog: boolean; allowed: boolean | nul
   );
 }
 
+/** Wait until the tab's address passes the test, or the time is up. Chrome shows the extension no address off the sites it may read, so a blank page reads as ''. */
+async function waitForUrl(tabId: number, ok: (url: string) => boolean, ms: number): Promise<boolean> {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t) return false;
+    if (ok(t.pendingUrl || t.url || '') && t.status === 'complete') return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return false;
+}
+
 function App() {
   const windowId = useWindowId();
-  const tab = useActiveTab(windowId);
+  const followed = useActiveTab(windowId);
+  // While "New visitor" takes the tab through a blank page, the panel stays on the site.
+  const [resetting, setResetting] = useState<{ tab: TabInfo; since: number } | null>(null);
+  const [resetAt, setResetAt] = useState<number | null>(null);
+  const tab = resetting?.tab ?? followed;
   const host = tab?.url ? hostOf(tab.url) : null;
   const site = host ? siteOf(host) : null;
   const allowed = useAllowed(host);
@@ -658,10 +657,14 @@ function App() {
   // Every report, run once per change of the log: the dashboard, the dots and the pages share them.
   const reports = useMemo(() => reportsOf(log), [log]);
   const { groups, current } = reports;
-  const state = panelState(host, allowed, groups, now);
+  const state = resetting ? 'watching' : panelState(host, allowed, groups, now);
   const latest = groups.length ? groups[groups.length - 1] : null;
   const dash = useMemo(() => dashboardReport(reports), [reports]);
-  const findings = useMemo(() => findingsOf(reports), [reports]);
+  // Re-check: this page against the site's good run, while browsing by hand.
+  const runs = useStored<SiteRuns>('local', site ? runsKey(site) : null);
+  const good = useMemo(() => goodRun(runs), [runs]);
+  const live = useMemo(() => liveDifferences(reports, good), [reports, good]);
+  const findings = useMemo(() => [...findingsOf(reports), ...live], [reports, live]);
 
   // Masking for screen sharing: the visitor's IDs from this log, hidden wherever they show.
   const secrets = useMemo(() => secretsOf(log), [log]);
@@ -692,6 +695,35 @@ function App() {
     const t = setTimeout(() => setStatus(''), 6000);
     return () => clearTimeout(t);
   }, [status]);
+
+  // The reset is over once the page it opened shows in the log (or after a while).
+  useEffect(() => {
+    if (!resetting || resetAt === null || resetAt < resetting.since) return;
+    if (log.some((e) => e.k === 'page' && e.t >= resetting.since) || now - resetAt > 8000) setResetting(null);
+  }, [resetting, resetAt, log, now]);
+
+  /** "New visitor": the page leaves the tab first, so nothing on it can write the old visitor back; then the site is cleared and the page opened again. */
+  async function newVisitor(origins: string[]): Promise<boolean> {
+    if (!tab?.url || !site) return false;
+    const { tabId, url } = tab;
+    const since = Date.now();
+    setResetting({ tab, since });
+    try {
+      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => sessionStorage.clear() }).catch(() => undefined);
+      await chrome.tabs.update(tabId, { url: 'about:blank' });
+      await waitForUrl(tabId, (u) => u === '' || u === 'about:blank', 5000);
+      await clearSite(site, origins);
+      await send<boolean>({ type: 'clear', tabId }).catch(() => false);
+      setOpenRows(new Set());
+      await chrome.tabs.update(tabId, { url });
+      setResetAt(Date.now());
+      return true;
+    } catch {
+      setResetting(null);
+      await chrome.tabs.update(tabId, { url }).catch(() => undefined);
+      return false;
+    }
+  }
 
   function toggleRow(key: string): void {
     setOpenRows((prev) => {
@@ -799,6 +831,19 @@ function App() {
               );
             })}
             <span class="rail-rule" aria-hidden="true" />
+            <button
+              type="button"
+              class="dsi-rail-item"
+              aria-current={page === 'recheck' ? 'page' : undefined}
+              aria-label={unseen.recheck ? `Re-check, ${unseen.recheck} new ${unseen.recheck === 1 ? 'difference' : 'differences'} from the good run` : undefined}
+              onClick={() => setPage('recheck')}
+            >
+              <span class="rail-icon">
+                <RailIcon id="recheck" />
+                {unseen.recheck > 0 && <span class="rail-dot" aria-hidden="true" />}
+              </span>
+              Re-check
+            </button>
             <button type="button" class="dsi-rail-item" aria-current={page === 'log' ? 'page' : undefined} onClick={() => setPage('log')}>
               <span class="rail-icon">
                 <RailIcon id="log" />
@@ -837,6 +882,21 @@ function App() {
           {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} />}
           {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
           {page === 'errors' && <ErrorsPage r={reports.errors} />}
+          {page === 'recheck' && site && (
+            <RecheckPage
+              site={site}
+              tabId={tab.tabId}
+              tabUrl={tab.url}
+              windowId={windowId}
+              log={log}
+              runs={runs}
+              live={live}
+              liveGood={good}
+              now={now}
+              onNewVisitor={newVisitor}
+              resetAt={resetAt}
+            />
+          )}
           {page === 'log' && (
             <>
               <PageHeader title="Log" where={site ? `${site} · ${NAME} ${VERSION}` : null}>

@@ -7,7 +7,7 @@ import { noteText, type Evidence, type NoteContext } from '../checks/notes.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
 
-export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
+export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'recheck' | 'log';
 
 /** Masking for screen sharing, set once for the whole panel. */
 export const MaskContext = createContext<Masker>(NO_MASK);
@@ -52,6 +52,13 @@ const ICONS: Record<PageId, preact.JSX.Element> = {
       <rect x="3" y="5" width="18" height="14" rx="2" />
       <circle cx="9" cy="12" r="2.5" />
       <path d="M14 10h4M14 14h4" />
+    </>
+  ),
+  recheck: (
+    <>
+      <path d="M20 12a8 8 0 1 1-2.34-5.66" />
+      <path d="M20 4v5h-5" />
+      <path d="M9 12.5l2 2 4-4.5" />
     </>
   ),
   log: <path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />,
@@ -278,4 +285,25 @@ export function ExternalIcon() {
       <path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
     </svg>
   );
+}
+
+/** A choice the TAM made in this panel, kept for the next time it opens. */
+export function useRemembered<T extends string | boolean>(key: string, initial: T): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw === null ? initial : (JSON.parse(raw) as T);
+    } catch {
+      return initial;
+    }
+  });
+  const set = (v: T): void => {
+    setValue(v);
+    try {
+      localStorage.setItem(key, JSON.stringify(v));
+    } catch {
+      // Not kept; fine for this session.
+    }
+  };
+  return [value, set];
 }

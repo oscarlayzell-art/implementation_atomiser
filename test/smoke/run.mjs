@@ -269,8 +269,8 @@ try {
 
   // Watching: the rail, and the panel opens on the dashboard of the page in view.
   const rail = await panel.locator('nav.rail').innerText().catch(() => '');
-  check(/Home[\s\S]*QA[\s\S]*Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Errors[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1,
-    'rail shows Home, QA, Setup, Context, Events, API, Experiences, Identity, Errors and Log, with the live dot');
+  check(/Home[\s\S]*QA[\s\S]*Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Errors[\s\S]*Re-check[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1,
+    'rail shows Home, QA, Setup, Context, Events, API, Experiences, Identity, Errors, Re-check and Log, with the live dot');
   let text = await panel.locator('main').innerText();
   const head = (await panel.locator('.dash-head').innerText()).replace(/\s+/g, ' ');
   check((await panel.locator('main h1').innerText()) === 'localhost' && head.includes('/product/socks') && head.includes('section 8765432') && head.includes('data centre US') && head.includes('setup script + API · script first'),

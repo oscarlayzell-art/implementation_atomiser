@@ -4,6 +4,8 @@
 
 import { findingsOf, reportsOf } from '../checks/findings.ts';
 import { keepForDy } from '../checks/csp.ts';
+import { goodRun, liveDifferences } from '../checks/recheck.ts';
+import { mergeRecording, recordingOf, sameJson } from '../checks/recording.ts';
 import { API_KINDS, compactApiNote } from '../shared/api.ts';
 import { CookieFilter } from '../shared/cookies.ts';
 import { decodeRequestBody, parseSetCookie, queryParams, requestBodyText, type WebRequestBody } from '../shared/decode.ts';
@@ -19,7 +21,8 @@ import {
   type CookieInfo,
   type LogEntry,
 } from '../shared/log.ts';
-import { targetKey, type ClickTestResult, type ToBackground, type WatcherNote } from '../shared/messages.ts';
+import { targetKey, type ClickTestResult, type RecEdit, type ToBackground, type WatcherNote } from '../shared/messages.ts';
+import { recKey, runsKey, RUN_TABS_KEY, type Recording, type SiteRuns } from '../shared/recheck.ts';
 import { hostOf, hostOnSite, patternSite, siteOf } from '../shared/site.ts';
 
 // ---------------------------------------------------------------------------------------------
@@ -37,10 +40,16 @@ async function loadAllowed(): Promise<void> {
   allowed = new Set(allowedPatterns.map(patternSite).filter((s): s is string => !!s));
 }
 
+/** Tabs a re-check run opened: never recorded, since they only repeat what was recorded. */
+let runTabs = new Set<number>();
+/** Tabs where a run waits for the TAM, with what it waits for: the toolbar says so. */
+const pausedTabs = new Map<number, string>();
+
 async function init(): Promise<void> {
-  const saved = await chrome.storage.session.get('tabPages');
+  const saved = await chrome.storage.session.get(['tabPages', RUN_TABS_KEY]);
   const entries = (saved.tabPages ?? []) as Array<[number, string]>;
   tabPages = new Map(entries);
+  runTabs = new Set((saved[RUN_TABS_KEY] ?? []) as number[]);
   await loadAllowed();
 }
 
@@ -116,7 +125,85 @@ async function flush(): Promise<void> {
       await chrome.storage.session.set({ [key]: next }).catch(() => undefined);
     }
     scheduleBadge(tabId, next);
+    scheduleRecord(tabId, next);
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recording as the TAM browses: each tab's log, read again a moment after it grows, adds its pages
+// and actions to the site's recording (chrome.storage.local, this browser only). Run tabs never do.
+
+const recordTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const recordLogs = new Map<number, LogEntry[]>();
+let recording: Promise<void> = Promise.resolve();
+
+function scheduleRecord(tabId: number, log?: LogEntry[], wait = 2000): void {
+  if (runTabs.has(tabId)) return;
+  if (log) recordLogs.set(tabId, log);
+  // At most every 2 seconds, with the newest log: a page that never goes quiet still gets recorded.
+  if (recordTimers.has(tabId)) return;
+  recordTimers.set(
+    tabId,
+    setTimeout(() => {
+      recordTimers.delete(tabId);
+      const given = recordLogs.get(tabId);
+      recordLogs.delete(tabId);
+      // One write at a time: two tabs on one site must not overwrite each other's pages.
+      recording = recording.then(() => record(tabId, given)).catch(() => undefined);
+    }, wait),
+  );
+}
+
+async function record(tabId: number, given?: LogEntry[]): Promise<void> {
+  if (runTabs.has(tabId)) return;
+  const page = tabPages.get(tabId);
+  const host = page ? hostOf(page) : null;
+  if (!host || !isAllowedUrl(page)) return;
+  const site = siteOf(host);
+  const key = recKey(site);
+  const rec = ((await chrome.storage.local.get(key))[key] ?? null) as Recording | null;
+  if (rec?.paused) return;
+  const log = given ?? (((await chrome.storage.session.get(logKey(tabId)))[logKey(tabId)] ?? []) as LogEntry[]);
+  if (!log.length) return;
+  const next = mergeRecording(rec, recordingOf(log, site), site, Date.now());
+  if (next !== rec) await chrome.storage.local.set({ [key]: next });
+}
+
+/** The TAM's changes to a recording, in the same queue as the recording itself so neither is lost. */
+async function editRecording(site: string, edit: RecEdit): Promise<void> {
+  const key = recKey(site);
+  if ('clear' in edit) {
+    await chrome.storage.local.remove(key);
+    return;
+  }
+  const now = Date.now();
+  const stored = ((await chrome.storage.local.get(key))[key] ?? null) as Recording | null;
+  const rec: Recording = stored ? (JSON.parse(JSON.stringify(stored)) as Recording) : { site, since: now, updated: now, pages: [], actions: [] };
+  if ('paused' in edit) rec.paused = edit.paused || undefined;
+  else if ('page' in edit) {
+    const p = rec.pages.find((x) => x.key === edit.page);
+    if (p) {
+      if (edit.pin !== undefined) p.pin = edit.pin || undefined;
+      if (edit.drop !== undefined) p.drop = edit.drop || undefined;
+    }
+  } else if ('learned' in edit) {
+    const a = rec.actions.find((x) => x.key === edit.action);
+    if (a) {
+      a.target = edit.learned;
+      a.learned = now;
+    }
+  } else {
+    const a = rec.actions.find((x) => x.key === edit.action);
+    if (a) {
+      if (edit.pin !== undefined) a.pin = edit.pin || undefined;
+      if (edit.drop !== undefined) a.drop = edit.drop || undefined;
+    }
+  }
+  const next = JSON.parse(JSON.stringify(rec)) as Recording;
+  // An edit that changes nothing (a button learned again, a pin already set) leaves the time alone.
+  if (stored && sameJson(next, stored)) return;
+  next.updated = now;
+  await chrome.storage.local.set({ [key]: next });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -145,13 +232,31 @@ function scheduleBadge(tabId: number, log?: LogEntry[], wait = 1000): void {
   );
 }
 
+/** The good runs of each site, read once and dropped when they change. */
+const goodRuns = new Map<string, SiteRuns | null>();
+
+async function siteRuns(site: string): Promise<SiteRuns | null> {
+  if (!goodRuns.has(site)) goodRuns.set(site, ((await chrome.storage.local.get(runsKey(site)))[runsKey(site)] ?? null) as SiteRuns | null);
+  return goodRuns.get(site) ?? null;
+}
+
 async function updateBadge(tabId: number, given?: LogEntry[]): Promise<void> {
   try {
+    const waiting = pausedTabs.get(tabId);
+    if (waiting) {
+      await chrome.action.setBadgeText({ tabId, text: '!' });
+      await chrome.action.setTitle({ tabId, title: `Implementation Atomiser: the re-check is waiting for you. ${waiting}` });
+      return;
+    }
     let keys = findingKeys.get(tabId);
     if (given || !keys) {
       const key = logKey(tabId);
       const log = given ?? (((await chrome.storage.session.get(key))[key] ?? []) as LogEntry[]);
-      keys = log.length ? findingsOf(reportsOf(alignNotes(log))).map((f) => f.key) : [];
+      const page = tabPages.get(tabId);
+      const host = page ? hostOf(page) : null;
+      const good = host && !runTabs.has(tabId) ? goodRun(await siteRuns(siteOf(host))) : null;
+      const reports = log.length ? reportsOf(alignNotes(log)) : null;
+      keys = reports ? [...findingsOf(reports), ...liveDifferences(reports, good)].map((f) => f.key) : [];
       findingKeys.set(tabId, keys);
     }
     const sk = seenKey(tabId);
@@ -165,6 +270,22 @@ async function updateBadge(tabId: number, given?: LogEntry[]): Promise<void> {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local') {
+    // A new good run: every tab on that site counts its differences again.
+    for (const key of Object.keys(changes)) {
+      const m = /^runs:(.+)$/.exec(key);
+      if (!m) continue;
+      goodRuns.delete(m[1]);
+      for (const [tabId, page] of tabPages) {
+        const host = hostOf(page);
+        if (host && siteOf(host) === m[1]) {
+          findingKeys.delete(tabId);
+          scheduleBadge(tabId, undefined, 300);
+        }
+      }
+    }
+    return;
+  }
   if (area !== 'session') return;
   for (const key of Object.keys(changes)) {
     const m = /^seen:(\d+)$/.exec(key);
@@ -523,6 +644,35 @@ chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) =
       .then(() => sendResponse(true));
     return true;
   }
+  if (msg.type === 'run-tab') {
+    if (msg.on) runTabs.add(msg.tabId);
+    else runTabs.delete(msg.tabId);
+    void chrome.storage.session.set({ [RUN_TABS_KEY]: [...runTabs] }).then(() => sendResponse(true));
+    return true;
+  }
+  if (msg.type === 'run-pause') {
+    if (msg.text) pausedTabs.set(msg.tabId, msg.text);
+    else pausedTabs.delete(msg.tabId);
+    findingKeys.delete(msg.tabId);
+    void updateBadge(msg.tabId).then(() => sendResponse(true));
+    return true;
+  }
+  if (msg.type === 'rec-edit') {
+    recording = recording.then(() => editRecording(msg.site, msg.edit)).catch(() => undefined);
+    void recording.then(() => sendResponse(true));
+    return true;
+  }
+  if (msg.type === 'record-now') {
+    // Whatever is still waiting to be written first, then the recording.
+    void flushing
+      .then(() => {
+        clearTimeout(recordTimers.get(msg.tabId));
+        recordTimers.delete(msg.tabId);
+        return (recording = recording.then(() => record(msg.tabId)).catch(() => undefined));
+      })
+      .then(() => sendResponse(true));
+    return true;
+  }
   if (msg.type === 'click-test') {
     // Logged at the moment of the click, so it sits above the DY event the click causes.
     const at = Date.now();
@@ -540,6 +690,11 @@ chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) =
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  clearTimeout(recordTimers.get(tabId));
+  recordTimers.delete(tabId);
+  recordLogs.delete(tabId);
+  pausedTabs.delete(tabId);
+  if (runTabs.delete(tabId)) void chrome.storage.session.set({ [RUN_TABS_KEY]: [...runTabs] });
   pending.delete(tabId);
   pendingPatches.delete(tabId);
   tabPages.delete(tabId);
