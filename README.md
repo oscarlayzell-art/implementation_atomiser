@@ -2,8 +2,9 @@
 
 A Chrome side panel for Dynamic Yield TAMs that shows how DY runs on a customer site.
 
-This is milestone 3: **Setup**, **Context**, **Events**, **API calls**, **Experiences** and
-**Identity**, six pages of checks, plus the **Log** from the spike. Every check reads the same per-tab log, so the checks run the
+This is milestone 4: a **Home** dashboard for the page in view, a go-live **QA** journey and an
+**Errors** page, on top of six pages of checks (**Setup**, **Context**, **Events**, **API calls**,
+**Experiences** and **Identity**) and the **Log** from the spike. Every check reads the same per-tab log, so the checks run the
 same way on a live tab, an exported log and the test logs. Each check says **as expected**,
 **differs** (with the next step from the check catalogue), **not known yet** or **doesn't apply**.
 There are no severities yet. Checks compare DY with DY: the context with the events and page
@@ -25,7 +26,79 @@ To update, replace the folder's files and click the reload arrow on the extensio
 ## The pages
 
 The rail on the left appears once the panel is watching a page. A green dot on the logo means it
-is watching.
+is watching. A violet dot on a page's icon counts the checks there that differ and that you
+haven't opened yet; the toolbar icon shows their total for the tab. A dot says where to look, not
+how bad it is: it clears when you open the page, and comes back for a new finding (a new error,
+say), not for the same one again. The eye at the foot of the rail masks IDs (below).
+
+**Home** is the dashboard for the page load shown. A header of facts: the page, the section ID and
+data centre, the page type DY was told and when, the setup found, and counts of events, API calls
+and errors on this load. Then five answers, each opening the page that explains it:
+
+- **Is DY installed?** Both scripts loaded, how long each took, where the snippet sits.
+- **Does DY know this page?** The context type, with its SKU or the cart's size.
+- **Is it tracking?** Page views and events on this load.
+- **Is it personalising?** Campaigns served by the script, by Choose in the browser, or chosen on
+  the customer's server; or every Choose came back NO_DECISION.
+- **Is anything broken?** Errors from DY's code, DY requests that failed or were blocked, or a
+  page Content Security Policy that blocks DY.
+
+Each answer shows the first check that differs (the catalogue's High-confidence checks first),
+else what it rests on. Below them, what this page type is checked for: on a product page the
+first Add to Cart against the page's SKU, its value and where the product sits in the category
+map; on a category page the path DY got; on a cart page the cart context against Sync Cart and the
+adds in this visit; on the home page its context, page view and campaigns. A Purchase leads
+whenever one fires: value, currency, cart lines and transaction ID, each checked DY against DY.
+Last, `_dyid` against `_dyid_server`, the time it has left, and whether the server set it on this
+load.
+
+**QA** is the go-live journey. Clear the site's cookies in Chrome, click **Start the QA journey**,
+then browse: the home page, a category, a product you add to the cart, the cart, a test order and a
+login. It watches only: you browse and place the test order yourself. Eight steps tick as the
+tool sees each pass, and only what happens after the start counts:
+
+- **Home, Category, Product, Cart, Confirmation, Login or signup:** the context, events and
+  checks each of those pages is judged by on its own page (a product page wants an Add to Cart
+  with the page's SKU and a numeric value; the confirmation wants `purchase-v1` with a
+  `uniqueTransactionId` and cart lines that match what was added).
+- **Identity:** `_dyid_server` set by the server on every page load, Secure, with `_dyid`'s value
+  and about a year to run.
+- **Consent:** `DY.userActiveConsent` set before `api_static.js`, and `_dyid_server` gone after
+  consent is withdrawn in the site's banner.
+
+A step that differs says what, with a link to the page load that showed it. A step that doesn't
+apply (a site without logins, say) can be skipped and leaves the count. **Copy the checklist**
+copies every step and what differs as plain text, for the go-live sign-off. The journey stays with
+the tab until **End the journey**, and its progress shows on Home.
+
+**Errors** is about the page load shown, with counts for the earlier ones in the tab:
+
+- **Errors from DY's code:** `console.error` calls from DY's scripts, and uncaught errors and
+  unhandled rejections whose stack names a DY file. Chrome hides the details of errors in scripts
+  from other hosts unless the host allows it, so those are counted apart: they can't be told from
+  DY's.
+- **DY requests that went wrong:** an error status, a network error, an answer the browser kept
+  from the page (CORS), or a request the page's Content Security Policy blocked. A fetch that
+  failed and the promise rejection it caused are one problem, counted once.
+- **The page's Content Security Policy:** the policy in the page's headers and `<meta>` tags
+  against what DY's docs list: `https://*.dynamicyield.com` in `connect-src`, `script-src` (with
+  `'unsafe-inline'` and `'unsafe-eval'`), `style-src` (with `'unsafe-inline'`) and `img-src` (with
+  `data:`), and the API's host in `connect-src` when the page calls Choose from the browser. A
+  policy that relies on a nonce, a hash or `'strict-dynamic'` is "not known": DY's scripts then
+  need the page's nonce, which only the customer's code can give them.
+- **Engagements waiting:** what DY kept in `_dyrc` or `_dybatch` to send again after a request
+  failed.
+- **Speed:** for the last ten page loads, when each DY script started and how long it took (or
+  that Chrome had it in memory), and when the first Choose went out and how long it took. Timings
+  are shown, not judged.
+
+Each error and failed request has **Copy note**: what was seen, what DY expects, the evidence
+with its time and URL, and the page, for a ticket or an email to the customer.
+
+**Masking** (the eye on the rail, on Home and on Identity) hides the visitor's IDs, DY cookie
+values, CUIDs, order numbers and DY's decision and slot IDs wherever the panel shows them, and in
+copied notes, for screen sharing on customer calls. It stays on until you turn it off. The
+exported log is never masked: it is the evidence.
 
 **Setup** is about the page load shown (the newest one the watcher saw start):
 
@@ -36,7 +109,7 @@ is watching.
   don't count against it. Anywhere in the head works; higher is better.
 - **How it loads:** both scripts found and loaded; in the head; preconnects for `cdn`, `st` and
   `rcom` above the scripts; the context set before `api_dynamic.js` runs; plain script tags, not
-  `async` or `defer`; in the page's own code, not added by a tag manager (one anywhere on the
+  `async` or `defer`; in the page's HTML, not added by a script such as a tag manager (one anywhere on the
   stack counts, such as Google Tag Manager running a custom HTML tag, named with its container
   ID); each script once with one section ID, naming who added each copy and whether every copy
   ran; `DY` and `DYO` on the page once DY's scripts have run (a tag manager can add them after
@@ -49,10 +122,14 @@ is watching.
 - **During this load:** when the page set the context, when DY's scripts ran, each uia page view
   and each Add to Cart, Sync Cart or Purchase, in ms from the page start. Then whether the context
   was set before `api_dynamic.js` ran, by the page and not as an `OTHER` from DY (or to nothing,
-  such as a tag manager's empty variable), and once while the page loaded. DY's script reads the
+  such as a tag manager's empty variable; nor emptied later, so that DY's next page view carried
+  `OTHER`), and once while the page loaded. DY's script reads the
   context when it runs, so values the page replaced before then are no switch: DY reads only the
   last, and the format checks judge only what DY read. A change after the page loaded (a mini
-  cart, a single-page route) is fine and listed: DY counts each change as a page view. On a
+  cart, a single-page route) is fine and listed: DY counts each change as a page view. But a
+  change within 2 s of the one before, with no click of yours between, differs: no visitor moves
+  that fast, so something set the context again (often a placeholder such as OTHER, then the real
+  one), and DY counted a page view for each. On a
   single-page site, the context should change within 2 s of each new URL: a later change is
   named with how late it came, and a URL the page left (or the log ends on) within those 2 s
   isn't judged.
@@ -92,7 +169,9 @@ next step, and the raw request. The suggested version 1 events are checked again
 - **Login, Signup, Newsletter, Identify User:** a CUID, without `/` and at most 250 characters,
   and one CUID type across the visit.
 - For every event: the same event sent twice within a second, and requests that never reached DY.
-  Page views: one per page load and per context change. Revenue events: one currency throughout.
+  Page views: one per page load and per context change, never several at once: a page view sent
+  within 2 s of the one before, with no click of yours between, differs, and the page load says
+  how many came in that burst. Revenue events: one currency throughout.
   Custom events are listed with their properties, unchecked.
 
 **API calls** lists the Experience API calls the browser made in the tab (Choose, Engagement and
@@ -255,6 +334,12 @@ It never calls DY or any other API itself. The log lives in Chrome's session sto
 and is cleared when the tab closes or Chrome quits. **Copy log** and **Download log** write JSON
 on your own machine only. The export holds DY cookie values and event data from your browsing, so
 treat it like a HAR file.
+
+Watching has one side effect on the page. The watcher passes the page's `fetch`, XHR and
+`sendBeacon` calls on through its own wrappers, and Chrome then raises no `securitypolicyviolation`
+event for a call the page's Content Security Policy blocks. So while the tool watches, a site's own
+code that listens for that event doesn't hear of those blocks in your browser. That is also why the
+Errors page reads the policy itself, from the page's headers and `<meta>` tags.
 
 The one thing it can do to a page is the **scripted click test**, and only when you press
 its button. Click something on the page yourself (such as Add to basket), then press **Repeat it

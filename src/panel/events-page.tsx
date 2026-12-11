@@ -2,9 +2,9 @@
 // against DY's schema and DY's other signals, from src/checks/events.ts.
 
 import { useMemo, useState } from 'preact/hooks';
-import { eventsReport, type EventGroup, type EventRow, type EventStatus, type PropRow } from '../checks/events.ts';
+import { eventsReport, type EventGroup, type EventRow, type EventsReport, type EventStatus, type PropRow } from '../checks/events.ts';
 import type { LogEntry } from '../shared/log.ts';
-import { CheckRow, PageHeader, StatusIcon } from './parts.tsx';
+import { CheckRow, CopyNote, PageHeader, StatusIcon, useMask } from './parts.tsx';
 import { clock, detailText } from './view.ts';
 
 type EventFilter = 'all' | 'dpx' | 'uia' | 'differs';
@@ -20,8 +20,8 @@ function shows(r: EventRow, f: EventFilter): boolean {
   return f === 'all' || (f === 'differs' ? r.status === 'differs' : r.source === f);
 }
 
-export function EventsPage({ log, onClear }: { log: LogEntry[]; onClear: () => void }) {
-  const r = useMemo(() => eventsReport(log), [log]);
+export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?: EventsReport; onClear: () => void }) {
+  const r = useMemo(() => report ?? eventsReport(log), [report, log]);
   const [filter, setFilter] = useState<EventFilter>('all');
   const [open, setOpen] = useState<Set<string>>(new Set());
   const counts: Record<EventFilter, number> = { all: r.counts.all, dpx: r.counts.dpx, uia: r.counts.uia, differs: r.counts.differs };
@@ -115,6 +115,7 @@ function Group({ g, rows, open, onToggle }: { g: EventGroup; rows: EventRow[]; o
 const STATUS_TEXT: Record<EventStatus, string> = { ok: 'as expected', differs: 'differs', custom: 'custom', unknown: 'not checked' };
 
 function Row({ row, open, onToggle }: { row: EventRow; open: boolean; onToggle: () => void }) {
+  const mask = useMask();
   return (
     <li class="ev-row-wrap">
       <button type="button" class="ev-row" aria-expanded={open} onClick={onToggle}>
@@ -124,7 +125,7 @@ function Row({ row, open, onToggle }: { row: EventRow; open: boolean; onToggle: 
           <span class="ev-title">{row.label ?? row.name}</span>
           <span class="ev-summary dsi-mono">
             <time class="ev-time-inline">{clock(row.t)} · </time>
-            {row.summary}
+            {mask.text(row.summary)}
           </span>
         </span>
         <span class={`ev-status ev-status--${row.status}`}>
@@ -139,6 +140,10 @@ function Row({ row, open, onToggle }: { row: EventRow; open: boolean; onToggle: 
 
 function Detail({ row }: { row: EventRow }) {
   const [raw, setRaw] = useState(false);
+  const mask = useMask();
+  const evidence = { t: row.t, url: row.entry.url, what: `${row.label ?? row.name} (${row.source})` };
+  // The properties that differ make one note; each check below has its own.
+  const differs = row.props.filter((p) => p.status === 'differs');
   // The table's next step sits under the table; each check below it carries its own.
   const firstFix = row.props.find((x) => x.status === 'differs' && x.fix);
   return (
@@ -186,28 +191,42 @@ function Detail({ row }: { row: EventRow }) {
           <span class="dsi-label">Next step</span> {firstFix.fix}
         </p>
       )}
+      {differs.length > 0 && (
+        <p class="ev-copy">
+          <CopyNote
+            c={{
+              label: `${row.label ?? row.name} in DY’s format`,
+              status: 'differs',
+              detail: differs.map((p) => `${p.key} was sent as ${p.sent}: ${p.check}`).join('; '),
+              fix: firstFix?.fix,
+            }}
+            evidence={evidence}
+          />
+        </p>
+      )}
       {row.checks.length > 0 && (
         <ul class="checks checks--bare">
           {row.checks.map((c, i) => (
-            <CheckRow key={`${c.id}:${i}`} c={c} />
+            <CheckRow key={`${c.id}:${i}`} c={c} evidence={evidence} />
           ))}
         </ul>
       )}
       <button type="button" class="link" aria-expanded={raw} onClick={() => setRaw(!raw)}>
         {raw ? 'Hide' : 'Show'} raw {row.source} request
       </button>
-      {raw && <pre class="dsi-code ev-raw">{detailText(row.entry)}</pre>}
+      {raw && <pre class="dsi-code ev-raw">{detailText(mask.json(row.entry))}</pre>}
     </div>
   );
 }
 
 function Prop({ p }: { p: PropRow }) {
+  const mask = useMask();
   return (
     <tr class={p.sub ? 'prop--sub' : undefined}>
       <th scope="row" class="dsi-mono">
         {p.key}
       </th>
-      <td class={`dsi-mono${p.status === 'differs' ? ' differs-ink' : ''}`}>{p.sent}</td>
+      <td class={`dsi-mono${p.status === 'differs' ? ' differs-ink' : ''}`}>{mask.on && (p.key === 'cuid' || p.key === 'uniqueTransactionId') ? mask.id(p.sent) : mask.text(p.sent)}</td>
       <td>
         {p.status ? (
           <span class={`inline-check inline-check--${p.status}`}>

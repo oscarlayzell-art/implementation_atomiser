@@ -277,6 +277,11 @@ export function summarize(e: LogEntry, now = Date.now()): Summary {
 }
 
 
+const cut = (s: string, max: number): string => {
+  const t = s.replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+};
+
 function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
   const d = obj(data) ?? {};
   const by = Array.isArray(d.by) && d.by.length ? callerLabel(String(d.by[0]), pageUrl) : undefined;
@@ -332,6 +337,28 @@ function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
     case 'fetch-response':
     case 'xhr-response': return { tag: 'response', style: 'plain', text: describeResponse(d), sub: `${String(d.status)} from ${hostOf(String(d.url))}${d.ms !== undefined ? ` in ${String(d.ms)} ms` : ''}` };
     case 'fetch-error': return { tag: 'fetch', style: 'plain', text: `Failed: ${String(d.error)}` };
+    case 'console': {
+      const frames = Array.isArray(d.frames) ? d.frames.map(String) : [];
+      return {
+        tag: d.level === 'warn' ? 'warning' : 'error',
+        style: 'plain',
+        text: `console.${d.level === 'warn' ? 'warn' : 'error'} from DY’s code: ${cut(String(d.message ?? ''), 140)}`,
+        sub: d.by === 'text' ? 'Names DY; no DY script on its stack' : frames.length ? fileOf(frames[0]) : undefined,
+      };
+    }
+    case 'page-error':
+      return d.hidden
+        ? { tag: 'error', style: 'plain', text: 'An error in a script from another host, its details hidden by Chrome' }
+        : { tag: 'error', style: 'plain', text: `${d.rejection ? 'Unhandled promise rejection' : 'Uncaught error'} in DY’s code: ${cut(String(d.message ?? ''), 140)}`, sub: d.file ? fileOf(String(d.file)) : undefined };
+    case 'csp': {
+      const blocked = String(d.blocked ?? '');
+      return {
+        tag: 'CSP',
+        style: 'plain',
+        text: `${d.disposition === 'report' ? 'Would be blocked' : 'Blocked'} by the page’s Content Security Policy: ${hostOf(blocked)}${pathOf(blocked)}`,
+        sub: d.directive ? String(d.directive) : undefined,
+      };
+    }
     case 'cookie-write': return { tag: 'cookie', style: 'plain', text: `Script wrote ${String(d.raw).split(';')[0].split('=')[0]}`, sub: by ?? String(d.raw).slice(0, 120) };
     case 'url-change': return { tag: 'url', style: 'plain', text: `URL changed (${String(d.how)})`, sub: String(d.url) };
     case 'dom-ready': return { tag: 'page', style: 'plain', text: 'DOM ready' };

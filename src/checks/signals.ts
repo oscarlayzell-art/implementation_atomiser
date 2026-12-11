@@ -219,6 +219,42 @@ export function eventOrder(views: TabViews, groups: PageGroup[], group: PageGrou
   return { status: 'ok', detail, spare };
 }
 
+/**
+ * Page views closer together than this, with no click of the visitor's between them, came from
+ * one moment of the page, not from the visitor moving on: a burst. DY counts every one, so a page
+ * that sets its context again (a placeholder such as OTHER, then the real one) counts several.
+ */
+export const BURST_MS = 2000;
+
+export const FIX_BURST = 'Set the context once per page or route, with its final value: DY counts every change as a page view, a placeholder such as OTHER included';
+
+/** Whether the visitor clicked on this load after one moment and up to another (browser times). */
+export function clickedBetween(group: PageGroup, from: number, to: number): boolean {
+  return group.entries.some((n) => n.k === 'note' && n.kind === 'user-click' && n.t > from && n.t <= to);
+}
+
+/** Runs of two or more items, each within BURST_MS of the one before with no click between. */
+export function burstsOf<T>(group: PageGroup, items: T[], timeOf: (x: T) => number): T[][] {
+  const out: T[][] = [];
+  let run: T[] = [];
+  for (const x of items) {
+    const prev = run.at(-1);
+    if (prev !== undefined && timeOf(x) - timeOf(prev) <= BURST_MS && !clickedBetween(group, timeOf(prev), timeOf(x))) run.push(x);
+    else {
+      if (run.length > 1) out.push(run);
+      run = [x];
+    }
+  }
+  if (run.length > 1) out.push(run);
+  return out;
+}
+
+/** "HOMEPAGE, OTHER and HOMEPAGE". */
+export function ctxList(list: Array<Ctx | null>): string {
+  const names = list.map(ctxShort);
+  return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
 /** The uia page views of a load, with the context each carried. */
 export function pageViews(group: PageGroup): PageView[] {
   const { rel } = clockOf(group);

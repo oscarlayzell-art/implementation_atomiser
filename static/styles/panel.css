@@ -419,3 +419,95 @@ button { font: inherit; }
 .dsi-table.api-table.stored-table thead th { overflow-wrap: normal; }
 .stored .api-foot .link { white-space: nowrap; flex-shrink: 0; }
 .stored .api-raw .stored-value { white-space: pre-wrap; word-break: break-all; }
+
+/* ---- Milestone 4: dashboard, QA journey, errors and speed, copy notes, masking, alert dots ---- */
+/* Rail: a dot where a page has findings not opened yet (where to look, not how bad), and the mask. */
+.rail-icon { position: relative; display: inline-flex; }
+.rail-dot { position: absolute; top: -3px; right: -5px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+  border: 2px solid #0a0c0a; }
+.rail-qa { font-size: 10px; color: var(--accent); }
+.rail-rule { width: 32px; height: 1px; margin: 6px 0; flex: none; background: var(--line); }
+.rail-mask { margin-top: 10px; }
+.mask-btn[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: rgba(165, 163, 255, 0.1); }
+.btn.mask svg { flex: none; }
+
+/* Copy note: small, beside the next step. */
+.copy-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line-strong);
+  background: var(--surface-raised); color: var(--ink-2); font-size: 11.5px; line-height: 16px; cursor: pointer; }
+.copy-btn:hover { color: var(--ink); border-color: var(--accent); }
+.copy-btn svg { flex: none; }
+.check-copy { margin: 0 0 8px 20px; }
+.result-copy { padding-left: 18px; margin-top: 2px; }
+.ev-copy { margin: 0; }
+
+/* Dashboard header, as in the approved mockup. */
+.dash-head { display: flex; flex-direction: column; gap: 12px; }
+.dash-site { display: flex; align-items: center; gap: 10px; }
+.dash-initial { width: 30px; height: 30px; flex: none; border-radius: 8px; background: var(--surface-raised); border: 1px solid var(--line-strong);
+  display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; }
+.dash-site .dsi-live { flex: none; }
+.fact-link { align-items: center; text-decoration: none; }
+.fact-link svg { color: var(--accent); }
+.fact-link:hover { border-color: var(--accent); }
+.dash-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.dash-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.tile { padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tile-value { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.tile-line { display: flex; align-items: center; gap: 6px; }
+.tile-sub { font-size: 11.5px; color: var(--ink-3); }
+.count-value { font-size: 22px; font-weight: 500; line-height: 1.1; }
+
+/* At a glance: one large line per question. */
+.answers { gap: 8px; }
+.answer { width: 100%; font: inherit; text-align: left; cursor: pointer; }
+.answer-q { font-size: 11.5px; color: var(--ink-3); }
+.answer .dsi-card__answer { overflow-wrap: anywhere; }
+.answer .dsi-card__detail { overflow-wrap: anywhere; }
+.dash-id { font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.dash-table .dash-value { overflow-wrap: anywhere; color: var(--ink); }
+.dash-table .dash-note { font-size: 11.5px; }
+.dash-table .inline-check { font-size: 12px; }
+.dash-foot { text-align: center; padding-top: 4px; }
+
+/* The QA strip on the dashboard, and the QA page. */
+.qa-strip { display: grid; grid-template-columns: auto 1fr auto; grid-template-rows: auto auto; align-items: center; column-gap: 10px; row-gap: 6px;
+  width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(165, 163, 255, 0.35); background: rgba(165, 163, 255, 0.08);
+  color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.qa-strip .dsi-card__chevron { grid-row: 1 / span 2; grid-column: 3; }
+.qa-strip-text { font-size: 12.5px; }
+.qa-strip .qa-bar { grid-column: 1 / span 2; }
+.qa-bar { height: 4px; border-radius: 2px; background: var(--line-strong); overflow: hidden; }
+.qa-bar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+.qa-bar--big { height: 6px; }
+.qa-start { gap: 10px; align-items: flex-start; }
+.qa-steps { list-style: none; margin: 0; padding: 4px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.qa-step + .qa-step { border-top: 1px solid var(--line); }
+.qa-step-head { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 9px 0; border: 0; background: none; color: inherit;
+  font: inherit; text-align: left; cursor: pointer; }
+.qa-steps--preview .qa-step-head { cursor: default; }
+.qa-step-head .status-icon { margin-top: 2px; }
+.qa-todo { flex: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; border: 1.5px solid var(--ink-3); }
+.qa-step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.qa-step-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; }
+.qa-step-word { font-size: 11px; font-weight: 500; color: var(--ink-3); }
+.qa-step--ok .qa-step-word { color: #8fe3b0; }
+.qa-step--differs .qa-step-word { color: #ffc27a; }
+.qa-step-text { font-size: 12px; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
+.qa-step--na .qa-step-title, .qa-step--na .qa-step-text { color: var(--ink-3); }
+.qa-step-detail { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 0 0 10px 24px; }
+.qa-step-detail .checks { align-self: stretch; }
+.qa-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Errors and speed. */
+.err-list { list-style: none; margin: 0; padding: 4px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.err { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 9px 0; }
+.err + .err { border-top: 1px solid var(--line); }
+.err-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+.err-what { font-size: 12px; color: var(--ink); }
+.err-text { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }
+.err-url { margin: 0; font-size: 11px; overflow-wrap: anywhere; }
+.speed-head { display: flex; align-items: baseline; gap: 8px; width: 100%; }
+.speed-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 11.5px; color: var(--ink); }
+.speed-time { flex-shrink: 0; font-size: 11px; }
+.speed-bits { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; color: var(--ink); }
+.speed-bit, .nw { white-space: nowrap; }

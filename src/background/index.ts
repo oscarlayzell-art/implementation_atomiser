@@ -2,15 +2,20 @@
 // log in session storage, and carries messages between the panel and the page.
 // It never calls DY or any other API itself.
 
+import { findingsOf, reportsOf } from '../checks/findings.ts';
+import { keepForDy } from '../checks/csp.ts';
 import { API_KINDS, compactApiNote } from '../shared/api.ts';
 import { CookieFilter } from '../shared/cookies.ts';
 import { decodeRequestBody, parseSetCookie, queryParams, requestBodyText, type WebRequestBody } from '../shared/decode.ts';
 import { classifyDyUrl, isDyHostPattern, isDyName } from '../shared/dy.ts';
 import { hash53 } from '../shared/hash.ts';
 import {
+  alignNotes,
   appendEntries,
   logKey,
   patchEntry,
+  qaKey,
+  seenKey,
   type CookieInfo,
   type LogEntry,
 } from '../shared/log.ts';
@@ -110,8 +115,62 @@ async function flush(): Promise<void> {
       next = next.slice(Math.floor(next.length / 2));
       await chrome.storage.session.set({ [key]: next }).catch(() => undefined);
     }
+    scheduleBadge(tabId, next);
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The toolbar count: findings in a tab's log that the TAM hasn't opened in the panel yet. It says
+// where to look, not how bad it is, so it uses the accent colour, never red or amber.
+
+/** The latest finding keys per tab, so a change to the opened list needn't run the checks again. */
+const findingKeys = new Map<number, string[]>();
+const badgeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const badgeLogs = new Map<number, LogEntry[]>();
+
+void chrome.action.setBadgeBackgroundColor({ color: '#A5A3FF' }).catch(() => undefined);
+void chrome.action.setBadgeTextColor?.({ color: '#0E100E' })?.catch(() => undefined);
+
+function scheduleBadge(tabId: number, log?: LogEntry[], wait = 1000): void {
+  if (log) badgeLogs.set(tabId, log);
+  clearTimeout(badgeTimers.get(tabId));
+  badgeTimers.set(
+    tabId,
+    setTimeout(() => {
+      badgeTimers.delete(tabId);
+      const given = badgeLogs.get(tabId);
+      badgeLogs.delete(tabId);
+      void updateBadge(tabId, given);
+    }, wait),
+  );
+}
+
+async function updateBadge(tabId: number, given?: LogEntry[]): Promise<void> {
+  try {
+    let keys = findingKeys.get(tabId);
+    if (given || !keys) {
+      const key = logKey(tabId);
+      const log = given ?? (((await chrome.storage.session.get(key))[key] ?? []) as LogEntry[]);
+      keys = log.length ? findingsOf(reportsOf(alignNotes(log))).map((f) => f.key) : [];
+      findingKeys.set(tabId, keys);
+    }
+    const sk = seenKey(tabId);
+    const seen = new Set(((await chrome.storage.session.get(sk))[sk] ?? []) as string[]);
+    const n = keys.filter((k) => !seen.has(k)).length;
+    await chrome.action.setBadgeText({ tabId, text: n ? String(Math.min(n, 99)) : '' });
+    await chrome.action.setTitle({ tabId, title: n ? `Implementation Atomiser: ${n} new ${n === 1 ? 'finding' : 'findings'} on this tab` : 'Implementation Atomiser' });
+  } catch {
+    // The tab closed meanwhile.
+  }
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session') return;
+  for (const key of Object.keys(changes)) {
+    const m = /^seen:(\d+)$/.exec(key);
+    if (m) scheduleBadge(Number(m[1]), undefined, 150);
+  }
+});
 
 // ---------------------------------------------------------------------------------------------
 // The toolbar button opens the panel and tells it which tab to inspect.
@@ -315,6 +374,11 @@ chrome.webRequest.onHeadersReceived.addListener(
       await ready;
       const page = watchedPage(details.tabId, details.initiator);
       if (!page && !(details.type === 'main_frame' && isAllowedUrl(details.url))) return;
+      if (details.type === 'main_frame' && details.tabId >= 0 && isAllowedUrl(details.url)) {
+        // The page's security policy, for the Errors page: Chrome tells no extension what it blocks.
+        const policies = (name: string) => headerValues(details.responseHeaders, name).flatMap(keepForDy);
+        patch(details.tabId, details.requestId, { csp: { enforce: policies('content-security-policy'), report: policies('content-security-policy-report-only') } });
+      }
       const cookies = headerValues(details.responseHeaders, 'set-cookie')
         .flatMap((v) => v.split('\n'))
         .map(parseSetCookie)
@@ -452,7 +516,11 @@ chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) =
   if (msg.type === 'clear') {
     pending.delete(msg.tabId);
     pendingPatches.delete(msg.tabId);
-    void chrome.storage.session.remove(logKey(msg.tabId)).then(() => sendResponse(true));
+    findingKeys.set(msg.tabId, []);
+    void chrome.storage.session
+      .remove([logKey(msg.tabId), seenKey(msg.tabId)])
+      .then(() => updateBadge(msg.tabId))
+      .then(() => sendResponse(true));
     return true;
   }
   if (msg.type === 'click-test') {
@@ -477,6 +545,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabPages.delete(tabId);
   lastPageRequest.delete(tabId);
   cookieFilters.delete(tabId);
+  findingKeys.delete(tabId);
+  badgeLogs.delete(tabId);
+  clearTimeout(badgeTimers.get(tabId));
+  badgeTimers.delete(tabId);
   saveTabPages();
-  void chrome.storage.session.remove(logKey(tabId));
+  void chrome.storage.session.remove([logKey(tabId), seenKey(tabId), qaKey(tabId)]);
 });

@@ -11,8 +11,8 @@ import { TypeName } from './api-page.tsx';
 import { Led, PageHeader, Section } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
-export function ExperiencesPage({ log }: { log: LogEntry[] }) {
-  const r = useMemo(() => experiencesReport(log), [log]);
+export function ExperiencesPage({ log, report }: { log: LogEntry[]; report?: ExperiencesReport }) {
+  const r = useMemo(() => report ?? experiencesReport(log), [report, log]);
   const latest = r.loads[0];
   const host = latest?.url ? hostOf(latest.url) : null;
   return (

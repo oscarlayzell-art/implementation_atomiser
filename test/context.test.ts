@@ -283,3 +283,52 @@ test("the page's breadcrumb and language are kept for reference only", () => {
   assert.deepEqual(r.reference, { breadcrumb: ['Home', 'Men', 'Jackets'], lang: 'en-GB', lng: null });
   assert.ok(!r.signals.some((c) => /breadcrumb/i.test(c.detail)), 'no verdict from page facts');
 });
+
+// A home page that sends HOMEPAGE, then OTHER, then HOMEPAGE again, a second after it loaded, with no click.
+const HOME = { type: 'HOMEPAGE' };
+const OTHER = { type: 'OTHER' };
+const flipFlop = (click?: number): LogEntry[] => {
+  const url = `${SITE}/`;
+  const set = (ms: number, value: unknown) => (t0: number) => note(t0 + ms, 'context', { value, by: [`${SITE}/app.js:1:500`] }, url);
+  return load({ contextValue: HOME, url, extra: [set(1200, OTHER), set(1700, HOME), ...(click ? [(t0: number) => note(t0 + click, 'user-click', { selector: '#x', tag: 'a', text: 'x' }, url)] : [])] })
+    .filter((e) => !(e.k === 'dy' && e.kind === 'pageview' && !e.body))
+    .concat([uia(T0 + 1000, HOME, url), uia(T0 + 1250, OTHER, url), uia(T0 + 1750, HOME, url)]);
+};
+
+test('a context set again moments later, with no click, is a burst DY counts as page views', () => {
+  const steady = find(contextReport(flipFlop()), 'context.steady');
+  assert.equal(steady?.status, 'differs');
+  assert.equal(steady?.detail, 'HOMEPAGE at +20 ms, then OTHER at +1.20 s, then HOMEPAGE at +1.70 s: 2 changes within 1.7 s, with no click between. DY counts each change as a page view.');
+  assert.match(steady!.fix!, /^Set the context once per page or route/);
+});
+
+test('a change the visitor clicked for is no burst', () => {
+  // A click just before OTHER: OTHER is the visitor's move, but HOMEPAGE half a second later isn't.
+  const steady = find(contextReport(flipFlop(1150)), 'context.steady');
+  assert.equal(steady?.status, 'differs');
+  assert.equal(steady?.detail, 'OTHER at +1.20 s, then HOMEPAGE at +1.70 s: a change within 500 ms, with no click between. DY counts each change as a page view.');
+  // Changes seconds apart are page views of their own.
+  const r = contextReport(one({
+    extra: [(t0) => note(t0 + 9000, 'context', { value: { type: 'CART', data: ['SKU-1'] }, by: [`${SITE}/p/sku-1:80:3`] }, `${SITE}/p/sku-1`),
+      (t0) => note(t0 + 12000, 'context', { value: PRODUCT, by: [`${SITE}/p/sku-1:80:3`] }, `${SITE}/p/sku-1`)],
+  }));
+  assert.equal(find(r, 'context.steady')?.status, 'ok');
+});
+
+test('a context the page empties, so that DY sends OTHER, differs', () => {
+  const url = `${SITE}/`;
+  const log = load({ contextValue: { type: 'HOMEPAGE' }, url, extra: [
+    (t0) => note(t0 + 1500, 'context-changed', { how: 'seen', since: t0 + 1400 }, url),
+    (t0) => note(t0 + 1620, 'context-changed', { value: { data: [], type: 'OTHER' }, how: 'seen', since: t0 + 1500 }, url),
+    (t0) => note(t0 + 1900, 'context-changed', { value: { type: 'HOMEPAGE' }, how: 'seen', since: t0 + 1800 }, url),
+  ] })
+    .filter((e) => !(e.k === 'dy' && e.kind === 'pageview' && !e.body))
+    .concat([uia(T0 + 200, { type: 'HOMEPAGE' }, url), uia(T0 + 1650, { type: 'OTHER', data: [] }, url), uia(T0 + 1920, { type: 'HOMEPAGE' }, url)]);
+  const own = find(contextReport(log), 'context.own');
+  assert.equal(own?.status, 'differs');
+  assert.equal(own?.detail, 'The page emptied the context at +1.50 s, and the page view DY sent at +1.65 s carried OTHER: DY uses OTHER when it finds no context.');
+  assert.match(own!.fix!, /^Replace the context with the next one in a single step/);
+  // An OTHER the page sets itself, its caller seen, is the page's own.
+  const own2 = find(contextReport(one({ ctx: { type: 'OTHER' }, url })), 'context.own');
+  assert.equal(own2?.status, 'ok');
+});

@@ -4,11 +4,11 @@
 // take the same customer ID. Values are compared with DY's other signals, never with the page.
 // Each fix is the check catalogue's "Next step" (plan doc, tab 2).
 
-import { groupByPage, sentFromUrl, type DyRequestEntry, type LogEntry } from '../shared/log.ts';
+import { groupByPage, sentFromUrl, type DyRequestEntry, type LogEntry, type PageGroup } from '../shared/log.ts';
 import { formatGap, formatOffset } from '../shared/text.ts';
 import { formatChecks } from './context.ts';
 import { clockOf, isFullLoad, notesOf } from './setup.ts';
-import { ctxData, ctxMoments, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type EventOrder } from './signals.ts';
+import { BURST_MS, burstsOf, clickedBetween, ctxData, ctxList, FIX_BURST, ctxMoments, ctxShort, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type EventOrder, type PageView } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 const FIX_NUMBERS = 'Send numbers without quotes';
@@ -25,6 +25,7 @@ const FIX_SYNC = 'Fire sync-cart-v1 on every page load';
 const FIX_TWICE = 'Look for a duplicate listener or a second tag';
 const FIX_CUID = 'Send the CUID, with one CUID type across the section';
 const FIX_VIEWS = 'Check the scripts load once per page, and the context changes once per route';
+const FIX_RELOAD = 'Find what loads the page again right after it loaded (a reload or a redirect in the page’s code), and let DY’s script run only on the page the visitor stays on';
 
 /** The same event again within this time is counted as sent twice. */
 const TWICE_MS = 1000;
@@ -328,6 +329,11 @@ function summaryOf(kind: Kind | null, p: Record<string, unknown> | null): string
   return rest.length ? rest.slice(0, 4).map((k) => `${k} ${typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k])}`).join(' · ').slice(0, 160) : 'No properties';
 }
 
+/** Chrome loaded this page out of sight, ahead of a click (prerender). */
+function prerendered(group: PageGroup): boolean {
+  return notesOf(group.entries, 'start').some((n) => dataOf(n.data).prerendering === true);
+}
+
 export function eventsReport(log: LogEntry[]): EventsReport {
   const groups = groupByPage(log);
   const dpxAll = log.filter(isDpx).sort((a, b) => a.t - b.t);
@@ -341,6 +347,8 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   const syncLoads: Array<{ group: EventGroup; has: boolean }> = [];
   const allViews = tabViews(groups);
   const orders: EventOrder[] = [];
+  // The last page view of the page load before, to spot a page that loaded itself again at once.
+  let before: { view: PageView; group: PageGroup } | null = null;
 
   for (const group of groups) {
     const dpx = group.entries.filter(isDpx);
@@ -350,10 +358,39 @@ export function eventsReport(log: LogEntry[]): EventsReport {
     const moments = ctxMoments(group);
     const views = pageViews(group);
     const rows: EventRow[] = [];
+    // Page views that came in a burst: each after the first, and the run it belongs to.
+    const bursts = burstsOf(group, views, (v) => v.e.t);
+    const inBurst = new Map<PageView, { prev: PageView; run: PageView[] }>();
+    for (const run of bursts) run.forEach((v, i) => i && inBurst.set(v, { prev: run[i - 1], run }));
+    // This load began right after the last load's page view, with no click of the visitor's: the
+    // page loaded itself again (a reload or a script's redirect), and DY counted both. A page Chrome
+    // loaded ahead of a click isn't judged: its page view came before the visitor chose it.
+    const reload = (() => {
+      const prev = before;
+      const first = views[0];
+      if (!prev || !first || !group.page || !isFullLoad(group) || group.page.speculative || prerendered(group)) return null;
+      const gap = group.page.t - prev.view.e.t;
+      if (gap < 0 || gap > BURST_MS) return null;
+      const from = prev.view.e.t - BURST_MS;
+      if (clickedBetween(prev.group, from, first.e.t) || clickedBetween(group, from, first.e.t)) return null;
+      return { prev: prev.view, gap };
+    })();
+    if (isFullLoad(group) && views.length) before = { view: views.at(-1)!, group };
+    else if (isFullLoad(group)) before = null;
 
     for (const v of views) {
       const ctx = v.ctx;
       const checks: Check[] = [];
+      const burst = inBurst.get(v);
+      if (reload && v === views[0]) {
+        checks.push(check('event.burst', 'One page view at a time', 'differs',
+          `Sent ${formatGap(v.e.t - reload.prev.e.t)} after the page before sent its own (${ctxShort(reload.prev.ctx)}): this page loaded ${formatGap(reload.gap)} after that, with no click between, so the page loaded itself again and DY counted both.`, FIX_RELOAD));
+      }
+      if (burst) {
+        const span = burst.run.at(-1)!.e.t - burst.run[0].e.t;
+        checks.push(check('event.burst', 'One page view at a time', 'differs',
+          `Sent ${formatGap(v.e.t - burst.prev.e.t)} after the page view before it (${ctxShort(burst.prev.ctx)}), with no click between: one of ${burst.run.length} page views in ${formatGap(span)}. DY counts each one.`, FIX_BURST));
+      }
       const props = ctx ? keyRows(ctx.raw) : [];
       if (ctx) {
         // Each format check sits on the property it is about.
@@ -409,7 +446,7 @@ export function eventsReport(log: LogEntry[]): EventsReport {
             const never = [...new Set(items.map((x) => x.productId).filter((x): x is string => !!x && !skus.has(x)))];
             checks.push(!adds && !listed ? check('event.skus', label, 'unknown', 'No Add to Cart in this visit to compare with.')
               : never.length ? check('event.skus', label, 'differs', `${list(never)} ${never.length === 1 ? 'is' : 'are'} in the cart, but no Add to Cart in this visit sent ${never.length === 1 ? 'it' : 'them'}, and no earlier cart listed ${never.length === 1 ? 'it' : 'them'}.`, FIX_SKUS)
-                : check('event.skus', label, 'ok', `All ${plural(items.length, 'SKU')} match an Add to Cart${listed ? ' or an earlier cart' : ''}.`));
+                : check('event.skus', label, 'ok', `${items.length === 1 ? 'The SKU matches' : `All ${plural(items.length, 'SKU')} match`} an Add to Cart${listed ? ' or an earlier cart' : ''}.`));
           }
           if (std.kind === 'purchase') {
             const id = isMissing(p.uniqueTransactionId) || p.uniqueTransactionId === '' ? null : String(p.uniqueTransactionId);
@@ -444,13 +481,30 @@ export function eventsReport(log: LogEntry[]): EventsReport {
     const ranDy = uia.length > 0 || notesOf(group.entries, 'script-load').some((n) => /\/api_(dynamic|static)\.js/.test(String(dataOf(n.data).src ?? '')));
     // A page request Chrome replaced before it loaded has no page views of its own.
     if (group.page && ranDy && (watched || uia.length)) {
-      const VIEWS = 'One page view per page load and context change';
+      const VIEWS = 'One page view per page load and context change, never several at once';
       const expected = Math.max(1, moments.length);
       const odd = views.filter((x) => x.ctx && moments.length && !moments.some((m) => sameCtx(m.ctx, x.ctx)));
+      const burst = bursts[0];
+      const burstText = burst
+        ? `${plural(burst.length, 'page view')} within ${formatGap(burst.at(-1)!.e.t - burst[0].e.t)} at ${formatOffset(burst[0].at)}, with no click between them: ${ctxList(burst.map((x) => x.ctx))}${bursts.length > 1 ? `, and ${plural(bursts.length - 1, 'more burst')} later` : ''}. DY counts each one.`
+        : '';
+      const reloadText = reload
+        ? `This page load began ${formatGap(reload.gap)} after the page before sent its page view, with no click between: the page loaded itself again, and DY counted a page view on each.`
+        : '';
+      const tooMany = watched && uia.length > expected;
+      const parts = [
+        reloadText,
+        tooMany
+          ? `${plural(uia.length, 'page view')} for ${plural(expected, 'context')} on this page load.${odd.length ? ` The one at ${formatOffset(odd[0].at)} carried ${ctxText(odd[0].ctx)}, which the page never set.` : ''}${burst
+            ? ` ${burst.length === uia.length ? (burst.length === 2 ? 'Both' : `All ${burst.length}`) : `${burst.length} of them`} came within ${formatGap(burst.at(-1)!.e.t - burst[0].e.t)}, with no click between${bursts.length > 1 ? `, and ${plural(bursts.length - 1, 'more burst')} came later` : ''}.`
+            : ''}`
+          : burstText,
+      ].filter(Boolean);
+      const fixes = [reload ? FIX_RELOAD : '', tooMany ? FIX_VIEWS : burst ? FIX_BURST : ''].filter(Boolean);
       loadChecks.push(!uia.length
         ? check('event.views', VIEWS, 'differs', 'No uia page view on this page load.', FIX_VIEWS)
-        : watched && uia.length > expected
-          ? check('event.views', VIEWS, 'differs', `${plural(uia.length, 'page view')} for ${plural(expected, 'context')} on this page load.${odd.length ? ` The one at ${formatOffset(odd[0].at)} carried ${ctxText(odd[0].ctx)}, which the page never set.` : ''}`, FIX_VIEWS)
+        : parts.length
+          ? check('event.views', VIEWS, 'differs', parts.join(' '), fixes.join('. '))
           : check('event.views', VIEWS, 'ok', watched ? `${plural(uia.length, 'page view')}, ${uia.length === 1 ? 'for one context' : `one for each of ${expected} contexts`}.` : `${plural(uia.length, 'page view')}.`));
     }
     const type = (views.filter((x) => x.ctx).at(-1)?.ctx ?? moments.at(-1)?.ctx ?? null)?.type ?? null;

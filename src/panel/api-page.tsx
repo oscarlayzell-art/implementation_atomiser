@@ -3,11 +3,11 @@
 // checks across the visit, then each page load's Choose cards and Engagement rows, newest first.
 
 import { useMemo, useState } from 'preact/hooks';
-import { apiReport, idTail, returnedText, type ApiCall, type ApiLoad, type DyClick, type IdRow, type ServerChoice } from '../checks/api.ts';
+import { apiReport, idTail, returnedText, type ApiCall, type ApiLoad, type ApiReport, type DyClick, type IdRow, type ServerChoice } from '../checks/api.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { lifeLabel, sizeLabel } from '../shared/text.ts';
-import { CheckRow, PageHeader, StatusIcon, type PageId } from './parts.tsx';
+import { CheckRow, PageHeader, StatusIcon, useMask, type PageId } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
 const SETUP_SHORT: Record<ApiLoad['setup'], string> = {
@@ -18,8 +18,8 @@ const SETUP_SHORT: Record<ApiLoad['setup'], string> = {
   'api-only': 'API only',
 };
 
-export function ApiPage({ log, onNavigate }: { log: LogEntry[]; onNavigate: (p: PageId) => void }) {
-  const r = useMemo(() => apiReport(log), [log]);
+export function ApiPage({ log, report, onNavigate }: { log: LogEntry[]; report?: ApiReport; onNavigate: (p: PageId) => void }) {
+  const r = useMemo(() => report ?? apiReport(log), [report, log]);
   const latest = r.loads.at(-1);
   const host = latest?.url ? hostOf(latest.url) : null;
   const watched = r.loads.filter((l) => l.full).length;
@@ -208,11 +208,21 @@ function pretty(text: string | null): string {
   }
 }
 
+/** An answer with its IDs masked: as JSON when it parses, else as text (an answer cut short). */
+function prettyMasked(text: string, json: <T>(v: T) => T): string {
+  try {
+    return JSON.stringify(json(JSON.parse(text)), null, 2);
+  } catch {
+    return json(text);
+  }
+}
+
 function ChooseCard({ call }: { call: ApiCall }) {
   const [open, setOpen] = useState(false);
+  const mask = useMask();
   const what = asked(call);
   const choices = call.answer?.choices ?? [];
-  const requestText = call.entry.body ? (call.entry.body.format === 'json' ? JSON.stringify(call.entry.body.value, null, 2) : call.entry.body.text) : '';
+  const requestText = call.entry.body ? (call.entry.body.format === 'json' ? JSON.stringify(mask.json(call.entry.body.value), null, 2) : mask.text(call.entry.body.text)) : '';
   const size = (call.entry.body?.bytes ?? 0) + (call.answerBytes ?? 0);
   return (
     <section class="api-card" aria-label="Choose call">
@@ -320,7 +330,7 @@ function ChooseCard({ call }: { call: ApiCall }) {
           <h4 class="detail-label">Request</h4>
           <pre class="dsi-code">{requestText || 'No body was read.'}</pre>
           <h4 class="detail-label">Response</h4>
-          <pre class="dsi-code">{call.answerText ? pretty(call.answerText) : 'Not in the log.'}</pre>
+          <pre class="dsi-code">{call.answerText ? (mask.on ? prettyMasked(call.answerText, mask.json) : pretty(call.answerText)) : 'Not in the log.'}</pre>
           {call.answerText && call.answerBytes !== null && call.answerBytes > call.answerText.length && (
             <p class="note">The first {sizeLabel(call.answerText.length)} of {sizeLabel(call.answerBytes)}. The checks read all of it as it arrived.</p>
           )}
@@ -348,6 +358,7 @@ function EngagementCard({ calls }: { calls: ApiCall[] }) {
 
 function EngagementRows({ call }: { call: ApiCall }) {
   const [open, setOpen] = useState(false);
+  const mask = useMask();
   const idIssue = call.idRows.find((r) => r.status === 'differs');
   const rows = call.engagementRows.length ? call.engagementRows : null;
   return (
@@ -379,7 +390,7 @@ function EngagementRows({ call }: { call: ApiCall }) {
       <button type="button" class="link eng-raw-link" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? 'Hide' : 'Show'} request
       </button>
-      {open && <pre class="dsi-code api-raw-one">{call.entry.body ? (call.entry.body.format === 'json' ? JSON.stringify(call.entry.body.value, null, 2) : call.entry.body.text) : 'No body was read.'}</pre>}
+      {open && <pre class="dsi-code api-raw-one">{call.entry.body ? (call.entry.body.format === 'json' ? JSON.stringify(mask.json(call.entry.body.value), null, 2) : mask.text(call.entry.body.text)) : 'No body was read.'}</pre>}
     </div>
   );
 }

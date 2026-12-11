@@ -4,16 +4,18 @@
 // browsing. Rules: the check catalogue (plan doc, tab 2) and dy.dev's Page Context for Web; each
 // fix is the catalogue's "Next step".
 
-import { groupByPage, type LogEntry, type PageGroup } from '../shared/log.ts';
+import { fromPageClock, groupByPage, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatGap, formatMs, formatOffset } from '../shared/text.ts';
 import { clockOf, currentLoad, isFullLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
 import {
+  burstsOf,
   ctxData,
   ctxMoments,
   ctxOf,
   ctxText,
   dpxEvent,
   eventOrder,
+  FIX_BURST,
   FIX_ORDER,
   isDpx,
   loadedAt,
@@ -26,6 +28,7 @@ import {
   tabViews,
   type Ctx,
   type CtxMoment,
+  type PageView,
 } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
@@ -35,6 +38,7 @@ const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before add
 const FIX_SKU_EMPTY = 'Send the SKU of the product added as productId';
 const FIX_CART = 'Build the cart context and Sync Cart from the same cart data';
 const FIX_SPA = 'Set the context on every route change, or enable context detection rules for the section';
+const FIX_CLEARED = 'Replace the context with the next one in a single step: never leave DY.recommendationContext empty, even for a moment between routes';
 const FIX_LNG = 'Use a language and a country code, such as en_GB';
 
 /** Without a load event, a change this soon after the start still counts as during the load. */
@@ -195,6 +199,31 @@ export function formatChecks(c: Ctx): Check[] {
   return out;
 }
 
+/**
+ * Page views that carried OTHER right after the page emptied the context (set it to undefined, or
+ * to something that isn't one): DY uses OTHER when it finds no context, and counts a page view for
+ * it. A change found by looking may have happened any time after the look before, so page views
+ * from then count. An OTHER the page set itself, with its caller seen, is the page's own.
+ */
+export function otherAfterClear(group: PageGroup): Array<{ cleared: number; view: PageView }> {
+  const { rel } = clockOf(group);
+  const notes = group.entries
+    .filter((e): e is NoteEntry => e.k === 'note' && (e.kind === 'context' || e.kind === 'context-changed'))
+    .sort((a, b) => a.t - b.t);
+  const views = pageViews(group);
+  const out: Array<{ cleared: number; view: PageView }> = [];
+  for (const [i, n] of notes.entries()) {
+    const d = dataOf(n.data);
+    if (ctxOf(d.value)) continue;
+    const from = typeof d.since === 'number' ? Math.min(n.t, fromPageClock(n, d.since)) : n.t;
+    // The page's own next context ends the gap.
+    const refill = notes.slice(i + 1).find((x) => ctxOf(dataOf(x.data).value) && setByPage(x) && ctxOf(dataOf(x.data).value)?.type !== 'OTHER');
+    const view = views.find((v) => v.e.t > from && v.e.t - n.t <= ROUTE_MS && (!refill || v.e.t <= refill.t));
+    if (view?.ctx?.type === 'OTHER' && !out.some((x) => x.view === view)) out.push({ cleared: rel(n.t), view });
+  }
+  return out;
+}
+
 function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
   const watched = notesOf(group.entries, 'start').length > 0;
   if (!watched) return [check('context.before', 'Set before the scripts run', 'unknown', "The watcher wasn't running when this page loaded.")];
@@ -225,9 +254,12 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
   const OWN = 'Set by the page, not OTHER from DY';
   const dyOther = moments.find((m) => m.source === 'dy' && m.ctx.type === 'OTHER');
   const firstView = pageViews(group)[0];
+  const cleared = otherAfterClear(group);
   out.push(
     dyOther
       ? check('context.own', OWN, 'differs', `DY set OTHER itself at ${formatMs(dyOther.at)}${pageSet && pageSet.t < dyOther.t ? ", replacing the page's context" : ", as the page hadn't set one"}.`, FIX_SET)
+      : cleared.length
+        ? check('context.own', OWN, 'differs', `The page emptied the context at ${formatOffset(cleared[0].cleared)}, and the page view DY sent at ${formatOffset(cleared[0].view.at)} carried OTHER: DY uses OTHER when it finds no context.${cleared.length > 1 ? ` It happened ${cleared.length} times on this page load.` : ''}`, FIX_CLEARED)
       : pageSet
         ? check('context.own', OWN, 'ok', 'DY assigned no OTHER.')
         : firstView
@@ -235,7 +267,7 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
           : check('context.own', OWN, 'unknown', 'No context set on this page yet.'),
   );
 
-  const STEADY = "Doesn't switch while the page loads";
+  const STEADY = "Doesn't switch while the page loads, or several times at once";
   // A value the page replaced before DY's script read the context is no switch DY sees: it reads the
   // last one. A change after that, while the page still loads, is; later changes are page views.
   const before = ran === null ? [] : moments.filter((m) => m.at <= ran);
@@ -245,10 +277,18 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
   const resets = before.length > 1
     ? `Set ${before.length} different ways between ${formatMs(before[0].at)} and ${formatMs(before.at(-1)!.at)}, before ${file} ran at ${formatMs(ran!)}: DY read only the last.`
     : '';
+  // Later changes that came in a burst with the value before them: no visitor moves that fast, so
+  // something set the context again (a placeholder, then the real one), and DY counted each.
+  // The value DY read counts from when its script ran: that is when DY sent its page view.
+  const read = before.at(-1);
+  const ranT = ran === null ? null : clockOf(group).t0 + ran;
+  const burst = ranT === null ? undefined : burstsOf(group, [...(read ? [read] : []), ...later], (m) => (m === read ? Math.max(m.t, ranT) : m.t))[0];
   out.push(
     switched > 0
       ? check('context.steady', STEADY, 'differs', `Switched from ${ctxText(moments[switched - 1].ctx)} to ${ctxText(moments[switched].ctx)} at ${formatMs(moments[switched].at)}, while the page loaded.`, FIX_SET)
-      : later.length
+      : burst
+        ? check('context.steady', STEADY, 'differs', `${burst.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}`).join(', then ')}: ${burst.length === 2 ? 'a change' : `${burst.length - 1} changes`} within ${formatGap(burst.at(-1)!.t - burst[0].t)}, with no click between. DY counts each change as a page view.`, FIX_BURST)
+        : later.length
         ? check('context.steady', STEADY, 'ok', `${resets || 'Steady while the page loaded.'} Later it changed to ${list(later.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}`))}, and DY counts each change as a page view.`)
         : resets
           ? check('context.steady', STEADY, 'ok', resets)
@@ -404,7 +444,10 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
             ? check('context.cart', CART, 'unknown', 'No Sync Cart or Add to Cart to compare with yet.')
             : check('context.cart', CART, 'ok', `${skus.length} SKU${skus.length === 1 ? '' : 's'}, the same as ${[
               synced ? 'Sync Cart' : '',
-              listing ? `the cart the ${listing.name} ${formatGap(cartAt.t - listing.t)} before listed${addsSince ? ` and the ${addsSince === 1 ? 'add' : `${addsSince} adds`} since` : ''}` : adds ? 'the SKUs added in this visit' : '',
+              // The cart an earlier event listed, unless that was the Sync Cart just named.
+              listing && !(sync && listing.t === sync.e.t && !addsSince)
+                ? `the cart listed by the ${listing.name} ${listing.t <= cartAt.t ? `${formatGap(cartAt.t - listing.t)} before` : `${formatGap(listing.t - cartAt.t)} after`}${addsSince ? `, with the ${addsSince === 1 ? 'add' : `${addsSince} adds`} since` : ''}`
+                : !listing && adds ? 'the SKUs added in this visit' : '',
             ].filter(Boolean).join(' and ')}.`),
     );
   }
@@ -562,9 +605,13 @@ function timelineOf(group: PageGroup, moments: CtxMoment[]): TimelineStep[] {
   return steps.sort((a, b) => a.at - b.at).slice(0, 16);
 }
 
-export function contextReport(log: LogEntry[]): ContextReport {
+/**
+ * The Context page's report for the page load shown, or for the load whose page request started
+ * at `at` (the QA journey judges each load it passed through).
+ */
+export function contextReport(log: LogEntry[], at?: number): ContextReport {
   const groups = groupByPage(log);
-  const group = currentLoad(groups);
+  const group = at === undefined ? currentLoad(groups) : groups.find((g) => g.page?.t === at) ?? null;
   const moments = group ? ctxMoments(group) : [];
   const pageSet = moments.filter((m) => m.source !== 'dy');
   const latest = pageSet.at(-1) ?? moments.at(-1) ?? null;

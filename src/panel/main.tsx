@@ -5,17 +5,24 @@
 
 import { render, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { currentLoad } from '../checks/setup.ts';
+import { dashboardReport } from '../checks/dashboard.ts';
+import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } from '../checks/findings.ts';
+import type { NoteContext } from '../checks/notes.ts';
+import { qaReport, type QaStepId } from '../checks/qa.ts';
 import { adminUrl } from '../shared/dy.ts';
-import { alignNotes, groupByPage, logKey, type LogEntry, type PageGroup } from '../shared/log.ts';
+import { alignNotes, logKey, qaKey, seenKey, type LogEntry, type PageGroup, type QaState } from '../shared/log.ts';
+import { masker, secretsOf } from '../shared/mask.ts';
 import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground } from '../shared/messages.ts';
 import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
 import { ApiPage } from './api-page.tsx';
 import { ContextPage } from './context-page.tsx';
+import { DashboardPage } from './dashboard-page.tsx';
+import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { PageHeader, RailIcon, type PageId } from './parts.tsx';
+import { MaskButton, MaskContext, NoteBase, PageHeader, RailIcon, useMask, type PageId } from './parts.tsx';
+import { QaPage } from './qa-page.tsx';
 import { SetupPage } from './setup-page.tsx';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
@@ -161,6 +168,47 @@ function useNow(every: number): number {
     return () => clearInterval(t);
   }, [every]);
   return now;
+}
+
+/** A value kept in session storage for one tab, live: the findings opened, the QA journey. */
+function useTabValue<T>(key: string | null): [T | undefined, (v: T | undefined) => void, boolean] {
+  const [value, setValue] = useState<T | undefined>(undefined);
+  const [loaded, setLoaded] = useState<string | null>(null);
+  useEffect(() => {
+    setValue(undefined);
+    if (!key) return;
+    let alive = true;
+    void chrome.storage.session.get(key).then((r) => {
+      if (!alive) return;
+      setValue(r[key] as T | undefined);
+      setLoaded(key);
+    });
+    const onStorage: StorageListener = (changes, area) => {
+      if (area === 'session' && changes[key]) setValue(changes[key].newValue as T | undefined);
+    };
+    chrome.storage.onChanged.addListener(onStorage);
+    return () => {
+      alive = false;
+      chrome.storage.onChanged.removeListener(onStorage);
+    };
+  }, [key]);
+  const set = (v: T | undefined): void => {
+    setValue(v);
+    if (!key) return;
+    void (v === undefined ? chrome.storage.session.remove(key) : chrome.storage.session.set({ [key]: v })).catch(() => undefined);
+  };
+  return [value, set, loaded === key && key !== null];
+}
+
+/** Whether the panel is on screen: findings count as opened only when the TAM can see them. */
+function useVisible(): boolean {
+  const [visible, setVisible] = useState(document.visibilityState === 'visible');
+  useEffect(() => {
+    const on = () => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, []);
+  return visible;
 }
 
 // ---- Copy and download -------------------------------------------------------------------------
@@ -361,8 +409,14 @@ function ClickTest(props: { log: LogEntry[]; tabId: number; now: number }) {
 }
 
 function Row({ e, group, open, onToggle }: { e: LogEntry; group: PageGroup; open: boolean; onToggle: () => void }) {
+  const mask = useMask();
   const s = summarize(e);
   const key = keyField(e);
+  if (mask.on) {
+    s.text = mask.text(s.text);
+    if (s.sub) s.sub = mask.text(s.sub);
+    if (key) key.value = mask.json(key.value);
+  }
   const tagClass = s.style === 'plain' ? 'dsi-tag' : `dsi-tag dsi-tag--${s.style}`;
   return (
     <li>
@@ -388,7 +442,7 @@ function Row({ e, group, open, onToggle }: { e: LogEntry; group: PageGroup; open
               <h4 class="detail-label">Everything in this request</h4>
             </>
           )}
-          <pre class="dsi-code">{detailText(e)}</pre>
+          <pre class="dsi-code">{detailText(mask.json(e))}</pre>
         </div>
       )}
     </li>
@@ -459,14 +513,18 @@ function PageSection(props: {
 // ---- The panel -------------------------------------------------------------------------------
 
 const PAGES: Array<{ id: PageId; label: string }> = [
+  { id: 'home', label: 'Home' },
+  { id: 'qa', label: 'QA' },
   { id: 'setup', label: 'Setup' },
   { id: 'context', label: 'Context' },
   { id: 'events', label: 'Events' },
   { id: 'api', label: 'API' },
   { id: 'experiences', label: 'Experiences' },
   { id: 'identity', label: 'Identity' },
-  { id: 'log', label: 'Log' },
+  { id: 'errors', label: 'Errors' },
 ];
+
+const isFindingPage = (p: PageId): p is FindingPage => (FINDING_PAGES as string[]).includes(p);
 
 /** A choice the TAM made in this panel, kept for the next time it opens. */
 function useRemembered<T extends string | boolean>(key: string, initial: T): [T, (v: T) => void] {
@@ -589,17 +647,45 @@ function App() {
   const log = useMemo(() => alignNotes(raw), [raw]);
   const now = useNow(2000);
 
-  const [page, setPage] = useRemembered<PageId>('ia:page', 'setup');
+  // The panel opens on the dashboard.
+  const [page, setPage] = useState<PageId>('home');
   const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
   const [status, setStatus] = useState('');
 
-  const groups = useMemo(() => groupByPage(log), [log]);
+  // Every report, run once per change of the log: the dashboard, the dots and the pages share them.
+  const reports = useMemo(() => reportsOf(log), [log]);
+  const { groups, current } = reports;
   const state = panelState(host, allowed, groups, now);
   const latest = groups.length ? groups[groups.length - 1] : null;
-  const current = useMemo(() => currentLoad(groups), [groups]);
+  const dash = useMemo(() => dashboardReport(reports), [reports]);
+  const findings = useMemo(() => findingsOf(reports), [reports]);
+
+  // Masking for screen sharing: the visitor's IDs from this log, hidden wherever they show.
+  const secrets = useMemo(() => secretsOf(log), [log]);
+  const mask = useMemo(() => masker(masked, secrets), [masked, secrets]);
+  const noteBase = useMemo<NoteContext>(
+    () => ({ sectionId: dash.sectionId, version: VERSION, page: current?.page ? { url: current.page.url, t: current.page.t } : null }),
+    [dash.sectionId, current],
+  );
+
+  // Alert dots: findings not opened yet. A page's findings count as opened while it is on screen.
+  const tabId = tab?.tabId ?? null;
+  const [seenList, setSeenList, seenLoaded] = useTabValue<string[]>(tabId === null ? null : seenKey(tabId));
+  const seen = useMemo(() => new Set(seenList ?? []), [seenList]);
+  const unseen = useMemo(() => unseenByPage(findings, seen), [findings, seen]);
+  const visible = useVisible();
+  useEffect(() => {
+    if (!visible || !seenLoaded || !isFindingPage(page)) return;
+    const fresh = findings.filter((f) => f.page === page && !seen.has(f.key)).map((f) => f.key);
+    if (fresh.length) setSeenList([...(seenList ?? []), ...fresh].slice(-500));
+  }, [visible, seenLoaded, page, findings, seen]);
+
+  // The go-live QA journey, if one is running in this tab.
+  const [qa, setQa] = useTabValue<QaState>(tabId === null ? null : qaKey(tabId));
+  const qaRun = useMemo(() => (qa ? qaReport(log, qa.since, qa.skipped as QaStepId[]) : null), [log, qa]);
 
   useEffect(() => {
     if (!status) return;
@@ -683,6 +769,8 @@ function App() {
   // Watching: the rail and its pages.
   if (state === 'watching' && tab) {
     return (
+      <MaskContext.Provider value={mask}>
+      <NoteBase.Provider value={noteBase}>
       <div class="shell">
         <nav class="dsi-rail rail" aria-label="Atomiser pages">
           <div class="rail-inner">
@@ -690,22 +778,65 @@ function App() {
               <Logo />
               <span class="live-dot" role="img" aria-label={`Watching ${site ?? 'this tab'}`} title={`Watching ${site ?? 'this tab'}`} />
             </div>
-            {PAGES.map((p) => (
-              <button type="button" key={p.id} class="dsi-rail-item" aria-current={page === p.id ? 'page' : undefined} onClick={() => setPage(p.id)}>
-                <RailIcon id={p.id} />
-                {p.label}
-              </button>
-            ))}
+            {PAGES.map((p) => {
+              const n = isFindingPage(p.id) ? unseen[p.id] : 0;
+              const qaMark = p.id === 'qa' && qaRun ? `${qaRun.done}/${qaRun.total}` : null;
+              return (
+                <button
+                  type="button"
+                  key={p.id}
+                  class="dsi-rail-item"
+                  aria-current={page === p.id ? 'page' : undefined}
+                  aria-label={n ? `${p.label}, ${n} new ${n === 1 ? 'finding' : 'findings'}` : qaMark ? `${p.label}, ${qaRun!.done} of ${qaRun!.total} steps` : undefined}
+                  onClick={() => setPage(p.id)}
+                >
+                  <span class="rail-icon">
+                    <RailIcon id={p.id} />
+                    {n > 0 && <span class="rail-dot" aria-hidden="true" />}
+                  </span>
+                  {qaMark ? <span class="rail-qa dsi-mono">{qaMark}</span> : p.label}
+                </button>
+              );
+            })}
+            <span class="rail-rule" aria-hidden="true" />
+            <button type="button" class="dsi-rail-item" aria-current={page === 'log' ? 'page' : undefined} onClick={() => setPage('log')}>
+              <span class="rail-icon">
+                <RailIcon id="log" />
+              </span>
+              Log
+            </button>
+            <MaskButton on={masked} onToggle={setMasked} class="icon-btn mask-btn rail-mask" />
           </div>
         </nav>
         <main class="main">
+          {page === 'home' && (
+            <DashboardPage
+              d={dash}
+              site={site}
+              now={now}
+              masked={masked}
+              onMask={setMasked}
+              onNavigate={setPage}
+              qa={qaRun ? { done: qaRun.done, total: qaRun.total } : null}
+            />
+          )}
+          {page === 'qa' && (
+            <QaPage
+              report={qaRun}
+              site={site}
+              onStart={() => setQa({ since: Date.now(), skipped: [] })}
+              onStop={() => setQa(undefined)}
+              onSkip={(id, skip) => qa && setQa({ ...qa, skipped: skip ? [...new Set([...qa.skipped, id])] : qa.skipped.filter((x) => x !== id) })}
+            />
+          )}
           {page === 'setup' &&
-            (current ? <SetupPage group={current} /> : <p class="empty">Waiting for the page to load…</p>)}
-          {page === 'context' && <ContextPage log={log} />}
-          {page === 'events' && <EventsPage log={log} onClear={() => void clear()} />}
-          {page === 'api' && <ApiPage log={log} onNavigate={setPage} />}
-          {page === 'experiences' && <ExperiencesPage log={log} />}
-          {page === 'identity' && <IdentityPage log={log} masked={masked} onMask={setMasked} />}
+            (current ? <SetupPage group={current} report={reports.setup} /> : <p class="empty">Waiting for the page to load…</p>)}
+          {page === 'context' && <ContextPage log={log} report={reports.context} />}
+          {page === 'events' && <EventsPage log={log} report={reports.events} onClear={() => void clear()} />}
+          {page === 'api' && <ApiPage log={log} report={reports.api} onNavigate={setPage} />}
+          {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} />}
+          {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
+          {page === 'errors' && <ErrorsPage r={reports.errors} />}
           {page === 'log' && (
             <>
               <PageHeader title="Log" where={site ? `${site} · ${NAME} ${VERSION}` : null}>
@@ -719,6 +850,8 @@ function App() {
           )}
         </main>
       </div>
+      </NoteBase.Provider>
+      </MaskContext.Provider>
     );
   }
 

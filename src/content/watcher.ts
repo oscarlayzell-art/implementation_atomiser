@@ -3,6 +3,7 @@
 // sendBeacon and cookie writes. It changes nothing the page sees: every hook passes straight
 // through to the original, and nothing here may throw into the page.
 
+import { keepForDy } from '../checks/csp.ts';
 import { isApiUrl, MAX_API_RESPONSE } from '../shared/api.ts';
 import { CookieFilter, parseCookieWrite } from '../shared/cookies.ts';
 import { DY_HOSTS, isDyHost, isDyName } from '../shared/dy.ts';
@@ -472,14 +473,20 @@ import { siteOf } from '../shared/site.ts';
   }
 
   /** The page's own facts, shown for reference only: <html lang> and the breadcrumb. */
-  function pageFacts(): { lang: string; breadcrumb: string[] } {
+  function pageFacts(): { lang: string; breadcrumb: string[]; csp?: string[] } {
     let lang = '';
+    let csp: string[] = [];
     try {
       lang = (document.documentElement.getAttribute('lang') || '').slice(0, 20);
+      // A policy can also come in a <meta> tag, which the headers don't show.
+      csp = [...document.querySelectorAll('meta[http-equiv]')]
+        .filter((m) => (m.getAttribute('http-equiv') || '').toLowerCase() === 'content-security-policy')
+        .flatMap((m) => keepForDy(m.getAttribute('content') || ''))
+        .slice(0, 4);
     } catch {
       // nothing to add
     }
-    return { lang, breadcrumb: breadcrumb() };
+    return { lang, breadcrumb: breadcrumb(), ...(csp.length ? { csp } : {}) };
   }
 
   document.addEventListener('DOMContentLoaded', () => note('dom-ready', { head: headMap(), page: pageFacts() }), { once: true });
@@ -532,7 +539,31 @@ import { siteOf } from '../shared/site.ts';
     }
     return out;
   }
-  const storageNow = () => ({ local: storageKeys(() => localStorage), session: storageKeys(() => sessionStorage), ids: localIds(), exps: expsValues() });
+  /**
+   * What DY keeps to send again after a request failed (_dyrc, _dybatch): its size, and how many
+   * items when it is JSON. The values hold the visitor's engagements, so only their size is kept.
+   */
+  function retryKept(): Record<string, { bytes: number; items: number | null }> {
+    const out: Record<string, { bytes: number; items: number | null }> = {};
+    try {
+      for (const name of ['_dyrc', '_dybatch']) {
+        const v = localStorage.getItem(name);
+        if (v === null) continue;
+        let items: number | null = null;
+        try {
+          const p: unknown = JSON.parse(v);
+          items = Array.isArray(p) ? p.length : p && typeof p === 'object' ? Object.keys(p).length : null;
+        } catch {
+          // Not JSON: its size is enough.
+        }
+        out[name] = { bytes: v.length, items };
+      }
+    } catch {
+      // Storage blocked: nothing to add.
+    }
+    return out;
+  }
+  const storageNow = () => ({ local: storageKeys(() => localStorage), session: storageKeys(() => sessionStorage), ids: localIds(), exps: expsValues(), retry: retryKept() });
   window.addEventListener('load', () => {
     poll();
     // DY and DYO as they stand at load, with DY's other globals by name only (such as DYO).
@@ -705,6 +736,8 @@ import { siteOf } from '../shared/site.ts';
         const api = isApiUrl(info.url);
         const sent = api ? bodyText(body) : null;
         if (!known) note('xhr', { ...info, body: bodyText(body) });
+        // A network error, or blocked before it went out: aborts are left out.
+        this.addEventListener('error', () => note('xhr-error', { url: info.url, method: info.method, error: 'error' }));
         this.addEventListener('loadend', () => {
           let text = '';
           try {
@@ -781,4 +814,107 @@ import { siteOf } from '../shared/site.ts';
   } catch {
     // ignore
   }
+
+  // ---- Errors from DY code, and DY requests the page's security policy blocked ---------------
+  // Only errors that DY's code raised or logged are noted: a DY script on the stack or as the
+  // file, or DY named in a console message. Chrome hides the details of errors in scripts from
+  // other hosts loaded without crossorigin (DY's usually are), so those are only counted.
+  const ERROR_NOTES_MAX = 50;
+  let errorNotes = 0;
+  let hiddenNotes = 0;
+  const isDyText = (text: string): boolean => /\bDYO?\b/.test(text) || /dynamic ?yield/i.test(text);
+
+  function stackUrls(stack: unknown): string[] {
+    const urls = String(stack ?? '').match(/(https?:\/\/[^\s)]+?):\d+:\d+/g) ?? [];
+    return urls.filter((u) => !u.startsWith('chrome-extension://'));
+  }
+  function argText(a: unknown): string {
+    if (a instanceof Error) return `${a.name}: ${a.message}`;
+    if (typeof a === 'string') return a;
+    try {
+      return stringify(a) ?? String(a);
+    } catch {
+      return String(a);
+    }
+  }
+  function errorNote(kind: string, data: Record<string, unknown>): void {
+    if (errorNotes >= ERROR_NOTES_MAX) return;
+    errorNotes++;
+    note(kind, data);
+  }
+
+  function wrapConsole(level: 'error' | 'warn'): void {
+    const c = console as unknown as Record<string, unknown>;
+    const original = c[level];
+    if (typeof original !== 'function') return;
+    const wrapper = function (this: unknown, ...args: unknown[]): unknown {
+      try {
+        if (errorNotes < ERROR_NOTES_MAX) {
+          // The caller's stack, and the stack of any error passed in (a page can log DY's error).
+          const urls = [...stackUrls(new Error().stack), ...args.flatMap((a) => (a instanceof Error ? stackUrls(a.stack) : []))];
+          const frame = urls.find(dyUrl);
+          // Objects are only written out for DY's own messages: a page can log large ones.
+          const plain = args.map((a) => (typeof a === 'string' || a instanceof Error ? argText(a) : '')).join(' ');
+          if (frame || isDyText(plain)) {
+            errorNote('console', { level, message: args.map(argText).join(' ').slice(0, 400), frames: urls.slice(0, 4), by: frame ? 'stack' : 'text' });
+          }
+        }
+      } catch {
+        // never get in the page's way
+      }
+      return (original as (...a: unknown[]) => unknown).apply(this, args);
+    };
+    try {
+      c[level] = wrapper;
+    } catch {
+      // ignore
+    }
+  }
+  wrapConsole('error');
+  wrapConsole('warn');
+
+  window.addEventListener('error', (ev) => {
+    try {
+      if (!(ev instanceof ErrorEvent)) return;
+      const file = ev.filename || '';
+      const urls = ev.error instanceof Error ? stackUrls(ev.error.stack) : [];
+      if ((file && dyUrl(file)) || urls.some(dyUrl)) {
+        errorNote('page-error', { message: String(ev.message).slice(0, 400), file: file.split('?')[0], line: ev.lineno, col: ev.colno, frames: urls.slice(0, 4) });
+      } else if (!file && ev.message === 'Script error.' && hiddenNotes < 20) {
+        hiddenNotes++;
+        note('page-error', { hidden: true });
+      }
+    } catch {
+      // ignore
+    }
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    try {
+      const r: unknown = ev.reason;
+      const urls = r instanceof Error ? stackUrls(r.stack) : [];
+      if (urls.some(dyUrl)) errorNote('page-error', { message: argText(r).slice(0, 400), frames: urls.slice(0, 4), rejection: true });
+    } catch {
+      // ignore
+    }
+  });
+  document.addEventListener(
+    'securitypolicyviolation',
+    (ev) => {
+      try {
+        const blocked = ev.blockedURI || '';
+        const source = ev.sourceFile || '';
+        if (!dyUrl(blocked) && !(source && dyUrl(source))) return;
+        errorNote('csp', {
+          blocked: blocked.split('?')[0].slice(0, 300),
+          directive: ev.effectiveDirective || ev.violatedDirective,
+          disposition: ev.disposition,
+          source: source.split('?')[0].slice(0, 300),
+          line: ev.lineNumber,
+        });
+      } catch {
+        // ignore
+      }
+    },
+    true,
+  );
 })();

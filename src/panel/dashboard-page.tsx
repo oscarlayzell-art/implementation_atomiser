@@ -1,0 +1,209 @@
+// The dashboard, where the panel opens: five answers about the page in view, each linking to the
+// page that explains it, under a header of facts, then what this page type is checked for. A
+// Purchase leads whenever one fires. Read from src/checks/dashboard.ts.
+
+import type { Answer, Body, DashboardReport } from '../checks/dashboard.ts';
+import type { CheckStatus } from '../checks/types.ts';
+import { adminUrl } from '../shared/dy.ts';
+import { formatMs } from '../shared/text.ts';
+import { ExternalIcon, Led, MaskButton, StatusIcon, useMask, type LedKind, type PageId } from './parts.tsx';
+import { pathOf } from './view.ts';
+
+const LED: Record<CheckStatus, LedKind> = { ok: 'ok', differs: 'differs', unknown: 'none', na: 'none' };
+
+function ago(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s ago`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ago`;
+}
+
+function Chevron() {
+  return (
+    <svg class="dsi-card__chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 6l6 6-6 6" />
+    </svg>
+  );
+}
+
+function AnswerCard({ a, onOpen }: { a: Answer; onOpen: () => void }) {
+  return (
+    <button type="button" class={`dsi-card answer answer--${a.status}`} onClick={onOpen}>
+      <Led kind={LED[a.status]} />
+      <span class="dsi-card__body">
+        <span class="answer-q">{a.question}</span>
+        <span class="dsi-card__answer">{a.answer}</span>
+        <span class={a.status === 'differs' ? 'dsi-card__detail dsi-card__detail--differs' : 'dsi-card__detail'}>{a.sub}</span>
+      </span>
+      <Chevron />
+    </button>
+  );
+}
+
+function BodyTable({ body }: { body: Body }) {
+  const mask = useMask();
+  return (
+    <section class="block" aria-label={body.title}>
+      <div class="block-head">
+        <h2>{body.title}</h2>
+        <span class="block-aside">{body.aside}</span>
+      </div>
+      <table class="dsi-table kv dash-table">
+        <tbody>
+          {body.rows.map((row) => (
+            <tr key={row.label}>
+              <th scope="row">{row.label}</th>
+              <td>
+                <span class="stack">
+                  <span class="dsi-mono dash-value">{row.secret ? mask.id(row.value) : mask.text(row.value)}</span>
+                  {row.check && (
+                    <span class={`inline-check inline-check--${row.check.status}`}>
+                      <StatusIcon status={row.check.status} size={11} />
+                      <span>{mask.text(row.check.text)}</span>
+                    </span>
+                  )}
+                  {row.note && <span class="muted dash-note">{row.note}</span>}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+export interface QaSummary {
+  done: number;
+  total: number;
+}
+
+export function DashboardPage(props: {
+  d: DashboardReport;
+  site: string | null;
+  now: number;
+  masked: boolean;
+  onMask: (on: boolean) => void;
+  onNavigate: (page: PageId) => void;
+  qa: QaSummary | null;
+}) {
+  const { d, now } = props;
+  const mask = useMask();
+  const path = d.url ? pathOf(d.url) : null;
+  return (
+    <>
+      <header class="dash-head">
+        <div class="dash-site">
+          <span class="dash-initial" aria-hidden="true">
+            {(props.site ?? '?').charAt(0).toUpperCase()}
+          </span>
+          <div class="site">
+            <h1>{props.site ?? 'This tab'}</h1>
+            {path && <span title={path}>{mask.text(path)}</span>}
+          </div>
+          <span class="dsi-live">Live</span>
+          <MaskButton on={props.masked} onToggle={props.onMask} />
+        </div>
+        <div class="facts">
+          {d.sectionId ? (
+            <a class="dsi-fact fact-link" href={adminUrl(d.sectionId)} target="_blank" rel="noreferrer" aria-label={`Open section ${d.sectionId} in DY's admin`}>
+              section <b>{d.sectionId}</b>
+              <ExternalIcon />
+            </a>
+          ) : (
+            <span class="dsi-fact">
+              section <b>not seen yet</b>
+            </span>
+          )}
+          {d.region && (
+            <span class="dsi-fact">
+              data centre <b>{d.region}</b>
+            </span>
+          )}
+          {d.loadedAt !== null && (
+            <span class="dsi-fact">
+              loaded <b>{ago(now - d.loadedAt)}</b>
+            </span>
+          )}
+          <span class="dsi-fact">
+            setup <b>{d.setup}</b>
+          </span>
+        </div>
+        <div class="dash-pair">
+          <div class="tile">
+            <span class="dsi-label">DY was told</span>
+            <span class="tile-value dsi-mono">{d.type ?? 'No context yet'}</span>
+          </div>
+          <div class="tile">
+            <span class="dsi-label">Context set</span>
+            {d.context ? (
+              <>
+                <span class="tile-value dsi-mono tile-line">
+                  {d.context.at !== null ? formatMs(d.context.at) : 'by DY'}
+                  {d.context.status !== 'unknown' && <StatusIcon status={d.context.status} size={14} />}
+                </span>
+                <span class="tile-sub">{d.context.text}</span>
+              </>
+            ) : (
+              <span class="tile-value dsi-mono muted">Not yet</span>
+            )}
+          </div>
+        </div>
+        <div class="dash-counts">
+          <div class="tile">
+            <span class="count-value dsi-mono">{d.counts.events}</span>
+            <span class="tile-sub">{d.counts.events === 1 ? 'event' : 'events'}</span>
+          </div>
+          <div class="tile">
+            <span class="count-value dsi-mono">{d.counts.api}</span>
+            <span class="tile-sub">API {d.counts.api === 1 ? 'call' : 'calls'}</span>
+          </div>
+          <div class="tile">
+            <span class="count-value dsi-mono">{d.counts.errors}</span>
+            <span class="tile-sub">DY {d.counts.errors === 1 ? 'error' : 'errors'}</span>
+          </div>
+        </div>
+      </header>
+
+      {props.qa && (
+        <button type="button" class="qa-strip" onClick={() => props.onNavigate('qa')}>
+          <span class="dsi-label">Go-live QA</span>
+          <span class="qa-strip-text">
+            {props.qa.done} of {props.qa.total} steps seen pass
+          </span>
+          <span class="qa-bar" aria-hidden="true">
+            <i style={{ width: `${props.qa.total ? Math.round((props.qa.done / props.qa.total) * 100) : 0}%` }} />
+          </span>
+          <Chevron />
+        </button>
+      )}
+
+      <section class="block answers" aria-label="At a glance">
+        <div class="block-head">
+          <h2>At a glance</h2>
+        </div>
+        {d.answers.map((a) => (
+          <AnswerCard key={a.id} a={a} onOpen={() => props.onNavigate(a.page)} />
+        ))}
+      </section>
+
+      {d.purchase && <BodyTable body={d.purchase} />}
+      {d.body && <BodyTable body={d.body} />}
+
+      {d.identity && (
+        <button type="button" class="dsi-card answer" onClick={() => props.onNavigate('identity')}>
+          <Led kind={LED[d.identity.status]} />
+          <span class="dsi-card__body">
+            <span class="answer-q">Identity</span>
+            <span class="dsi-card__answer">{d.identity.title}</span>
+            {d.identity.value && <span class="dsi-mono dash-id">{mask.id(d.identity.value)}</span>}
+            <span class={d.identity.status === 'differs' ? 'dsi-card__detail dsi-card__detail--differs' : 'dsi-card__detail'}>{d.identity.sub}</span>
+          </span>
+          <Chevron />
+        </button>
+      )}
+
+      <p class="note dash-foot">Watching only. Nothing leaves this browser.</p>
+    </>
+  );
+}

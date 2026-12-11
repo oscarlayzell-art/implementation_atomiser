@@ -5,6 +5,12 @@ import type { DecodedBody, Params, SetCookie } from './decode.ts';
 import type { Region, RequestKind } from './dy.ts';
 
 /** A page load started in the tab (a main-frame request). */
+/** A page's Content Security Policies, one string each, cut to the directives DY needs. */
+export interface PageCsp {
+  enforce: string[];
+  report: string[];
+}
+
 export interface PageEntry {
   k: 'page';
   t: number;
@@ -21,6 +27,11 @@ export interface PageEntry {
    * this is no page load, unless the watcher started in that page (a prerender).
    */
   speculative?: 'prefetch' | 'prerender';
+  /**
+   * The page's Content Security Policy headers, with only the directives that matter to DY. Set
+   * from 0.4.0 whenever the response arrived, empty when the page sent none.
+   */
+  csp?: PageCsp;
 }
 
 /** A request to a DY host, seen by Chrome's webRequest API. */
@@ -118,6 +129,21 @@ export const MAX_ENTRIES = 3000;
 
 export function logKey(tabId: number): string {
   return `log:${tabId}`;
+}
+
+/** The findings the TAM has opened in a tab, by key: the alert dots and the toolbar count leave them out. */
+export function seenKey(tabId: number): string {
+  return `seen:${tabId}`;
+}
+
+/** The go-live QA journey running in a tab: when it started, and the steps the TAM skipped. */
+export function qaKey(tabId: number): string {
+  return `qa:${tabId}`;
+}
+
+export interface QaState {
+  since: number;
+  skipped: string[];
 }
 
 /** Append entries, keeping the newest MAX_ENTRIES. */

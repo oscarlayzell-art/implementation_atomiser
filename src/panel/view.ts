@@ -27,10 +27,18 @@ export const EVENT_KINDS: ReadonlySet<RequestKind> = new Set<RequestKind>([
   'api-other',
 ]);
 
+/** An error from DY's code, or a DY request the page's security policy blocked. */
+function isErrorNote(e: LogEntry): boolean {
+  if (e.k !== 'note') return false;
+  if (e.kind === 'console' || e.kind === 'csp') return true;
+  return e.kind === 'page-error' && !(e.data as { hidden?: boolean } | null)?.hidden;
+}
+
 export function matchesFilter(e: LogEntry, f: Filter): boolean {
   switch (f) {
     case 'events':
-      return (e.k === 'dy' && EVENT_KINDS.has(e.kind)) || (e.k === 'note' && (e.kind === 'user-click' || e.kind === 'click-test'));
+      // With your clicks and errors from DY's code, so an error shows next to what caused it.
+      return (e.k === 'dy' && EVENT_KINDS.has(e.kind)) || (e.k === 'note' && (e.kind === 'user-click' || e.kind === 'click-test' || isErrorNote(e)));
     case 'all':
       return true;
     case 'dy':

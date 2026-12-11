@@ -4,10 +4,10 @@ import { useMemo } from 'preact/hooks';
 import { consentStory, identityReport, type IdCookie, type IdentityReport, type LocalCopy } from '../checks/identity.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { lifeLabel, maskId } from '../shared/text.ts';
-import { CheckResult, Led, PageHeader, Section, StatusIcon } from './parts.tsx';
+import { CheckResult, Led, MaskButton, PageHeader, Section, StatusIcon } from './parts.tsx';
 
-export function IdentityPage(props: { log: LogEntry[]; masked: boolean; onMask: (masked: boolean) => void }) {
-  const r = useMemo(() => identityReport(props.log), [props.log]);
+export function IdentityPage(props: { log: LogEntry[]; report?: IdentityReport; masked: boolean; onMask: (masked: boolean) => void }) {
+  const r = useMemo(() => props.report ?? identityReport(props.log), [props.report, props.log]);
   const { masked } = props;
   const show = (v: string) => (masked ? maskId(v) : v);
   const story = consentStory(r.consent.steps);
@@ -16,16 +16,7 @@ export function IdentityPage(props: { log: LogEntry[]; masked: boolean; onMask: 
       <PageHeader
         title="Identity"
         where={r.site ? `${r.site} · ${r.loads} page load${r.loads === 1 ? '' : 's'} watched` : null}
-        aside={
-          <button type="button" class="btn mask" aria-pressed={masked} aria-label={masked ? 'Show IDs' : 'Mask IDs for screen sharing'} onClick={() => props.onMask(!masked)}>
-            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 3l18 18" />
-              <path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c5 0 9 4.5 10 7a13 13 0 0 1-3 4.1M6.6 6.6C4.4 8 2.8 10.1 2 12c1 2.5 5 7 10 7 1.7 0 3.2-.5 4.6-1.3" />
-              <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
-            </svg>
-            {masked ? 'Show IDs' : 'Mask IDs'}
-          </button>
-        }
+        aside={<MaskButton on={masked} onToggle={props.onMask} withText />}
       >
         How DY recognises this visitor, and whether the site's server keeps that ID alive.
       </PageHeader>

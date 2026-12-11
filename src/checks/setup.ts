@@ -436,7 +436,7 @@ export function setupReport(group: PageGroup): SetupReport {
           : check('setup.plain', PLAIN, 'ok', scripts.length > 1 ? 'Both are plain script tags.' : 'A plain script tag.'),
     );
 
-    const OWN = "In the page's own code, not a tag manager";
+    const OWN = "In the page's HTML, not added by a script such as a tag manager";
     // Every copy counts: a page can have the snippet in its own code and a tag manager add it again.
     const outside = scripts
       .map((s) => ({ file: s.file, labels: [...new Set(s.copies.filter((c): c is Adder => !!c && !c.inline).map((c) => c.label))] }))

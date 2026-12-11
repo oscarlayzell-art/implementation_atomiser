@@ -2,7 +2,7 @@
 // DY's format, and how it fits the rest of the visit, from src/checks/context.ts.
 
 import { useMemo } from 'preact/hooks';
-import { contextReport, type CategoryNode, type HistoryRow, type TimelineStep } from '../checks/context.ts';
+import { contextReport, type CategoryNode, type ContextReport, type HistoryRow, type TimelineStep } from '../checks/context.ts';
 import type { Ctx } from '../checks/signals.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { formatMs, formatOffset } from '../shared/text.ts';
@@ -23,8 +23,8 @@ function whereOf(url: string): string {
   }
 }
 
-export function ContextPage({ log }: { log: LogEntry[] }) {
-  const r = useMemo(() => contextReport(log), [log]);
+export function ContextPage({ log, report }: { log: LogEntry[]; report?: ContextReport }) {
+  const r = useMemo(() => report ?? contextReport(log), [report, log]);
   const ctx = r.ctx;
   const timingOk = r.timing.length > 0 && r.timing.every((c) => c.status === 'ok');
   return (

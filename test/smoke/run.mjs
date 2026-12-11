@@ -21,6 +21,10 @@ const out = join(here, 'out');
 const playwrightDir = process.env.PLAYWRIGHT_DIR ?? execSync('npm root -g').toString().trim();
 const { chromium } = createRequire(join(playwrightDir, 'noop.js'))('playwright');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Made-up IDs in DY's shapes: a 64-bit _dyid and a 32-character session. Long enough for masking
+// to treat them as the real thing.
+const DYID = '-7317502948016342215';
+const JSESSION = 'c7f1d2e9a4b85f3609e1d7c2b4a8f650';
 
 // ---- A test build: the shop on localhost counts as allowed, as if the TAM had clicked Allow.
 const ext = mkdtempSync(join(tmpdir(), 'atomiser-ext-'));
@@ -29,16 +33,18 @@ const manifest = JSON.parse(readFileSync(join(ext, 'manifest.json'), 'utf8'));
 manifest.host_permissions.push('http://localhost/*', 'https://localhost/*');
 writeFileSync(join(ext, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
-// ---- The stand-in shop: a category page and two product pages. Its server sets _dyid_server
-// and redirects /go/* to /product/*; each page sets the context, and consent to false until its
-// consent tool (consent.js, at the end of the body) changes it in place, as some sites do; it sends
-// a dpx beacon as it's left (as DY's script does). The category page has a JSON-LD breadcrumb, the
-// product pages a breadcrumb nav, both for reference only. Add to cart keeps a cart in local
-// storage and sends it with each Add to Cart; the stub below sends Sync Cart from it on each load.
+// ---- The stand-in shop: a category page, product pages, a cart page and an order confirmation.
+// Its server sets _dyid_server and redirects /go/* to /product/*; each page sets the context, and
+// consent to false until its consent tool (consent.js, at the end of the body) changes it in place,
+// as some sites do; it sends a dpx beacon as it's left (as DY's script does). The category page has
+// a JSON-LD breadcrumb, the product pages a breadcrumb nav, both for reference only. Add to cart
+// keeps a cart in local storage and sends it with each Add to Cart; the stub below sends Sync Cart
+// from it on each load. The cart page sets its context from that cart; the confirmation page sends
+// the Purchase and empties it. The gloves page's Content Security Policy leaves out DY's API host.
 const crumbsLd = `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: ['Home', 'Clothing', 'Socks'].map((name, i) => ({ '@type': 'ListItem', position: i + 1, name })) })}</script>`;
 const shopPage = (title, ctx, body) => `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><title>${title}</title>
 <link rel="preconnect" href="https://cdn.dynamicyield.com"><link rel="preconnect" href="https://st.dynamicyield.com"><link rel="preconnect" href="https://rcom.dynamicyield.com">
-<script>window.DY = window.DY || {}; DY.recommendationContext = ${JSON.stringify(ctx)}; DY.userActiveConsent = { accepted: false };</script>
+<script>window.DY = window.DY || {}; DY.recommendationContext = ${typeof ctx === 'string' ? ctx : JSON.stringify(ctx)}; DY.userActiveConsent = { accepted: false };</script>
 <script src="https://cdn.dynamicyield.com/api/8765432/api_dynamic.js"></script>
 <script src="https://cdn.dynamicyield.com/api/8765432/api_static.js"></script>
 </head><body>${body}
@@ -52,10 +58,20 @@ const shopPage = (title, ctx, body) => `<!doctype html><html lang="en-GB"><head>
 addEventListener('pagehide', () => navigator.sendBeacon('https://async-px.dynamicyield.com/dpx?cnst=1', JSON.stringify({ name: 'Leaving', url: location.href, props: '{}' })));</script>
 <script src="/consent.js"></script>
 </body></html>`;
-const productBody = (title, extra = '') => `<nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/category/socks">Socks</a></li><li>${title}</li></ol></nav>
-<h1>${title}</h1><button id="atc" onclick="addToCart('SKU-123')">Add to cart</button>
+const productBody = (title, sku, extra = '') => `<nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/category/socks">Socks</a></li><li>${title}</li></ol></nav>
+<h1>${title}</h1><button id="atc" onclick="addToCart('${sku}')">Add to cart</button>
 <ul class="grid"><li><button class="add" onclick="addToCart('SKU-1')">Add</button></li><li><button class="add" onclick="addToCart('SKU-2')">Add</button></li></ul>
-${extra}<a id="next" href="/product/hat">Next product</a>`;
+${extra}<a id="next" href="/product/hat">Next product</a> <a id="to-cart" href="/cart">Cart</a>`;
+// The cart page's context, from the cart in local storage as the page renders.
+const cartContext = "{ type: 'CART', data: JSON.parse(localStorage.getItem('shop-cart') || '[]').map((x) => x.productId) }";
+// The confirmation page sends the Purchase with the cart's lines, then empties the cart.
+const purchaseJs = `<script>(() => {
+  const cart = JSON.parse(localStorage.getItem('shop-cart') || '[]');
+  const value = Math.round(cart.reduce((sum, x) => sum + x.itemPrice * x.quantity, 0) * 100) / 100;
+  fetch('https://async-px.dynamicyield.com/dpx?cnst=1', { method: 'POST', body: JSON.stringify({
+    name: 'Purchase', url: location.href, props: JSON.stringify({ dyType: 'purchase-v1', value, currency: 'GBP', uniqueTransactionId: 'ORDER-1001', cart }) }) });
+  localStorage.removeItem('shop-cart');
+})();</script>`;
 // The hat page as a site whose server calls Choose: recommendations rendered in its HTML with their
 // slot IDs, and a banner whose decision ID comes in the site's own JSON. DY's IDs in their shape,
 // with made-up contents.
@@ -68,7 +84,7 @@ const dataRecs = `<script id="page-data" type="application/json">${JSON.stringif
 <script>function openRec() {
   const { slotId } = JSON.parse(document.getElementById('page-data').textContent).recs[0];
   fetch('https://direct-collect.dy-api.com/v2/collect/user/engagement', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ user: { dyid: '-4242', dyid_server: '-4242' }, session: { dy: 'abc123' }, engagements: [{ type: 'SLOT_CLICK', slotId }] }) })
+    body: JSON.stringify({ user: { dyid: '${DYID}', dyid_server: '${DYID}' }, session: { dy: '${JSESSION}' }, engagements: [{ type: 'SLOT_CLICK', slotId }] }) })
     .finally(() => { location.href = '/product/scarf'; });
 }</script>`;
 const serverRecs = `<div id="recs"><h2>Picked for you</h2>${['SKU-31', 'SKU-32'].map((sku, i) => `<div class="tile" data-dy-slot="${slotIdFor(sku, serverDecision, i + 1)}"><span>${sku}</span><button class="rec-add">Add</button></div>`).join('')}</div>
@@ -80,29 +96,36 @@ const server = createServer((req, res) => {
   if (req.url === '/consent.js') return void res.writeHead(200, { 'content-type': 'text/javascript' }).end('DY.userActiveConsent.accepted = true;');
   if (req.url.startsWith('/go/')) return void res.writeHead(302, { location: req.url.replace('/go/', '/product/') }).end();
   if (req.url === '/api/banner') return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ banner: { title: 'Winter sale', decisionId: bannerDecision } }));
-  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': '_dyid_server=-4242; Max-Age=31536000; Path=/' });
+  const csp = req.url.includes('gloves') ? { 'content-security-policy': "connect-src 'self' https://*.dynamicyield.com" } : {};
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': `_dyid_server=${DYID}; Max-Age=31536000; Path=/`, ...csp });
   if (req.url.startsWith('/category/')) {
     return void res.end(shopPage('Socks', { type: 'CATEGORY', data: ['Clothing', 'Socks'] }, `${crumbsLd}<h1>Socks</h1><a id="to-socks" href="/go/socks">Merino socks</a>`));
   }
+  if (req.url === '/cart') return void res.end(shopPage('Your cart', cartContext, '<h1>Your cart</h1><a id="order" href="/confirmation">Place order</a>'));
+  if (req.url === '/confirmation') {
+    return void res.end(shopPage('Thank you', { type: 'OTHER', data: ['Order confirmation'] }, `<h1>Thank you for your order</h1>${purchaseJs}<a id="gloves" href="/product/gloves">Keep shopping</a>`));
+  }
   const hat = req.url.includes('hat');
-  if (req.url.includes('scarf')) return void res.end(shopPage('Wool scarf', { type: 'PRODUCT', data: ['SKU-888'] }, productBody('Wool scarf')));
-  res.end(shopPage(hat ? 'Wool hat' : 'Merino socks', { type: 'PRODUCT', data: [hat ? 'SKU-777' : 'SKU-123'] }, productBody(hat ? 'Wool hat' : 'Merino socks', hat ? serverRecs : '')));
+  if (req.url.includes('scarf')) return void res.end(shopPage('Wool scarf', { type: 'PRODUCT', data: ['SKU-888'] }, productBody('Wool scarf', 'SKU-888')));
+  if (req.url.includes('gloves')) return void res.end(shopPage('Wool gloves', { type: 'PRODUCT', data: ['SKU-999'] }, productBody('Wool gloves', 'SKU-999')));
+  res.end(shopPage(hat ? 'Wool hat' : 'Merino socks', { type: 'PRODUCT', data: [hat ? 'SKU-777' : 'SKU-123'] }, productBody(hat ? 'Wool hat' : 'Merino socks', hat ? 'SKU-777' : 'SKU-123', hat ? serverRecs : '')));
 });
 await new Promise((r) => server.listen(0, r));
 const port = server.address().port;
 
 // What DY's script does, in miniature, once the visitor has consented: cookies (one rewritten 50 times, as DY does with
 // _dy_soct), the DY object set again and again, a uia page view, impressions (/var and /batch), the
-// site's Sync Cart by beacon, and DY's experiment selections in local storage. Then the site's own
+// site's Sync Cart by beacon, and DY's experiment selections in local storage. On the socks page a
+// campaign's code fails, and DY's script logs the error. Then the site's own
 // API code, script first: a Choose call whose JSON header makes the browser send a CORS preflight
 // first, the cookies it returns written back, and an Engagement for a click on each campaign.
 const staticJs = `
   for (let i = 0; i < 100; i++) window.DY = window.DY;
   const go = () => {
   if (!(window.DY && DY.userActiveConsent && DY.userActiveConsent.accepted)) return void setTimeout(go, 10);
-  document.cookie = '_dyid=-4242; path=/; max-age=31536000';
-  localStorage.setItem('_dyid', '-4242');
-  document.cookie = '_dyjsession=abc123; path=/; max-age=1800';
+  document.cookie = '_dyid=${DYID}; path=/; max-age=31536000';
+  localStorage.setItem('_dyid', '${DYID}');
+  document.cookie = '_dyjsession=${JSESSION}; path=/; max-age=1800';
   for (let i = 0; i < 50; i++) document.cookie = '_dy_soct=' + Date.now() + '.' + i + '; path=/; max-age=31536000';
   navigator.sendBeacon('https://async-px.dynamicyield.com/uia?cnst=1&sec=8765432', JSON.stringify({ url: location.href, ctx: DY.recommendationContext }));
   navigator.sendBeacon('https://async-px.dynamicyield.com/var?cnst=1', JSON.stringify({ t: 'ri', e: 1, ve: '101', va: '[11]' }));
@@ -112,7 +135,10 @@ const staticJs = `
   const cart = JSON.parse(localStorage.getItem('shop-cart') || '[]');
   const value = Math.round(cart.reduce((sum, x) => sum + x.itemPrice * x.quantity, 0) * 100) / 100;
   navigator.sendBeacon('https://async-px.dynamicyield.com/dpx?cnst=1', JSON.stringify({ name: 'Sync Cart', url: location.href, props: JSON.stringify({ dyType: 'sync-cart-v1', value, currency: 'GBP', cart }) }));
-  const ids = { user: { dyid: '-4242', dyid_server: '-4242' }, session: { dy: 'abc123' } };
+  if (location.pathname === '/product/socks') {
+    try { document.querySelector('#no-such-slot').appendChild(document.createElement('div')); } catch (e) { console.error(e); }
+  }
+  const ids = { user: { dyid: '${DYID}', dyid_server: '${DYID}' }, session: { dy: '${JSESSION}' } };
   fetch('https://direct.dy-api.com/v2/serve/user/choose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
     ...ids, selector: { names: ['PDP Hero', 'PDP Recs', 'Free delivery bar'] },
     context: { page: { type: DY.recommendationContext.type, data: DY.recommendationContext.data, location: location.href } } }) })
@@ -134,7 +160,7 @@ const chooseAnswer = {
     { id: 1002, name: 'PDP Recs', type: 'RECS_DECISION', decisionId: 'dec-recs', groups: [], variations: [{ id: 2002, payload: { type: 'RECS', data: { custom: {}, slots: [{ sku: 'SKU-1', slotId: 'slot-one', productData: {} }, { sku: 'SKU-2', slotId: 'slot-two', productData: {} }] } } }] },
     { id: 1003, name: 'Free delivery bar', type: 'NO_DECISION', groups: [], variations: [] },
   ],
-  cookies: [{ name: '_dyid_server', value: '-4242', maxAge: 31536000 }, { name: '_dyjsession', value: 'abc123', maxAge: 1800 }],
+  cookies: [{ name: '_dyid_server', value: DYID, maxAge: 31536000 }, { name: '_dyjsession', value: JSESSION, maxAge: 1800 }],
 };
 
 const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'atomiser-profile-')), {
@@ -198,6 +224,14 @@ try {
   const panel = await context.newPage();
   const errors = [];
   panel.on('pageerror', (e) => errors.push(String(e)));
+  // The side panel is in view while it's open; this tab sits behind the shop, so say it's in view.
+  // Copy buttons write to a list here rather than to the clipboard.
+  await panel.addInitScript(() => {
+    Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'visible', configurable: true });
+    Object.defineProperty(Document.prototype, 'hidden', { get: () => false, configurable: true });
+    window.copied = [];
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => void window.copied.push(t) }, configurable: true });
+  });
   await panel.setViewportSize({ width: 440, height: 1100 });
   await panel.goto(`chrome-extension://${extId}/panel.html`);
   const windowId = await panel.evaluate(() => chrome.windows.getCurrent().then((w) => w.id));
@@ -208,18 +242,11 @@ try {
   await wait(1000);
   mkdirSync(out, { recursive: true });
 
-  // Watching: the rail, with Setup first.
-  const rail = await panel.locator('nav.rail').innerText().catch(() => '');
-  check(/Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1, 'rail shows Setup, Context, Events, API, Experiences, Identity and Log, with the live dot');
-  let text = await panel.locator('main').innerText();
-  check(text.includes('Installed') && text.includes('8765432') && text.includes('Open in admin'), 'Setup shows Installed and the section with its admin link');
-  check(text.includes('Match the US data centre') && /High in the head|Middle of the head|Low in the head/.test(text), 'Setup shows the data centre and the snippet position');
-  const setupStates = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => el.className));
-  check(setupStates.length === 9 && setupStates.every((c) => c.includes('check--ok')), `every How it loads check passes on the shop (${setupStates.map((c) => c.replace('check check--', '')).join(', ')})`);
-  check(text.includes('api_dynamic.js') && /load timeline/i.test(text), 'Setup shows the timeline and the scripts');
   const shots = async (name) => {
     for (const width of [440, 360]) {
       await panel.setViewportSize({ width, height: 1100 });
+      // A full-page shot of a scrolled page draws the sticky rail where the scroll left it.
+      await panel.evaluate(() => { window.scrollTo(0, 0); for (const el of document.querySelectorAll('main, .content, .page')) el.scrollTop = 0; });
       await wait(200);
       const overflow = await panel.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       check(overflow <= 0, `${name} fits ${width}px without sideways scrolling${overflow > 0 ? ` (${overflow}px too wide)` : ''}`);
@@ -227,12 +254,96 @@ try {
     }
     await panel.setViewportSize({ width: 440, height: 1100 });
   };
+  // The rail, by name: a page with new findings is named with their count.
+  const openPage = async (name) => {
+    await panel.locator('nav.rail').getByRole('button', { name: new RegExp(`^${name}(,|$)`) }).click();
+    await wait(300);
+  };
+  const dots = async () => Object.fromEntries((await panel.locator('nav.rail button[aria-label*="new finding"]').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label'))))
+    .map((label) => /^(.+), (\d+) new findings?$/.exec(label)).filter(Boolean).map((m) => [m[1], Number(m[2])]));
+  const badge = async () => {
+    await wait(1500);
+    return sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+  };
+  const lastCopied = () => panel.evaluate(() => window.copied.at(-1) ?? '');
+
+  // Watching: the rail, and the panel opens on the dashboard of the page in view.
+  const rail = await panel.locator('nav.rail').innerText().catch(() => '');
+  check(/Home[\s\S]*QA[\s\S]*Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Errors[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1,
+    'rail shows Home, QA, Setup, Context, Events, API, Experiences, Identity, Errors and Log, with the live dot');
+  let text = await panel.locator('main').innerText();
+  const head = (await panel.locator('.dash-head').innerText()).replace(/\s+/g, ' ');
+  check((await panel.locator('main h1').innerText()) === 'localhost' && head.includes('/product/socks') && head.includes('section 8765432') && head.includes('data centre US') && head.includes('setup script + API · script first'),
+    `Home: the header names the site, the page, the section, the data centre and the setup (${head.slice(0, 200)})`);
+  // Labels are set in capitals by the stylesheet, which innerText follows.
+  const tiles = (await panel.locator('.dash-pair .tile').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ').toLowerCase());
+  check(tiles[0] === 'dy was told product' && /^context set \+\d+ ms once, before the scripts$/.test(tiles[1] ?? ''), `Home: what DY was told, and when (${tiles.join(' | ')})`);
+  const counts = (await panel.locator('.dash-counts .tile').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
+  check(counts.join(' | ') === '4 events | 2 API calls | 1 DY error', `Home: live counts of events, API calls and errors (${counts.join(' | ')})`);
+  const answers = await panel.locator('.answers .answer').evaluateAll((els) => els.map((el) => [el.querySelector('.answer-q')?.textContent, el.querySelector('.dsi-card__answer')?.textContent, el.className.replace(/.*answer--/, ''), el.querySelector('.dsi-card__detail')?.textContent]));
+  const answer = (q) => answers.find(([x]) => x === q) ?? [];
+  check(answers.map(([q]) => q).join(' | ') === 'Is DY installed? | Does DY know this page? | Is it tracking? | Is it personalising? | Is anything broken?', `Home: the five answers, in order (${answers.map(([q]) => q).join(' | ')})`);
+  check(answer('Is DY installed?')[1] === 'Both scripts loaded' && answer('Is DY installed?')[2] === 'ok', `Home: installed (${answer('Is DY installed?').join(' / ')})`);
+  check(answer('Does DY know this page?')[1] === 'PRODUCT · SKU-123' && answer('Does DY know this page?')[2] === 'differs' && answer('Does DY know this page?')[3].startsWith('Differs: Same SKU as the Add to Cart on this page.'),
+    `Home: knows the page, and the SKU-2 adds differ (${answer('Does DY know this page?').join(' / ')})`);
+  check(answer('Is it tracking?')[1] === 'Page view and 3 events' && answer('Is it tracking?')[2] === 'differs', `Home: tracking (${answer('Is it tracking?').join(' / ')})`);
+  check(/^\d+ campaigns served$/.test(answer('Is it personalising?')[1] ?? '') && answer('Is it personalising?')[2] === 'ok', `Home: personalising (${answer('Is it personalising?').join(' / ')})`);
+  check(answer('Is anything broken?')[1] === '1 error from DY' && answer('Is anything broken?')[2] === 'differs' && (answer('Is anything broken?')[3] ?? '').includes("Cannot read properties of null (reading 'appendChild')"),
+    `Home: the error from DY's code (${answer('Is anything broken?').join(' / ')})`);
+  const body = (await panel.locator('section[aria-label="On this product page"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(body.includes('Add to Cart productId SKU-123') && body.includes('2 Add to Cart events on this page, the first shown; 1 more differs') && body.includes('Category Clothing › Socks'),
+    `Home: the product page's SKU against its next Add to Cart, and the category it was reached from (${body.slice(0, 260)})`);
+  const idCard = (await panel.locator('.dsi-card', { hasText: 'Identity' }).last().innerText()).replace(/\s+/g, ' ');
+  check(idCard.includes('_dyid matches _dyid_server') && idCard.includes(DYID) && idCard.includes('Differs: Secure'), `Home: the identity card (${idCard.replace(DYID, 'the ID')})`);
+  check(text.includes('Watching only. Nothing leaves this browser.'), 'Home: says it only watches');
+  await shots('dashboard');
+
+  // Alert dots on the rail for findings not yet opened, and the same count on the toolbar icon.
+  const dots1 = await dots();
+  const total1 = Object.values(dots1).reduce((a, b) => a + b, 0);
+  check(['Context', 'Events', 'Identity', 'Errors'].every((p) => dots1[p] > 0) && !dots1.Setup && !dots1.API, `dots on the pages with findings (${JSON.stringify(dots1)})`);
+  const badge1 = await badge();
+  check(badge1 === String(total1), `the toolbar icon counts the same findings (${badge1} for ${total1})`);
+  await panel.locator('.answers .answer', { hasText: 'Does DY know this page?' }).click();
+  await wait(400);
+  check((await panel.locator('main h1').innerText()) === 'Context' && !(await dots()).Context, 'an answer opens its page, which clears its dot');
+  const badge2 = await badge();
+  check(badge2 === String(total1 - dots1.Context), `the toolbar count drops by the findings opened (${badge2})`);
+  await openPage('Home');
+
+  // Masking: one click hides IDs and cookie values everywhere, and is remembered.
+  await panel.locator('main').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
+  await wait(200);
+  const shown = [];
+  for (const name of ['Home', 'API', 'Events', 'Identity', 'Log']) {
+    await openPage(name);
+    if (name === 'Log') await panel.getByRole('button', { name: /^All/ }).click();
+    if (name === 'API') await panel.locator('.api-foot .link').first().click();
+    await wait(200);
+    const t = await panel.locator('main').innerText();
+    if (t.includes(DYID) || t.includes(JSESSION)) shown.push(name);
+  }
+  check(!shown.length && (await panel.locator('nav.rail .rail-mask').getAttribute('aria-pressed')) === 'true', `masked: no ID or session value on any page${shown.length ? ` (shown on ${shown.join(', ')})` : ''}`);
+  await panel.reload();
+  await wait(1200);
+  check((await panel.locator('nav.rail .rail-mask').getAttribute('aria-pressed')) === 'true', 'masking is remembered');
+  await panel.locator('nav.rail .rail-mask').click();
+  await wait(200);
+  check((await panel.locator('main').innerText()).includes(DYID), 'one more click shows them again');
+
+  // Setup, as before.
+  await openPage('Setup');
+  text = await panel.locator('main').innerText();
+  check(text.includes('Installed') && text.includes('8765432') && text.includes('Open in admin'), 'Setup shows Installed and the section with its admin link');
+  check(text.includes('Match the US data centre') && /High in the head|Middle of the head|Low in the head/.test(text), 'Setup shows the data centre and the snippet position');
+  const setupStates = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => el.className));
+  check(setupStates.length === 9 && setupStates.every((c) => c.includes('check--ok')), `every How it loads check passes on the shop (${setupStates.map((c) => c.replace('check check--', '')).join(', ')})`);
+  check(text.includes('api_dynamic.js') && /load timeline/i.test(text), 'Setup shows the timeline and the scripts');
   await shots('setup');
 
   // Context: the product page's context, its timing, the SKU against the Add to Cart events, the
   // category map from the category page before it, and the page's own facts for reference.
-  await panel.getByRole('button', { name: 'Context' }).click();
-  await wait(300);
+  await openPage('Context');
   text = await panel.locator('main').innerText();
   check((await panel.locator('.type-capsule').innerText().catch(() => '')) === 'PRODUCT', 'Context shows the type capsule');
   check(text.includes('Context set: PRODUCT · SKU-123') && text.includes('api_dynamic.js ran') && text.includes('uia page view sent: PRODUCT'), 'Context timeline: set, scripts ran, page view');
@@ -253,8 +364,7 @@ try {
   await shots('context');
 
   // Events: every dpx and uia on both pages, checked.
-  await panel.getByRole('button', { name: 'Events' }).click();
-  await wait(300);
+  await openPage('Events');
   text = await panel.locator('main').innerText();
   const chips = await panel.locator('.filters .dsi-filter').allInnerTexts();
   check(chips.length === 4 && /^Differs\s+[1-9]/.test(chips[3]), `Events filters with counts (${chips.join(' | ')})`);
@@ -285,8 +395,7 @@ try {
 
   // API calls: script first, each Choose with its identity and campaigns, the Engagement IDs found in
   // Choose's answers, and the checks across the visit.
-  await panel.getByRole('button', { name: 'API', exact: true }).click();
-  await wait(300);
+  await openPage('API');
   text = await panel.locator('main').innerText();
   const facts = (await panel.locator('.facts .dsi-fact').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
   check(facts.join('|') === 'choose 2|engagement 2|failed 0', `API calls counts (${facts.join(' | ')})`);
@@ -312,20 +421,18 @@ try {
   await shots('api');
 
   // Experiences: what DY's script and Choose served on the product page, the bucket, and dyexps.
-  await panel.getByRole('button', { name: 'Experiences' }).click();
-  await wait(300);
+  await openPage('Experiences');
   text = await panel.locator('main').innerText();
-  check(text.includes('Bucket 95: DY Experiences'), `Experiences: the global control group bucket from _dyid (${(/Bucket[^\n]*/.exec(text) ?? ['none'])[0]})`);
+  check(text.includes(`Bucket ${Number(BigInt.asUintN(64, BigInt(DYID)) >> 52n) % 100}: DY Experiences`), `Experiences: the global control group bucket from _dyid (${(/Bucket[^\n]*/.exec(text) ?? ['none'])[0]})`);
   const firstLoad = await panel.locator('.api-load').first().innerText();
   check(/From DY\u2019s script[\s\S]*1\s+11\s+Impression[\s\S]*2\s+22\s+Impression/.test(firstLoad) && /From Choose[\s\S]*PDP Hero[\s\S]*Variation B/.test(firstLoad), `Experiences: the product page's campaigns from the script and from Choose (${firstLoad.replace(/\s+/g, ' ').slice(0, 160)})`);
   const stored = await panel.locator('.stored').innerText();
   check(/_dyexps[\s\S]*\b1\s*version 101\s+11\b[\s\S]*\b2\s*version 102\s+22\b/.test(stored) && stored.includes('2 of 2 match'), `Experiences: dyexps read as a table and matched with the beacons (${stored.replace(/\s+/g, ' ').slice(0, 140)})`);
   await shots('experiences');
 
-  await panel.getByRole('button', { name: 'Identity' }).click();
-  await wait(300);
+  await openPage('Identity');
   text = await panel.locator('main').innerText();
-  check(text.includes('Values match') && text.includes('-4242'), 'Identity shows both IDs and Values match');
+  check(text.includes('Values match') && text.includes(DYID), 'Identity shows both IDs and Values match');
   const rows = await panel.locator('.checks-table tbody tr').evaluateAll((trs) => trs.map((tr) => [tr.querySelector('th').innerText, tr.querySelector('.result').className.replace('result result--', '')]));
   const row = (label) => rows.find(([l]) => l === label)?.[1];
   check(row('Same value as _dyid') === 'ok' && row('Set by the server') === 'ok' && row('Expiry about 1 year') === 'ok' && row('Domain and path') === 'ok', `Identity: match, set by the server, 1 year, localhost path / (${rows.map((r) => r.join('=')).join(', ')})`);
@@ -337,14 +444,34 @@ try {
   check(text.includes('DY cookies were written after consent.'), 'DY cookies judged by the consent at the time');
   check(text.includes('Also in local storage, same value'), "Identity shows DY's copy of _dyid in local storage");
   await shots('identity');
-  await panel.getByRole('button', { name: 'Mask IDs for screen sharing' }).click();
+  await panel.locator('main').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
   await wait(200);
   text = await panel.locator('main').innerText();
-  check(!text.includes('-4242') && text.includes('Show IDs'), 'Mask IDs hides both IDs');
-  await panel.getByRole('button', { name: 'Show IDs' }).click();
+  check(!text.includes(DYID) && text.includes('Show IDs'), 'Mask IDs hides both IDs');
+  await panel.locator('main').getByRole('button', { name: 'Show IDs and cookie values' }).click();
 
-  await panel.getByRole('button', { name: 'Log' }).click();
-  await wait(300);
+  // Errors and speed: the error DY's script logged, every DY request through, and how long DY took.
+  await openPage('Errors');
+  text = await panel.locator('main').innerText();
+  const errChecks = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', '')]));
+  const errState = (label) => errChecks.find(([l]) => l === label)?.[1];
+  check(errState('No errors from DY\u2019s code') === 'differs' && errState('Every DY request went through') === 'ok' && errState('No engagements waiting to be sent again') === 'ok' && errState('The page\u2019s Content Security Policy allows what DY needs') === 'ok',
+    `Errors: the checks on this page load (${errChecks.map((c) => c.join('=')).join(', ')})`);
+  const errItem = (await panel.locator('.err-list .err').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(/^console \+\d+ ms api_static\.js TypeError: Cannot read properties of null \(reading 'appendChild'\)/.test(errItem), `Errors: the error from DY's code, with its file (${errItem.slice(0, 200)})`);
+  const speed = (await panel.locator('section[aria-label="Speed"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(/api_dynamic\.js [\d,]+ ms/.test(speed) && /api_static\.js [\d,]+ ms/.test(speed) && /First Choose Answered \+\d+ ms · sent \+\d+ ms · took [\d,]+ ms/.test(speed) && /Page view Sent \+\d+ ms/.test(speed),
+    `Errors: the scripts' load times, the first Choose and the page view (${speed.slice(0, 260)})`);
+  check(text.includes('Nothing in _dyrc or _dybatch: DY had nothing waiting to send again.'), 'Errors: nothing kept to send again');
+  await panel.locator('.err-list .copy-btn').first().click();
+  await wait(200);
+  const errNote = await lastCopied();
+  check(errNote.startsWith('Dynamic Yield check: An error from DY\u2019s code\nWhat we saw: TypeError: Cannot read properties of null (reading \'appendChild\') (in api_static.js)\nWhat DY expects: Open the campaign named in the stack trace.\n')
+    && /\nEvidence: console\.error, \d{1,2} \w{3} \d{4}, \d\d:\d\d:\d\d, http:\/\/localhost:\d+\/product\/socks\n/.test(errNote) && /\nDY section 8765432 · Implementation Atomiser \d+\.\d+\.\d+$/.test(errNote),
+    `Copy note: what was seen, what DY expects and the evidence (${errNote.replace(/\n/g, ' ⏎ ')})`);
+  await shots('errors');
+
+  await openPage('Log');
 
   // Repeat the last real click (the second Add button, which has no ID) from the panel.
   const lastClick = await panel.locator('.click-last').innerText().catch(() => '');
@@ -366,7 +493,7 @@ try {
   check(has((e) => e.k === 'dy' && e.kind === 'script-static' && e.status === 200) === 1, 'api_static.js loaded');
   check(has((e) => e.k === 'dy' && e.kind === 'pageview' && e.body?.format === 'json') === 1, 'uia page view with its body');
   check(has((e) => e.k === 'dy' && e.kind === 'batch' && e.body?.value?.data?.length === 2) === 1, 'batch beacon classified');
-  check(has((e) => e.k === 'dy' && e.kind === 'choose' && e.body?.value?.user?.dyid === '-4242' && e.status === 200) === 1, 'Choose with its body and status');
+  check(has((e) => e.k === 'dy' && e.kind === 'choose' && e.body?.value?.user?.dyid === DYID && e.status === 200) === 1, 'Choose with its body and status');
   const chooseReq = productEntries.find((e) => e.k === 'dy' && e.kind === 'choose');
   const chooseNote = productEntries.find((e) => e.k === 'note' && e.kind === 'fetch-response' && /\/choose$/.test(e.data.url));
   check(!!chooseReq?.bodyHash && chooseNote?.data.reqHash === chooseReq.bodyHash && chooseNote?.data.api?.choices?.length === 3 && chooseNote.data.api.choices[1].variations[0].slots.length === 2,
@@ -392,7 +519,7 @@ try {
   check(clicks.length === 2 && clicks[0].data.selector === '#atc' && /nth-of-type\(2\)/.test(clicks[1].data.selector ?? ''), `your clicks recorded with selectors (${clicks.map((c) => c.data.selector).join(' | ')})`);
   check(has((e) => e.k === 'note' && e.kind === 'click-test' && e.data.found && e.data.shown) === 1, 'scripted click found its element');
   check(has((e) => e.k === 'note' && e.kind === 'consent-changed' && e.data.how === 'in place' && /consent\.js/.test(e.data.by?.[0] ?? '')) === 1, 'consent changed in place, noted once with who did it');
-  check(has((e) => e.k === 'note' && (e.kind === 'load' || e.kind === 'storage') && e.data.storage?.ids?._dyid === '-4242') >= 1, "storage look keeps DY's local _dyid");
+  check(has((e) => e.k === 'note' && (e.kind === 'load' || e.kind === 'storage') && e.data.storage?.ids?._dyid === DYID) >= 1, "storage look keeps DY's local _dyid");
   for (const kind of ['start', 'context', 'consent', 'script-tag', 'fetch-response', 'load']) {
     check(has((e) => e.k === 'note' && e.kind === kind) >= 1, `page note: ${kind}`);
   }
@@ -413,6 +540,16 @@ try {
     `Log rows lead with props for dpx and ctx for uia (${keys.slice(0, 2).join(' | ')})`);
   check(text.includes('Event Add to Cart') && text.includes('You clicked button "Add"') && !text.includes('_dy_soct'), 'Log opens on Events');
   await panel.screenshot({ path: join(out, 'log-440.png'), fullPage: true });
+
+  // The go-live QA journey counts only what happens after it starts: here, from the hat page on.
+  await openPage('QA');
+  const preview = await panel.locator('.qa-steps--preview .qa-step-title').allInnerTexts();
+  check(preview.join(' | ') === 'Home | Category | Product | Cart | Confirmation | Login or signup | Identity | Consent', `QA: the journey's steps before it starts (${preview.join(' | ')})`);
+  await panel.getByRole('button', { name: 'Start the QA journey' }).click();
+  await wait(400);
+  const qaMark = async () => (await panel.locator('nav.rail .rail-qa').innerText().catch(() => '')).trim();
+  const qaStarted = await qaMark();
+  check(qaStarted === '0/8' && (await panel.locator('.qa-steps .qa-step--todo').count()) === 8, `QA: started, nothing seen yet (${qaStarted})`);
 
   // Leave the page: its last beacon lands after the next page starts, but belongs to the first.
   await shop.click('#next');
@@ -450,8 +587,7 @@ try {
   const recClick = hat.find((e) => e.k === 'note' && e.kind === 'user-click' && e.data.text === 'Add');
   check(recClick?.data.dy?.count === 1 && recClick.data.dy.where === '#recs … div.tile', `the click on a recommendation carries its slot (${JSON.stringify(recClick?.data.dy ?? null).slice(0, 120)})`);
 
-  await panel.getByRole('button', { name: 'API', exact: true }).click();
-  await wait(300);
+  await openPage('API');
   text = await panel.locator('main').innerText();
   const facts2 = (await panel.locator('.facts .dsi-fact').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
   check(facts2.includes('chosen on the server 2') && (await panel.locator('.setup-row .dsi-tag').innerText()) === 'script + API · script first · server too', `API calls: two decisions chosen on the server, and the setup says so (${facts2.join(' | ')})`);
@@ -466,7 +602,7 @@ try {
   await shots('api-server');
 
   // The Log shows Chrome's prefetch as a row of the page that asked for it.
-  await panel.getByRole('button', { name: 'Log', exact: true }).click();
+  await openPage('Log');
   await panel.getByRole('button', { name: /^All/ }).click();
   await wait(300);
   const logText = await panel.locator('main').innerText();
@@ -481,14 +617,93 @@ try {
   log = await readLog();
   const appIds = groupByPage(log).at(-2)?.entries.filter((e) => e.k === 'note' && e.kind === 'dy-ids').flatMap((e) => e.data.items).filter((x) => x.sku === 'SKU-888') ?? [];
   check(appIds.length === 1 && appIds[0].kind === 'slot', `the slot in the page's data is found (${appIds.map((x) => `${x.kind} ${x.sku} ${x.where}`).join(' | ')})`);
-  await panel.getByRole('button', { name: 'API', exact: true }).click();
-  await wait(300);
+  await openPage('API');
   const opened = (await panel.locator('.api-card', { hasText: 'Your clicks on it' }).allInnerTexts()).join(' ').replace(/\s+/g, ' ');
   check(/Opened SKU-888 .*SLOT_CLICK went out from the browser \d+ ms later/.test(opened), `API calls: the tile click counts by the product it opened (${opened.slice(0, 220)})`);
   const clickCheck2 = await panel.locator('.check', { hasText: 'Clicks on content Choose picked are reported' }).first().locator('.check-detail').textContent();
   check((clickCheck2 ?? '').includes('after 1 of the 2 clicks on content Choose picked (\u201cAdd\u201d in #recs … div.tile)') && (clickCheck2 ?? '').includes('The click that opened SKU-888 counts by that product'),
     `API calls: the click check names how the tile click was placed (${clickCheck2})`);
   await shots('api-opened');
+
+  // The rest of the journey: add the scarf to the cart, open the cart, and place the order.
+  await shop.click('#atc');
+  await wait(500);
+  await shop.click('#to-cart');
+  await shop.waitForURL('**/cart');
+  await wait(2500);
+  await openPage('Home');
+  const cartBody = (await panel.locator('section[aria-label="On this cart page"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(cartBody.includes('Cart context SKU-123, SKU-2, SKU-888') && cartBody.includes('Sync Cart 3 items') && cartBody.includes('Added in this visit 4 Add to Cart events'),
+    `Home on the cart page: the cart context, Sync Cart and the adds (${cartBody.slice(0, 260)})`);
+  check((await panel.locator('.answers .answer').first().locator('.dsi-card__answer').innerText()) === 'Both scripts loaded' && (await panel.locator('.answers .answer', { hasText: 'Does DY know this page?' }).locator('.dsi-card__answer').innerText()) === 'CART · 3 SKUs',
+    'Home on the cart page: DY knows it as CART with 3 SKUs');
+  await shop.click('#order');
+  await shop.waitForURL('**/confirmation');
+  await wait(2500);
+  const purchase = (await panel.locator('section[aria-label="Purchase on this page"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  const blocks = await panel.locator('main section.block').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+  check(purchase.includes('Value 199.96') && purchase.includes('GBP') && purchase.includes('Cart 3 lines') && purchase.includes('ORDER-1001') && blocks[blocks.indexOf('At a glance') + 1] === 'Purchase on this page',
+    `Home on the confirmation page: the Purchase leads (${purchase.slice(0, 260)})`);
+  check((await panel.locator('.qa-strip').innerText().catch(() => '')).replace(/\s+/g, ' ').includes('3 of 8 steps seen pass'), 'Home: the QA journey\u2019s progress');
+
+  // The QA journey: the product, cart and order steps ticked; Identity differs on http (no Secure).
+  await openPage('QA');
+  const qaSteps = async () => panel.locator('.qa-steps .qa-step').evaluateAll((els) => els.map((el) => [el.querySelector('.qa-step-title')?.firstChild?.textContent, el.className.replace(/.*qa-step--/, '')]));
+  const steps1 = await qaSteps();
+  const stepState = (steps, title) => steps.find(([t]) => t === title)?.[1];
+  if (stepState(steps1, 'Consent') !== 'todo' && process.env.SMOKE_DUMP) writeFileSync(process.env.SMOKE_DUMP, JSON.stringify(await readLog()));
+  check(stepState(steps1, 'Product') === 'ok' && stepState(steps1, 'Cart') === 'ok' && stepState(steps1, 'Confirmation') === 'ok' && stepState(steps1, 'Identity') === 'differs'
+    && stepState(steps1, 'Home') === 'todo' && stepState(steps1, 'Category') === 'todo' && stepState(steps1, 'Consent') === 'todo' && (await qaMark()) === '3/8',
+    `QA: the steps this journey covered (${steps1.map((x) => x.join('=')).join(', ')})${stepState(steps1, 'Consent') === 'todo' ? '' : ` Consent: ${(await panel.locator('.qa-steps .qa-step', { hasText: 'Consent' }).innerText()).replace(/\s+/g, ' ').slice(0, 400)}`}`);
+  const identityStep = (await panel.locator('.qa-step', { hasText: 'Identity' }).innerText()).replace(/\s+/g, ' ');
+  check(identityStep.includes('Secure') && identityStep.includes('clear this site\u2019s cookies before Home'), `QA: Identity names what differs, and that the journey began with DY's cookies set (${identityStep.slice(0, 240)})`);
+  await panel.locator('.qa-step', { hasText: 'Login or signup' }).locator('.qa-step-head').click();
+  await panel.locator('.qa-step', { hasText: 'Login or signup' }).getByRole('button', { name: 'Skip: doesn\u2019t apply to this site' }).click();
+  await wait(300);
+  const steps2 = await qaSteps();
+  check(stepState(steps2, 'Login or signup') === 'na' && (await qaMark()) === '3/7' && (await panel.locator('.page-header .capsule').first().innerText().catch(() => '')).includes('3 of 7'),
+    `QA: a skipped step leaves the count (${await qaMark()})`);
+  await panel.getByRole('button', { name: 'Copy the checklist' }).click();
+  await wait(200);
+  const checklist = await lastCopied();
+  check(/^Go-live QA on localhost, started \d{1,2} \w{3} \d{4}, \d\d:\d\d:\d\d: 3 of 7 steps seen pass\n/.test(checklist) && checklist.includes('\n✓ Product: Add to Cart: ') && checklist.includes('\n✓ Confirmation: Purchase: ')
+    && checklist.includes('\n✕ Identity: ') && /\n {4}Secure: .+Next step: /.test(checklist) && checklist.includes('\n– Login or signup: Skipped') && checklist.includes('\n○ Home: '),
+    `QA: the checklist copies every step (${checklist.replace(/\n/g, ' ⏎ ').slice(0, 400)})`);
+  await shots('qa');
+
+  // A page whose Content Security Policy leaves out DY's API host: its Choose is blocked.
+  await shop.click('#gloves');
+  await shop.waitForURL('**/product/gloves');
+  await wait(2500);
+  await openPage('Errors');
+  const errChecks2 = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', ''), el.querySelector('.check-detail')?.textContent]));
+  const failedCheck = errChecks2.find(([l]) => l === 'Every DY request went through');
+  check(failedCheck?.[1] === 'differs' && /^Choose: blocked by the page\u2019s Content Security Policy: connect-src doesn\u2019t allow direct\.dy-api\.com\.$/.test(failedCheck?.[2] ?? ''), `Errors: the blocked Choose (${failedCheck?.join(' / ')})`);
+  // Chrome tells no extension what a policy blocked when the request passed through the watcher's code: the policy is read instead.
+  const cspCheck = errChecks2.find(([l]) => l === 'The page\u2019s Content Security Policy allows what DY needs');
+  check(cspCheck?.[1] === 'differs' && cspCheck?.[2] === 'connect-src doesn\u2019t allow direct.dy-api.com or direct-collect.dy-api.com.' && errChecks2.find(([l]) => l === 'No errors from DY\u2019s code')?.[1] === 'ok',
+    `Errors: the page's policy against DY's list, and the failed fetch's rejection not counted again (${errChecks2.map((c) => c.slice(0, 2).join('=')).join(', ')} | ${cspCheck?.[2]})`);
+  const blocked = (await panel.locator('section[aria-label="Failed or blocked requests"] .err').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(blocked.startsWith('CSP') && blocked.includes('https://direct.dy-api.com/v2/serve/user/choose'), `Errors: the blocked request, with its URL (${blocked.slice(0, 200)})`);
+  await panel.locator('section[aria-label="Failed or blocked requests"] .copy-btn').first().click();
+  await wait(200);
+  const blockedNote = await lastCopied();
+  check(blockedNote.includes('What DY expects: Check the request\u2019s status and the Content Security Policy.') && /\nEvidence: Choose, .+, https:\/\/direct\.dy-api\.com\/v2\/serve\/user\/choose\n/.test(blockedNote) && /\nPage: http:\/\/localhost:\d+\/product\/gloves, loaded /.test(blockedNote),
+    `Copy note for the blocked request (${blockedNote.replace(/\n/g, ' ⏎ ')})`);
+  check((await panel.locator('.checks .check').count()) >= 3 && (await panel.locator('main').innerText()).includes('Earlier in this tab: 1 error from DY\u2019s code'), 'Errors: earlier errors in the tab are counted');
+  await shots('errors-blocked');
+  await openPage('Home');
+  const broken = (await panel.locator('.answers .answer', { hasText: 'Is anything broken?' }).innerText()).replace(/\s+/g, ' ');
+  check(broken.includes('1 DY request failed') && broken.includes('Choose: blocked by the page\u2019s Content Security Policy'), `Home: the blocked request is what's broken (${broken})`);
+
+  // The dots and the toolbar count agree; ending the journey puts QA back as it was.
+  const dots2 = await dots();
+  const badge3 = await badge();
+  check(badge3 === String(Object.values(dots2).reduce((a, b) => a + b, 0) || ''), `the toolbar count matches the dots (${badge3} for ${JSON.stringify(dots2)})`);
+  await openPage('QA');
+  await panel.getByRole('button', { name: 'End the journey' }).click();
+  await wait(300);
+  check((await panel.getByRole('button', { name: 'Start the QA journey' }).count()) === 1 && (await panel.locator('nav.rail .rail-qa').count()) === 0, 'QA: ending the journey');
 
   writeFileSync(join(out, 'log.json'), JSON.stringify(log, null, 2));
   check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);

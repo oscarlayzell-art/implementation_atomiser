@@ -347,3 +347,16 @@ test("DY's copy of _dyid in local storage shows with the cookie, not in other st
   const later = identityReport(journey({ extra: [note(LOAD2 + 2600, 'storage', { storage: { local: ['_dyid'], session: [], ids: { _dyid: DYID } } })] }));
   assert.deepEqual(later.local._dyid, { value: DYID, same: true });
 });
+
+test('a server set a moment before the page turns consent true answered a visitor who had consented', () => {
+  // The page sets false at +15 ms until its consent tool reads the stored choice and turns it true
+  // at +30 ms; a request the page sent meanwhile (a look-ahead fetch) got _dyid_server back at +29 ms.
+  const tool = (t0: number): LogEntry => note(t0 + 30, 'consent-changed', { value: { accepted: true }, how: 'in place', by: [`${SITE}/consent.js:1:1`] });
+  const loads = [{}, { consentValue: { accepted: false }, extra: [tool] }];
+  const r = identityReport(journey({ loads, sets: (t0) => (t0 === T0 ? serverSets(t0 + 40) : serverSets(t0 + 29)) }));
+  assert.equal(status(r, 'consent.wait'), 'ok');
+  assert.equal(detail(r, 'consent.wait'), "The server set _dyid_server 1 ms before accepted turned true, while the page's consent tool was still reading the visitor's choice, so with their consent. None were written while it was false before that.");
+  // Set while the value stayed false, it differs as before.
+  const late = identityReport(journey({ loads: [{}, { consentValue: { accepted: false }, extra: [(t0: number) => note(t0 + 900, 'consent-changed', { value: { accepted: true }, how: 'in place', by: [`${SITE}/consent.js:1:1`] })] }], sets: (t0) => (t0 === T0 ? serverSets(t0 + 40) : serverSets(t0 + 29)) }));
+  assert.equal(status(late, 'consent.wait'), 'differs');
+});

@@ -184,7 +184,7 @@ test('page views: one per page load and context, none missing', () => {
   const two = eventsReport(productLoad([], { views: [PRODUCT, { type: 'PRODUCT', data: ['1'] }] }));
   const views = two.groups[0].checks.find((c) => c.id === 'event.views');
   assert.equal(views?.status, 'differs');
-  assert.equal(views?.detail, '2 page views for 1 context on this page load. The one at +500 ms carried PRODUCT · 1, which the page never set.');
+  assert.equal(views?.detail, '2 page views for 1 context on this page load. The one at +500 ms carried PRODUCT · 1, which the page never set. Both came within 300 ms, with no click between.');
 
   const none = eventsReport(productLoad([], { views: [] }));
   assert.equal(none.groups[0].checks.find((c) => c.id === 'event.views')?.detail, 'No uia page view on this page load.');
@@ -252,4 +252,56 @@ test('an Add to Cart of no items differs', () => {
   assert.equal(prop(add, 'quantity')?.status, 'differs');
   assert.equal(prop(add, 'quantity')?.check, '0: no item added or removed');
   assert.equal(add.fix, 'Send how many items were added or removed: 1 or more');
+});
+
+test('page views in a burst differ, each after the first, and the page load says how many', () => {
+  const url = `${SITE}/`;
+  const log = load({ contextValue: { type: 'HOMEPAGE' }, url, extra: [
+    (t0) => note(t0 + 1200, 'context', { value: { type: 'OTHER' }, by: [`${SITE}/app.js:1:500`] }, url),
+    (t0) => note(t0 + 1700, 'context', { value: { type: 'HOMEPAGE' }, by: [`${SITE}/app.js:1:500`] }, url),
+  ] })
+    .filter((e) => !(e.k === 'dy' && e.kind === 'pageview' && !e.body))
+    .concat([uia(T0 + 1000, { type: 'HOMEPAGE' }, url), uia(T0 + 1250, { type: 'OTHER' }, url), uia(T0 + 1750, { type: 'HOMEPAGE' }, url)]);
+  const g = eventsReport(log).groups[0];
+  const views = g.checks.find((c) => c.id === 'event.views')!;
+  assert.equal(views.status, 'differs');
+  assert.equal(views.detail, '3 page views within 750 ms at +1.00 s, with no click between them: HOMEPAGE, OTHER and HOMEPAGE. DY counts each one.');
+  assert.match(views.fix!, /^Set the context once per page or route/);
+  // Newest first: the last two are the burst's extras.
+  assert.deepEqual(g.rows.map((r) => [r.summary, r.status]), [['HOMEPAGE', 'differs'], ['OTHER', 'differs'], ['HOMEPAGE', 'ok']]);
+  assert.equal(g.rows[1].checks.find((c) => c.id === 'event.burst')?.detail, 'Sent 250 ms after the page view before it (HOMEPAGE), with no click between: one of 3 page views in 750 ms. DY counts each one.');
+});
+
+test('a page view the visitor clicked for is no burst', () => {
+  const url = `${SITE}/p/sku-1`;
+  const log = load({ contextValue: { type: 'PRODUCT', data: ['SKU-1'] }, url, extra: [
+    (t0) => note(t0 + 900, 'user-click', { selector: '#add', tag: 'button', text: 'Add to basket' }, url),
+    (t0) => note(t0 + 1000, 'context', { value: { type: 'CART', data: ['SKU-1'] }, by: [`${SITE}/app.js:1:500`] }, url),
+  ] })
+    .filter((e) => !(e.k === 'dy' && e.kind === 'pageview' && !e.body))
+    .concat([uia(T0 + 200, { type: 'PRODUCT', data: ['SKU-1'] }, url), uia(T0 + 1050, { type: 'CART', data: ['SKU-1'] }, url)]);
+  const g = eventsReport(log).groups[0];
+  assert.equal(g.checks.find((c) => c.id === 'event.views')?.status, 'ok');
+  assert.ok(g.rows.every((r) => r.status !== 'differs'));
+});
+
+test('a page that loads itself again right after its page view counts twice, unless the visitor clicked', () => {
+  const url = `${SITE}/`;
+  const home = (t0: number, extra: NonNullable<LoadOptions['extra']> = []) => load({ t0, contextValue: { type: 'HOMEPAGE' }, url, extra })
+    .filter((e) => !(e.k === 'dy' && e.kind === 'pageview' && !e.body))
+    .concat(uia(t0 + 200, { type: 'HOMEPAGE' }, url));
+  // The page view at +200 ms, then the page loads again at +800 ms with no click.
+  const again = eventsReport([...home(T0), ...home(T0 + 800)]);
+  const views = again.groups[0].checks.find((c) => c.id === 'event.views')!;
+  assert.equal(views.status, 'differs');
+  assert.equal(views.detail, 'This page load began 600 ms after the page before sent its page view, with no click between: the page loaded itself again, and DY counted a page view on each.');
+  assert.match(views.fix!, /^Find what loads the page again/);
+  assert.equal(again.groups[0].rows[0].status, 'differs');
+  assert.equal(again.groups[1].checks.find((c) => c.id === 'event.views')?.status, 'ok');
+  // A click on a link at +700 ms: the visitor moved on.
+  const click = (t0: number) => note(t0 + 700, 'user-click', { selector: 'a', tag: 'a', text: 'Home' }, url);
+  const clicked = eventsReport([...home(T0, [click]), ...home(T0 + 800)]);
+  assert.equal(clicked.groups[0].checks.find((c) => c.id === 'event.views')?.status, 'ok');
+  // Seconds later, it's a page view of its own.
+  assert.equal(eventsReport([...home(T0), ...home(T0 + 5000)]).groups[0].checks.find((c) => c.id === 'event.views')?.status, 'ok');
 });

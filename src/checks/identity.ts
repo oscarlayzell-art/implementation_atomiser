@@ -586,22 +586,29 @@ export function identityReport(log: LogEntry[]): IdentityReport {
       const ran = l ? scriptRanAt(l.group, 'api_static.js') : null;
       return ran === null || x.at === null || x.at - ran < STARTUP_MS;
     };
-    const came = (x: SetEvent) => !startup(x) && !!trueAfter(x.t);
+    // A server can't see the page's value: one that set a cookie a moment before the page's consent
+    // tool turned it true (such as a response to a request the page sent as it loaded, while the
+    // tool still read the visitor's stored choice) answered a visitor who had consented.
+    const came = (x: SetEvent) => (x.how === 'server' || !startup(x)) && !!trueAfter(x.t);
     const early = written.filter((x) => !came(x));
     const withConsent = written.filter(came);
     const byServer = [...new Set(early.filter((x) => x.how === 'server').map((x) => x.name))];
     const byScript = [...new Set(early.filter((x) => x.how === 'script').map((x) => x.name))];
     const judged = events.some((x) => !x.deleted && x.how !== 'unknown' && stateAt(x.t) !== null);
-    const gap = withConsent.length ? Math.max(0, Math.round(trueAfter(withConsent[0].t)!.t - withConsent[0].t)) : 0;
+    const gapOf = (list: SetEvent[]) => (list.length ? Math.max(0, Math.round(trueAfter(list[0].t)!.t - list[0].t)) : 0);
+    const scriptsWithConsent = withConsent.filter((x) => x.how === 'script');
     consentChecks.push(
       byServer.length
         ? check('consent.wait', WAIT, 'differs', `The server set ${list(byServer)} while accepted was false.`, 'Write _dyid_server only after consent')
         : byScript.length
           ? check('consent.wait', WAIT, 'differs', `${early.some((x) => x.byDy) ? "DY's script" : 'A script'} wrote ${list(byScript)} while accepted was false.`,
             "Check Active Cookie Consent is on for this section in DY's admin: DY ignores this value until it is")
-          : withConsent.length
+          : scriptsWithConsent.length
             ? check('consent.wait', WAIT, 'ok',
-              `${withConsent.some((x) => x.byDy) ? "DY's script" : 'A script'} wrote ${list([...new Set(withConsent.map((x) => x.name))])} ${gap} ms before accepted turned true, so with the visitor's consent (a consent tool can tell DY's script before it updates the page's value). None were written while it was false before that.`)
+              `${scriptsWithConsent.some((x) => x.byDy) ? "DY's script" : 'A script'} wrote ${list([...new Set(scriptsWithConsent.map((x) => x.name))])} ${gapOf(scriptsWithConsent)} ms before accepted turned true, so with the visitor's consent (a consent tool can tell DY's script before it updates the page's value). None were written while it was false before that.`)
+            : withConsent.length
+              ? check('consent.wait', WAIT, 'ok',
+                `The server set ${list([...new Set(withConsent.map((x) => x.name))])} ${gapOf(withConsent)} ms before accepted turned true, while the page's consent tool was still reading the visitor's choice, so with their consent. None were written while it was false before that.`)
             : judged
               ? check('consent.wait', WAIT, 'ok', 'DY cookies were written after consent.')
               : check('consent.wait', WAIT, 'unknown', 'No DY cookie write to judge yet.'),

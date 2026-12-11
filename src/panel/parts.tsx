@@ -1,12 +1,37 @@
 // Small pieces shared by the panel's pages, in the approved design: status icons, LED capsules,
 // check rows and page headers.
 
-import type { ComponentChildren } from 'preact';
+import { createContext, type ComponentChildren } from 'preact';
+import { useContext, useEffect, useState } from 'preact/hooks';
+import { noteText, type Evidence, type NoteContext } from '../checks/notes.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
+import { NO_MASK, type Masker } from '../shared/mask.ts';
 
-export type PageId = 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'log';
+export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
+
+/** Masking for screen sharing, set once for the whole panel. */
+export const MaskContext = createContext<Masker>(NO_MASK);
+export const useMask = (): Masker => useContext(MaskContext);
+
+/** What every copied note says about where it came from: the section, the build and the page load. */
+export const NoteBase = createContext<NoteContext>({ sectionId: null, version: '', page: null });
 
 const ICONS: Record<PageId, preact.JSX.Element> = {
+  home: (
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1.5" />
+      <rect x="14" y="3" width="7" height="7" rx="1.5" />
+      <rect x="3" y="14" width="7" height="7" rx="1.5" />
+      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+    </>
+  ),
+  qa: <path d="M9 6h11M9 12h11M9 18h11M3.5 6l1.5 1.5L7.5 5M3.5 12l1.5 1.5 2.5-2.5M3.5 18l1.5 1.5 2.5-2.5" />,
+  errors: (
+    <>
+      <path d="M12 3l10 18H2L12 3z" />
+      <path d="M12 10v4M12 17.5v.5" />
+    </>
+  ),
   setup: <path d="M8 7l-5 5 5 5M16 7l5 5-5 5" />,
   context: (
     <>
@@ -38,6 +63,97 @@ export function RailIcon({ id }: { id: PageId }) {
       {ICONS[id]}
     </svg>
   );
+}
+
+/** An eye, struck through while IDs are masked. */
+export function MaskIcon({ on, size = 16 }: { on: boolean; size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      {on ? (
+        <>
+          <path d="M3 3l18 18" />
+          <path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c5 0 9 4.5 10 7a13 13 0 0 1-3 4.1M6.6 6.6C4.4 8 2.8 10.1 2 12c1 2.5 5 7 10 7 1.7 0 3.2-.5 4.6-1.3" />
+          <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+        </>
+      ) : (
+        <>
+          <path d="M2 12c1-2.5 5-7 10-7s9 4.5 10 7c-1 2.5-5 7-10 7S3 14.5 2 12z" />
+          <circle cx="12" cy="12" r="3" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+/** One click hides IDs and cookie values everywhere, for screen sharing; the choice is remembered. */
+export function MaskButton(props: { on: boolean; onToggle: (on: boolean) => void; withText?: boolean; class?: string }) {
+  const label = props.on ? 'Show IDs and cookie values' : 'Mask IDs and cookie values for screen sharing';
+  return (
+    <button
+      type="button"
+      class={props.class ?? (props.withText ? 'btn mask' : 'icon-btn mask-btn')}
+      aria-pressed={props.on}
+      aria-label={label}
+      title={label}
+      onClick={() => props.onToggle(!props.on)}
+    >
+      <MaskIcon on={props.on} size={props.withText ? 14 : 16} />
+      {props.withText && (props.on ? 'Show IDs' : 'Mask IDs')}
+    </button>
+  );
+}
+
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  }
+}
+
+/** Copies text made on the click, and says so for a moment. */
+export function CopyButton(props: { text: () => string; label?: string; done?: string; class?: string; title?: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  useEffect(() => {
+    if (state === 'idle') return;
+    const t = setTimeout(() => setState('idle'), 2000);
+    return () => clearTimeout(t);
+  }, [state]);
+  const label = props.label ?? 'Copy note';
+  return (
+    <button
+      type="button"
+      class={props.class ?? 'copy-btn'}
+      title={props.title ?? 'Copy a note for the customer’s developers: what was seen, what DY expects, and the evidence'}
+      onClick={(ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void writeClipboard(props.text()).then((ok) => setState(ok ? 'copied' : 'failed'));
+      }}
+    >
+      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        {state === 'copied' ? <path d="M5 12.5l4.5 4.5L19 7.5" /> : <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a1 1 0 0 1 1-1h10" /></>}
+      </svg>
+      <span aria-live="polite">{state === 'copied' ? (props.done ?? 'Copied') : state === 'failed' ? 'Copy failed' : label}</span>
+    </button>
+  );
+}
+
+/** The Copy note button for one finding, with the panel's masking and the page load it is about. */
+export function CopyNote({ c, evidence, label }: { c: { label: string; status: CheckStatus; detail: string; fix?: string }; evidence?: Evidence | null; label?: string }) {
+  const mask = useMask();
+  const base = useContext(NoteBase);
+  return <CopyButton label={label} text={() => mask.text(noteText(c, { ...base, evidence: evidence ?? base.evidence ?? null }))} />;
 }
 
 const STATUS_WORDS: Record<CheckStatus, string> = { ok: 'As expected', differs: 'Differs', unknown: 'Not known yet', na: "Doesn't apply" };
@@ -83,8 +199,12 @@ export function Capsule({ kind, children }: { kind: LedKind; children: Component
   );
 }
 
-/** One check: its label with an icon; the detail and next step open beneath. Differs opens by itself. */
-export function CheckRow({ c, label }: { c: Check; label?: ComponentChildren }) {
+/** Findings worth a note for the customer: what differs, and what can't be confirmed from the browser. */
+const copyable = (c: Check) => c.status === 'differs' || c.status === 'unknown';
+
+/** One check: its label with an icon; the detail, next step and Copy note open beneath. Differs opens by itself. */
+export function CheckRow({ c, label, evidence }: { c: Check; label?: ComponentChildren; evidence?: Evidence | null }) {
+  const mask = useMask();
   return (
     <li class={`check check--${c.status}`}>
       <details open={c.status === 'differs'}>
@@ -92,10 +212,15 @@ export function CheckRow({ c, label }: { c: Check; label?: ComponentChildren }) 
           <StatusIcon status={c.status} />
           <span class="check-label">{label ?? c.label}</span>
         </summary>
-        <p class="check-detail">{c.detail}</p>
+        <p class="check-detail">{mask.text(c.detail)}</p>
         {c.fix && (
           <p class="check-fix">
             <span class="dsi-label">Next step</span> {c.fix}
+          </p>
+        )}
+        {copyable(c) && (
+          <p class="check-copy">
+            <CopyNote c={c} evidence={evidence} />
           </p>
         )}
       </details>
@@ -103,15 +228,21 @@ export function CheckRow({ c, label }: { c: Check; label?: ComponentChildren }) 
   );
 }
 
-/** The result cell of a check table: icon and detail, with the next step under it. */
-export function CheckResult({ c }: { c: Check }) {
+/** The result cell of a check table: icon and detail, with the next step and Copy note under it. */
+export function CheckResult({ c, evidence }: { c: Check; evidence?: Evidence | null }) {
+  const mask = useMask();
   return (
     <div class={`result result--${c.status}`}>
       <span class="result-line">
         <StatusIcon status={c.status} />
-        <span>{c.detail}</span>
+        <span>{mask.text(c.detail)}</span>
       </span>
       {c.fix && <span class="result-fix">{c.fix}</span>}
+      {c.status === 'differs' && (
+        <span class="result-copy">
+          <CopyNote c={c} evidence={evidence} />
+        </span>
+      )}
     </div>
   );
 }
