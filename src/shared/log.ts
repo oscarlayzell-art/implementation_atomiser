@@ -31,6 +31,8 @@ export interface DyRequestEntry {
   type: string;
   params: Params;
   body: DecodedBody | null;
+  /** Experience API calls: a fingerprint (hash53) of the whole body, to pair the watcher's answer. */
+  bodyHash?: string;
   /** Names of cookies sent to DY's host (DY's own third-party cookies, if any). */
   sentCookies?: string[];
   status?: number;

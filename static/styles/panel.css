@@ -343,3 +343,66 @@ button { font: inherit; }
   .dsi-table.props td:last-child { grid-column: 1 / -1; }
   .dsi-table.props .prop--sub th { padding-left: 10px; }
 }
+
+/* ---- Milestone 3: API calls and Experiences, as in the approved mockup ---- */
+.setup-found { display: flex; flex-direction: column; gap: 6px; }
+.setup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.setup-row .dsi-tag { font-size: 11px; }
+.setup-link { font-size: 12px; text-decoration: none; }
+.setup-link:hover { text-decoration: underline; }
+.setup-detail { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-2); }
+
+.api-load { display: flex; flex-direction: column; gap: 8px; }
+.api-load-head { display: flex; align-items: baseline; gap: 8px; padding: 0 2px; }
+.api-load-path { flex: 1; min-width: 0; font-size: 12px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.api-load-meta { flex: none; font-size: 11px; color: var(--ink-3); }
+.api-load-checks { padding: 4px 12px; }
+
+.api-card { border-radius: 12px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; overflow: clip; }
+.api-head { display: flex; flex-direction: column; gap: 4px; padding: 12px; }
+.api-head--row { flex-direction: row; align-items: center; gap: 8px; }
+.api-title-row { display: flex; align-items: center; gap: 8px; }
+.api-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: var(--ink); }
+.api-status { flex: none; font-size: 11.5px; }
+.api-time { flex: none; font-size: 11px; color: var(--ink-3); }
+.api-url { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.api-asked { font-size: 12px; line-height: 1.4; color: var(--ink-2); overflow-wrap: anywhere; }
+.api-part { display: flex; flex-direction: column; gap: 8px; padding: 0 12px 12px; }
+.api-h { margin: 0; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
+.dsi-table.api-table { font-size: 12px; table-layout: fixed; background: var(--surface-sunken, #101310); }
+.dsi-table.api-table th, .dsi-table.api-table td { padding: 7px 8px; overflow-wrap: anywhere; }
+.dsi-table.api-table thead th:first-child { width: 42%; }
+.dsi-table.api-table tbody th { font-weight: 500; color: var(--ink); }
+.dsi-table.api-table tbody th.dsi-mono { font-weight: 400; font-size: 11.5px; }
+.dsi-table.api-table .inline-check .status-icon { margin-top: 3px; }
+.dsi-table.api-campaigns thead th:first-child { width: 40%; }
+.dsi-table.api-campaigns thead th:nth-child(2) { width: 32%; }
+.api-type { font-size: 11px; color: var(--ink-2); }
+.api-val { display: block; margin-top: 2px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 400; color: var(--ink-3); }
+.api-warn { margin: 0; font-size: 12px; color: #ffc27a; overflow-wrap: anywhere; }
+.api-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.api-foot .link { font-size: 12px; text-decoration: none; }
+.api-foot .link:hover { text-decoration: underline; }
+.api-size { font-size: 11px; color: var(--ink-3); }
+.api-raw { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 12px; }
+.api-raw .dsi-code, .api-raw-one { max-height: 280px; overflow: auto; font-size: 11.5px; }
+
+.eng { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.eng-row { display: flex; flex-direction: column; gap: 6px; }
+.eng-line { display: flex; align-items: center; gap: 8px; }
+.eng-target { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
+.eng .inline-check { font-size: 12px; line-height: 1.4; }
+.eng-raw-link { align-self: flex-start; font-size: 12px; text-decoration: none; }
+.eng-raw-link:hover { text-decoration: underline; }
+
+.bucket { gap: 6px; }
+.bucket-head { display: flex; align-items: center; gap: 10px; }
+.bucket-title { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+.bucket-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
+.served .dsi-table.api-table { border-left: 0; border-right: 0; border-radius: 0; }
+.served-table thead th:first-child { width: 34%; }
+.served-note, .served-none { padding: 8px 12px 10px; font-size: 11.5px; line-height: 1.4; }
+.stored { display: flex; flex-direction: column; gap: 8px; }
+.stored-item { display: flex; flex-direction: column; gap: 6px; }
+.stored-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
+.stored-value { max-height: 240px; overflow: auto; font-size: 11.5px; }

@@ -373,14 +373,17 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     const scripted = sets.filter((x) => x.how === 'script');
     const served = sets.filter((x) => x.how === 'server');
     const BY = 'Set by the server';
-    if (scripted.length) {
-      const s = scripted.at(-1)!;
-      checks.push(check('identity.server', BY, 'differs', `Written ${s.by}${at(s.at)}, not by a Set-Cookie header`, "Set it in the server's Set-Cookie header"));
-    } else if (served.length) {
+    if (served.length) {
+      // A site that calls Choose in the browser also writes back the _dyid_server it returns, as
+      // DY's API guidance asks: that's on top of the server's own Set-Cookie, not instead of it.
       const s = served.at(-1)!;
       const load = loads[s.load];
       const fromPage = load?.group.page && s.by.split('#')[0] === load.group.page.url.split('#')[0];
-      checks.push(check('identity.server', BY, 'ok', `Set-Cookie${fromPage ? '' : ` from ${pathOf(s.by)}`}${at(s.at)}`));
+      const also = scripted.at(-1);
+      checks.push(check('identity.server', BY, 'ok', `Set-Cookie${fromPage ? '' : ` from ${pathOf(s.by)}`}${at(s.at)}${also ? `. Also written ${also.by}${at(also.at)}` : ''}`));
+    } else if (scripted.length) {
+      const s = scripted.at(-1)!;
+      checks.push(check('identity.server', BY, 'differs', `Written ${s.by}${at(s.at)}, not by a Set-Cookie header`, "Set it in the server's Set-Cookie header"));
     } else if (sets.length) {
       checks.push(check('identity.server', BY, 'unknown', 'It changed, but no Set-Cookie header or script write was seen'));
     } else {

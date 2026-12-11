@@ -103,6 +103,22 @@ export interface WebRequestBody {
   raw?: Array<{ bytes?: ArrayBuffer; file?: string }>;
 }
 
+/** A request body's whole text, uncut (for a fingerprint), or null when it has none to read. */
+export function requestBodyText(body: WebRequestBody | undefined | null): string | null {
+  if (!body?.raw?.length) return null;
+  const chunks = body.raw.flatMap((r) => (r.bytes ? [new Uint8Array(r.bytes)] : []));
+  if (!chunks.length) return null;
+  let total = 0;
+  for (const c of chunks) total += c.byteLength;
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    joined.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(joined);
+}
+
 export function decodeRequestBody(body: WebRequestBody | undefined | null): DecodedBody | null {
   if (!body) return null;
   if (body.formData) {

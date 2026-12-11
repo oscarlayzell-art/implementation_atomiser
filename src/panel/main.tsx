@@ -1,6 +1,7 @@
 // The side panel. Before watching: allow the site and reload, so the watcher starts before DY's
-// script. While watching: a rail with Setup, Context, Events and Identity (the checks, read from
-// the tab's log) and the Log (every DY request, cookie and page note, and the scripted click test).
+// script. While watching: a rail with Setup, Context, Events, API calls, Experiences and Identity
+// (the checks, read from the tab's log) and the Log (every DY request, cookie and page note, and
+// the scripted click test).
 
 import { render, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
@@ -9,8 +10,10 @@ import { adminUrl } from '../shared/dy.ts';
 import { alignNotes, groupByPage, logKey, type LogEntry, type PageGroup } from '../shared/log.ts';
 import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground } from '../shared/messages.ts';
 import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
+import { ApiPage } from './api-page.tsx';
 import { ContextPage } from './context-page.tsx';
 import { EventsPage } from './events-page.tsx';
+import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
 import { PageHeader, RailIcon, type PageId } from './parts.tsx';
 import { SetupPage } from './setup-page.tsx';
@@ -459,6 +462,8 @@ const PAGES: Array<{ id: PageId; label: string }> = [
   { id: 'setup', label: 'Setup' },
   { id: 'context', label: 'Context' },
   { id: 'events', label: 'Events' },
+  { id: 'api', label: 'API' },
+  { id: 'experiences', label: 'Experiences' },
   { id: 'identity', label: 'Identity' },
   { id: 'log', label: 'Log' },
 ];
@@ -698,6 +703,8 @@ function App() {
             (current ? <SetupPage group={current} /> : <p class="empty">Waiting for the page to load…</p>)}
           {page === 'context' && <ContextPage log={log} />}
           {page === 'events' && <EventsPage log={log} onClear={() => void clear()} />}
+          {page === 'api' && <ApiPage log={log} onNavigate={setPage} />}
+          {page === 'experiences' && <ExperiencesPage log={log} />}
           {page === 'identity' && <IdentityPage log={log} masked={masked} onMask={setMasked} />}
           {page === 'log' && (
             <>

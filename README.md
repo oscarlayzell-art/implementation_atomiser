@@ -2,12 +2,12 @@
 
 A Chrome side panel for Dynamic Yield TAMs that shows how DY runs on a customer site.
 
-This is milestone 2: **Setup**, **Context**, **Events** and **Identity**, four pages of checks,
-plus the **Log** from the spike. Every check reads the same per-tab log, so the checks run the
+This is milestone 3: **Setup**, **Context**, **Events**, **API calls**, **Experiences** and
+**Identity**, six pages of checks, plus the **Log** from the spike. Every check reads the same per-tab log, so the checks run the
 same way on a live tab, an exported log and the test logs. Each check says **as expected**,
 **differs** (with the next step from the check catalogue), **not known yet** or **doesn't apply**.
 There are no severities yet. Checks compare DY with DY: the context with the events and page
-views DY received. Facts read from the page, such as its breadcrumb, are shown for reference only.
+views DY received, and the IDs and decisions in API calls with DY's cookies and Choose answers. Facts read from the page, such as its breadcrumb, are shown for reference only.
 
 ## Load it in Chrome
 
@@ -81,13 +81,53 @@ next step, and the raw request. The suggested version 1 events are checked again
   Page views: one per page load and per context change. Revenue events: one currency throughout.
   Custom events are listed with their properties, unchecked.
 
+**API calls** lists the Experience API calls the browser made in the tab (Choose, Engagement and
+any other), grouped by page load, newest first, and checks them against the identification setups
+DY supports:
+
+- **Setup found:** script only; script + API, with Choose first (the first Choose went out before
+  DY's script ran) or script first; API only; or script + API with Choose not in the browser
+  (Engagement calls only). The order is read per page load, from when the first Choose went out
+  and when `api_static.js` ran. A link opens the identity flow.
+- **Across this visit:** calls send `dyid`, `dyid_server` and the session's `dy` whenever the
+  cookies exist (none on a first visit is fine); the values match `_dyid`, `_dyid_server` and
+  `_dyjsession` on the page at that moment; every call names one device; the cookies each Choose
+  answer returned are on the page afterwards with their `maxAge`; each CLICK or IMP engagement
+  names a `decisionId`, and each SLOT_CLICK a `slotId`, that a Choose answer in this visit
+  returned; every call answered with success. Then signs that Choose also runs on the customer's
+  server: a first-visit page response that sets `_dyid_server` or `_dyjsession`, `_dyjsession`
+  set by `Set-Cookie`, or engagements naming IDs no Choose in the browser returned. A server's
+  calls never reach the browser, so signs make that check "not known", with what to ask the
+  customer.
+- **Each page load:** with Choose first and new IDs, whether `_dyid_server` and `_dyjsession` were
+  set before DY's script ran and the script kept `_dyid` equal to the `_dyid_server` Choose
+  returned; with more than one Choose sent without IDs, whether DY returned one visitor or
+  several; and whether every campaign came back NO_DECISION (not known rather than differs when
+  the visitor's bucket is in the global control group).
+- **Each call:** what it asked for (selector names or groups, and the page context), the IDs sent
+  beside the cookies on the page, each campaign returned (name, ID, decision type, and a
+  variation, products or nothing), the cookies returned and whether the page has them afterwards,
+  warnings, and the request and response.
+
+**Experiences** shows what DY served on each page load, newest first:
+
+- The visitor's bucket, worked out from `_dyid` the way DY's Impact Report evaluator does (100
+  buckets; 0 to 4 are the global control group when it is DY's usual 5%).
+- **From DY's script:** each campaign and variation ID the script reported as shown (its `/var`
+  and `/batch` beacons report each one twice; it is counted once). The script sends IDs only.
+- **From Choose:** each campaign the API returned, with its type and variation. Names come with
+  Choose answers that ask for analytics metadata.
+- **Stored by DY:** `_dyexps` and the like, from local storage or cookies, decoded but otherwise
+  shown as stored, because DY doesn't document the format.
+
 **Identity** reads the whole visit in the tab, because cookies outlive page loads:
 
 - `_dyid` and `_dyid_server` side by side, who set each, and whether the values match, with DY's
   copy of `_dyid` in local storage and whether it is the same. **Mask IDs** hides them for screen
   sharing.
 - `_dyid_server` checks: same value as `_dyid`; set by the server (a `Set-Cookie` header, not
-  JavaScript); about a year; the whole site (Domain `.example.com`, Path `/`); Secure; set again
+  JavaScript; a script writing the same value back afterwards, as API setups do, is fine); about
+  a year; the whole site (Domain `.example.com`, Path `/`); Secure; set again
   on every page load that had an ID to copy; removed when consent is withdrawn (shown as not
   tested until the visit includes an opt-out).
 - **Consent:** whether `DY.userActiveConsent` is used; its latest value, and on the last load each
@@ -121,8 +161,16 @@ gaps between its own notes stay exact). Exported logs keep the notes as stored, 
   100 ms while the page loads, then every half second), DY script tags (where they sit in `<head>`, their attributes, and which script
   added them, if one did), a one-letter map of what else is in `<head>`, the page's `<html lang>`
   and breadcrumb (for reference), DY cookie writes, the
-  names of DY's local and session storage keys and DY's copy of `_dyid` in local storage, the answers DY's hosts give to fetch and XHR
-  calls, and your own clicks (the element and a CSS selector for it, never what you type).
+  names of DY's local and session storage keys, DY's copy of `_dyid` and its `_dyexps` values in
+  local storage, the names of the page's other DY globals (such as `DYO`), the answers DY's hosts
+  give to fetch and XHR calls, the body of each Experience API request, and your own clicks (the
+  element and a CSS selector for it, never what you type).
+
+Chrome's request log never shows a response body, so the watcher reads the answers to API calls
+inside the page, and pairs each with its request by a fingerprint of the request body (the same
+fingerprint the background takes from Chrome's copy). An answer is read up to 1 MB and stored cut
+to 16 KB, with its full size; the campaigns, decisions, slots and cookies it returned are kept
+whole, so a long answer still checks.
 
 The Log opens on **Events**: page views, dpx events, recommendations, API calls and your clicks.
 **All** has everything else. The log leaves out repeats that hid events on real sites:
@@ -179,20 +227,22 @@ npm run smoke      # the build in Chrome against a stand-in shop (see below)
 - `src/content/bridge.ts` carries the watcher's notes to the worker, notes your clicks and runs
   the scripted click (`selector.ts` names the clicked element).
 - `src/checks/` the checks: `setup.ts` (one page load), `context.ts` (the load shown, and the
-  visit for the category map), `events.ts` and `identity.ts` (the whole visit), with `signals.ts`
-  decoding what DY received (uia `ctx`, dpx `props`). Pure functions over the log, tested with
+  visit for the category map), `events.ts`, `api.ts`, `experiences.ts` and `identity.ts` (the
+  whole visit), with `signals.ts` decoding what DY received (uia `ctx`, dpx `props`). Pure functions over the log, tested with
   crafted logs in `test/*.test.ts` (`test/fixtures.ts` builds them).
 - `src/panel/` the side panel (Preact): `setup-page.tsx`, `context-page.tsx`, `events-page.tsx`,
-  `identity-page.tsx`, `parts.tsx`, and the Log in `main.tsx`. `summary.ts` and `view.ts` are pure
+  `api-page.tsx`, `experiences-page.tsx`, `identity-page.tsx`, `parts.tsx`, and the Log in
+  `main.tsx`. `summary.ts` and `view.ts` are pure
   and tested.
 - `src/shared/dy.ts` holds everything known about DY's hosts and paths, so a change on DY's side
-  is a one-file fix.
+  is a one-file fix. `src/shared/api.ts` reads Experience API requests and answers, and works out
+  the control bucket; `hash.ts` is the request fingerprint.
 - `test/smoke/run.mjs` loads `dist/` in Chrome for Testing, opens a stand-in shop on localhost (a
-  category page, then a product page) and checks the log and every page of the panel at 440 and
-  360 pixels wide, with screenshots in
-  `test/smoke/out/`. It answers DY's hosts itself, so nothing is sent to DY. It needs
-  Playwright (`PLAYWRIGHT_DIR`, default the global npm folder) and a Chrome that accepts
-  `--load-extension` (`CHROME_PATH`, default `/usr/bin/google-chrome`).
+  category page, then a product page, each calling Choose and Engagement after DY's script runs)
+  and checks the log and every page of the panel at 440 and 360 pixels wide, with screenshots in
+  `test/smoke/out/`. It answers DY's hosts itself, so nothing is sent to DY. It needs Playwright
+  (`PLAYWRIGHT_DIR`, default the global npm folder) and a Chrome that accepts `--load-extension`
+  (`CHROME_PATH`, default `/usr/bin/google-chrome`).
 
 The `dsi-` CSS classes come from the design system, named before the tool was.
 

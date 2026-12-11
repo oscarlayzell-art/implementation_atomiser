@@ -1,0 +1,393 @@
+// The API calls page: Experience API calls from the browser, the setup found and the identity
+// checks, from src/checks/api.ts, laid out as in the approved mockup: counts, the setup found, the
+// checks across the visit, then each page load's Choose cards and Engagement rows, newest first.
+
+import { useMemo, useState } from 'preact/hooks';
+import { apiReport, idTail, returnedText, type ApiCall, type ApiLoad, type IdRow } from '../checks/api.ts';
+import type { LogEntry } from '../shared/log.ts';
+import { hostOf, siteOf } from '../shared/site.ts';
+import { lifeLabel, sizeLabel } from '../shared/text.ts';
+import { CheckRow, PageHeader, StatusIcon, type PageId } from './parts.tsx';
+import { clock, pathOf } from './view.ts';
+
+const SETUP_SHORT: Record<ApiLoad['setup'], string> = {
+  none: 'no DY',
+  script: 'script only',
+  'api-first': 'Choose first',
+  'script-first': 'script first',
+  'api-only': 'API only',
+};
+
+export function ApiPage({ log, onNavigate }: { log: LogEntry[]; onNavigate: (p: PageId) => void }) {
+  const r = useMemo(() => apiReport(log), [log]);
+  const latest = r.loads.at(-1);
+  const host = latest?.url ? hostOf(latest.url) : null;
+  const watched = r.loads.filter((l) => l.full).length;
+  const loads = r.loads.filter((l) => l.calls.length || l.checks.length).reverse();
+  return (
+    <>
+      <PageHeader title="API calls" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} watched` : null}>
+        Experience API calls made from the browser, with what was sent and what came back.
+      </PageHeader>
+
+      <div class="facts" aria-label="Calls in this tab">
+        <span class="dsi-fact">
+          choose <b>{r.counts.choose}</b>
+        </span>
+        <span class="dsi-fact">
+          engagement <b>{r.counts.engagement}</b>
+        </span>
+        <span class="dsi-fact">
+          failed <b>{r.counts.failed}</b>
+        </span>
+      </div>
+
+      <div class="setup-found">
+        <div class="setup-row">
+          <span class="muted-2">Setup found</span>
+          <span class="dsi-tag dsi-tag--api">{r.setup.label}</span>
+        </div>
+        <p class="setup-detail">
+          {r.setup.detail}{' '}
+          <button type="button" class="link setup-link" onClick={() => onNavigate('identity')}>
+            See the identity flow
+          </button>
+        </p>
+      </div>
+
+      {r.checks.length > 0 && (
+        <section class="block" aria-label="Across this visit">
+          <div class="block-head">
+            <h2>Across this visit</h2>
+          </div>
+          <ul class="checks">
+            {r.checks.map((c) => (
+              <CheckRow key={c.id} c={c} />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {loads.length ? (
+        loads.map((l) => <LoadCalls key={l.index} load={l} />)
+      ) : (
+        <p class="empty">No Experience API call from the browser in this tab yet.</p>
+      )}
+    </>
+  );
+}
+
+function LoadCalls({ load }: { load: ApiLoad }) {
+  const chooses = load.calls.filter((c) => c.kind === 'choose');
+  const engagements = load.calls.filter((c) => c.kind === 'engagement');
+  const others = load.calls.filter((c) => c.kind === 'other');
+  const path = load.url ? pathOf(load.url) : 'Before a page load';
+  return (
+    <section class="api-load" aria-label={`API calls on ${path}`}>
+      <div class="api-load-head">
+        <span class="api-load-path dsi-mono" title={load.url}>
+          {path}
+        </span>
+        <span class="api-load-meta dsi-mono">
+          {SETUP_SHORT[load.setup]} · {load.full ? clock(load.t) : 'start not in the log'}
+        </span>
+      </div>
+      {load.checks.length > 0 && (
+        <ul class="checks api-load-checks">
+          {load.checks.map((c) => (
+            <CheckRow key={c.id} c={c} />
+          ))}
+        </ul>
+      )}
+      {chooses.map((c) => (
+        <ChooseCard key={c.id} call={c} />
+      ))}
+      {engagements.length > 0 && <EngagementCard calls={engagements} />}
+      {others.map((c) => (
+        <OtherCard key={c.id} call={c} />
+      ))}
+    </section>
+  );
+}
+
+/** A type such as RECS_DECISION, free to wrap after each underscore in a narrow column. */
+export function TypeName({ type }: { type: string }) {
+  const parts = type.split('_');
+  return (
+    <>
+      {parts.map((p, i) => (
+        <span key={i}>
+          {p}
+          {i < parts.length - 1 && (
+            <>
+              _<wbr />
+            </>
+          )}
+        </span>
+      ))}
+    </>
+  );
+}
+
+const succeeded = (c: ApiCall) => !c.error && c.status !== null && c.status >= 200 && c.status < 300;
+
+function CallStatus({ call }: { call: ApiCall }) {
+  return <span class={`api-status dsi-mono ${succeeded(call) ? 'ok-ink' : call.status === null && !call.error ? 'muted' : 'differs-ink'}`}>{call.error ?? call.status ?? '…'}</span>;
+}
+
+function timing(call: ApiCall): string {
+  const ms = call.tEnd !== null ? `${Math.round(call.tEnd - call.t)} ms · ` : '';
+  return `${ms}${clock(call.t)}`;
+}
+
+function endpoint(call: ApiCall): string {
+  try {
+    const u = new URL(call.entry.url);
+    return `${call.entry.method} ${u.host}${u.pathname}`;
+  } catch {
+    return `${call.entry.method} ${call.entry.url}`;
+  }
+}
+
+function IdTable({ rows }: { rows: IdRow[] }) {
+  return (
+    <table class="dsi-table api-table">
+      <thead>
+        <tr>
+          <th scope="col">In the request</th>
+          <th scope="col">Cookie on the page</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.field}>
+            <th scope="row" class="dsi-mono">
+              {r.field}
+              {r.sent && <span class="api-val">{idTail(r.sent)}</span>}
+            </th>
+            <td>
+              <span class={`inline-check inline-check--${r.status}`}>
+                <StatusIcon status={r.status} size={11} />
+                <span>{r.text}</span>
+              </span>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** "Asked for Hero banner, PDP recs · context PRODUCT 12345": what the call requested. */
+function asked(call: ApiCall): string | null {
+  const q = call.request;
+  if (!q) return call.readable ? null : 'The request body was too long to read.';
+  const parts: string[] = [];
+  const names = [...q.names, ...q.groups.map((g) => `group ${g}`)];
+  if (names.length) parts.push(`Asked for ${names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ')}`);
+  if (q.pageType) parts.push(`context ${q.pageType}${q.pageData.length ? ` ${q.pageData.slice(0, 3).join(', ')}${q.pageData.length > 3 ? '…' : ''}` : ''}`);
+  if (q.listed) parts.push(`${q.listed} listed item${q.listed === 1 ? '' : 's'}`);
+  if (q.implicitPageview) parts.push('counts as a page view');
+  return parts.join(' · ') || null;
+}
+
+function pretty(text: string | null): string {
+  if (!text) return '';
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+}
+
+function ChooseCard({ call }: { call: ApiCall }) {
+  const [open, setOpen] = useState(false);
+  const what = asked(call);
+  const choices = call.answer?.choices ?? [];
+  const requestText = call.entry.body ? (call.entry.body.format === 'json' ? JSON.stringify(call.entry.body.value, null, 2) : call.entry.body.text) : '';
+  const size = (call.entry.body?.bytes ?? 0) + (call.answerBytes ?? 0);
+  return (
+    <section class="api-card" aria-label="Choose call">
+      <div class="api-head">
+        <div class="api-title-row">
+          <span class="dsi-tag dsi-tag--api">choose</span>
+          <span class="api-title">Choose</span>
+          <CallStatus call={call} />
+          <span class="api-time dsi-mono">{timing(call)}</span>
+        </div>
+        <span class="api-url dsi-mono">{endpoint(call)}</span>
+        {what && <span class="api-asked">{what}</span>}
+      </div>
+
+      <div class="api-part">
+        <h3 class="api-h">Identity sent</h3>
+        <IdTable rows={call.idRows} />
+      </div>
+
+      <div class="api-part">
+        <h3 class="api-h">Campaigns returned</h3>
+        {choices.length ? (
+          <table class="dsi-table api-table api-campaigns">
+            <thead>
+              <tr>
+                <th scope="col">Campaign</th>
+                <th scope="col">Type</th>
+                <th scope="col">Returned</th>
+              </tr>
+            </thead>
+            <tbody>
+              {choices.map((c, i) => {
+                const text = returnedText(c);
+                return (
+                  <tr key={`${c.name}:${i}`}>
+                    <th scope="row">
+                      {c.name || 'No name'}
+                      {c.id && <span class="api-val">{c.id}</span>}
+                    </th>
+                    <td class="dsi-mono api-type">
+                      <TypeName type={c.type} />
+                    </td>
+                    <td class={text === 'nothing' ? 'muted' : undefined}>{text}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <p class="note">
+            {call.answer
+              ? 'Choose returned no campaigns.'
+              : call.answerCut
+                ? 'The answer was cut short in this log, so its campaigns can’t be read. Builds from 0.3.0 keep whole answers.'
+                : call.status === null && !call.error
+                  ? 'Waiting for the answer…'
+                  : 'The answer isn’t in the log.'}
+          </p>
+        )}
+        {(call.answer?.warnings ?? []).map((w) => (
+          <p key={w} class="api-warn">
+            DY warned: {w}
+          </p>
+        ))}
+      </div>
+
+      {call.cookieRows.length > 0 && (
+        <div class="api-part">
+          <h3 class="api-h">Cookies returned</h3>
+          <table class="dsi-table api-table">
+            <thead>
+              <tr>
+                <th scope="col">Cookie</th>
+                <th scope="col">On the page after</th>
+              </tr>
+            </thead>
+            <tbody>
+              {call.cookieRows.map((r) => (
+                <tr key={r.cookie.name}>
+                  <th scope="row" class="dsi-mono">
+                    {r.cookie.name}
+                    {r.cookie.maxAge !== null && <span class="api-val">maxAge {lifeLabel(r.cookie.maxAge * 1000)}</span>}
+                  </th>
+                  <td>
+                    <span class={`inline-check inline-check--${r.status}`}>
+                      <StatusIcon status={r.status} size={11} />
+                      <span>{r.text}</span>
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div class="api-foot">
+        <button type="button" class="link" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide' : 'Show'} request and response
+        </button>
+        {size > 0 && <span class="api-size dsi-mono">{sizeLabel(size)}</span>}
+      </div>
+      {open && (
+        <div class="api-raw">
+          <h4 class="detail-label">Request</h4>
+          <pre class="dsi-code">{requestText || 'No body was read.'}</pre>
+          <h4 class="detail-label">Response</h4>
+          <pre class="dsi-code">{call.answerText ? pretty(call.answerText) : 'Not in the log.'}</pre>
+          {call.answerText && call.answerBytes !== null && call.answerBytes > call.answerText.length && (
+            <p class="note">The first {sizeLabel(call.answerText.length)} of {sizeLabel(call.answerBytes)}. The checks read all of it as it arrived.</p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function EngagementCard({ calls }: { calls: ApiCall[] }) {
+  return (
+    <section class="api-card" aria-label="Engagement calls">
+      <div class="api-head api-head--row">
+        <span class="api-title">Engagement</span>
+        <span class="api-time dsi-mono">
+          {calls.length} call{calls.length === 1 ? '' : 's'}
+        </span>
+      </div>
+      {calls.map((call) => (
+        <EngagementRows key={call.id} call={call} />
+      ))}
+    </section>
+  );
+}
+
+function EngagementRows({ call }: { call: ApiCall }) {
+  const [open, setOpen] = useState(false);
+  const idIssue = call.idRows.find((r) => r.status === 'differs');
+  const rows = call.engagementRows.length ? call.engagementRows : null;
+  return (
+    <div class="eng">
+      {(rows ?? [null]).map((row, i) => (
+        <div class="eng-row" key={i}>
+          <div class="eng-line">
+            <span class="dsi-tag dsi-tag--api">{row?.item.type ?? 'engagement'}</span>
+            <span class="eng-target">{row ? (row.campaign ?? (row.status === 'ok' ? 'A Choose campaign' : 'Unknown campaign')) : 'Nothing reported'}</span>
+            <CallStatus call={call} />
+            <span class="api-time dsi-mono">{clock(call.t)}</span>
+          </div>
+          {row && (
+            <span class={`inline-check inline-check--${row.status}`}>
+              <StatusIcon status={row.status} size={11} />
+              <span>{row.text}</span>
+            </span>
+          )}
+        </div>
+      ))}
+      {idIssue && (
+        <span class="inline-check inline-check--differs eng-ids">
+          <StatusIcon status="differs" size={11} />
+          <span>
+            {idIssue.field}: {idIssue.text}
+          </span>
+        </span>
+      )}
+      <button type="button" class="link eng-raw-link" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? 'Hide' : 'Show'} request
+      </button>
+      {open && <pre class="dsi-code api-raw-one">{call.entry.body ? (call.entry.body.format === 'json' ? JSON.stringify(call.entry.body.value, null, 2) : call.entry.body.text) : 'No body was read.'}</pre>}
+    </div>
+  );
+}
+
+function OtherCard({ call }: { call: ApiCall }) {
+  return (
+    <section class="api-card" aria-label="Other API call">
+      <div class="api-head">
+        <div class="api-title-row">
+          <span class="dsi-tag dsi-tag--api">api</span>
+          <span class="api-title">{call.entry.kind === 'collect-api' ? 'Collect' : 'API'}</span>
+          <CallStatus call={call} />
+          <span class="api-time dsi-mono">{timing(call)}</span>
+        </div>
+        <span class="api-url dsi-mono">{endpoint(call)}</span>
+      </div>
+    </section>
+  );
+}

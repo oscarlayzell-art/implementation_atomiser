@@ -70,8 +70,10 @@ await new Promise((r) => server.listen(0, r));
 const port = server.address().port;
 
 // What DY's script does, in miniature, once the visitor has consented: cookies (one rewritten 50 times, as DY does with
-// _dy_soct), the DY object set again and again, a uia page view, a batch and the site's Sync Cart
-// by beacon, and a Choose call whose JSON header makes the browser send a CORS preflight first.
+// _dy_soct), the DY object set again and again, a uia page view, impressions (/var and /batch), the
+// site's Sync Cart by beacon, and DY's experiment selections in local storage. Then the site's own
+// API code, script first: a Choose call whose JSON header makes the browser send a CORS preflight
+// first, the cookies it returns written back, and an Engagement for a click on each campaign.
 const staticJs = `
   for (let i = 0; i < 100; i++) window.DY = window.DY;
   const go = () => {
@@ -81,15 +83,36 @@ const staticJs = `
   document.cookie = '_dyjsession=abc123; path=/; max-age=1800';
   for (let i = 0; i < 50; i++) document.cookie = '_dy_soct=' + Date.now() + '.' + i + '; path=/; max-age=31536000';
   navigator.sendBeacon('https://async-px.dynamicyield.com/uia?cnst=1&sec=8765432', JSON.stringify({ url: location.href, ctx: DY.recommendationContext }));
-  navigator.sendBeacon('https://async-px.dynamicyield.com/batch?cnst=1', JSON.stringify({ md: { rurl: location.href }, data: [{ type: 'imp', expId: 1 }, { type: 'imp', expId: 2 }] }));
+  navigator.sendBeacon('https://async-px.dynamicyield.com/var?cnst=1', JSON.stringify({ t: 'ri', e: 1, ve: '101', va: '[11]' }));
+  navigator.sendBeacon('https://async-px.dynamicyield.com/batch?cnst=1', JSON.stringify({ md: { rurl: location.href }, data: [{ type: 'imp', expId: 1, verId: '101', varIds: [11] }, { type: 'imp', expId: 2, verId: '102', varIds: [22] }] }));
+  localStorage.setItem('_dyexps', JSON.stringify({ 1: { v: 11 }, 2: { v: 22 } }));
   const cart = JSON.parse(localStorage.getItem('shop-cart') || '[]');
   const value = Math.round(cart.reduce((sum, x) => sum + x.itemPrice * x.quantity, 0) * 100) / 100;
   navigator.sendBeacon('https://async-px.dynamicyield.com/dpx?cnst=1', JSON.stringify({ name: 'Sync Cart', url: location.href, props: JSON.stringify({ dyType: 'sync-cart-v1', value, currency: 'GBP', cart }) }));
+  const ids = { user: { dyid: '-4242', dyid_server: '-4242' }, session: { dy: 'abc123' } };
   fetch('https://direct.dy-api.com/v2/serve/user/choose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
-    user: { dyid: '-4242', dyid_server: '-4242' }, session: { dy: 'abc123' }, selector: { names: ['PDP Recs'] },
-    context: { page: { type: 'PRODUCT', data: ['SKU-123'], location: location.href } } }) });
+    ...ids, selector: { names: ['PDP Hero', 'PDP Recs', 'Free delivery bar'] },
+    context: { page: { type: DY.recommendationContext.type, data: DY.recommendationContext.data, location: location.href } } }) })
+    .then((r) => r.json())
+    .then((a) => {
+      for (const c of a.cookies) document.cookie = c.name + '=' + c.value + '; path=/; max-age=' + c.maxAge;
+      const hero = a.choices.find((c) => c.name === 'PDP Hero');
+      const slot = a.choices.find((c) => c.name === 'PDP Recs').variations[0].payload.data.slots[1];
+      return fetch('https://direct-collect.dy-api.com/v2/collect/user/engagement', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+        ...ids, engagements: [{ type: 'CLICK', decisionId: hero.decisionId, variations: [hero.variations[0].id] }, { type: 'SLOT_CLICK', slotId: slot.slotId }] }) });
+    });
   };
   go();`;
+
+// DY's answer to the shop's Choose: a decision, recommendations and a campaign with no decision.
+const chooseAnswer = {
+  choices: [
+    { id: 1001, name: 'PDP Hero', type: 'DECISION', decisionId: 'dec-hero', groups: [], variations: [{ id: 2001, payload: { type: 'CUSTOM_JSON', data: { title: 'Hello' } }, analyticsMetadata: { campaignName: 'PDP Hero', variationName: 'Variation B' } }] },
+    { id: 1002, name: 'PDP Recs', type: 'RECS_DECISION', decisionId: 'dec-recs', groups: [], variations: [{ id: 2002, payload: { type: 'RECS', data: { custom: {}, slots: [{ sku: 'SKU-1', slotId: 'slot-one', productData: {} }, { sku: 'SKU-2', slotId: 'slot-two', productData: {} }] } } }] },
+    { id: 1003, name: 'Free delivery bar', type: 'NO_DECISION', groups: [], variations: [] },
+  ],
+  cookies: [{ name: '_dyid_server', value: '-4242', maxAge: 31536000 }, { name: '_dyjsession', value: 'abc123', maxAge: 1800 }],
+};
 
 const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'atomiser-profile-')), {
   executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome',
@@ -124,8 +147,9 @@ try {
     if (url.endsWith('api_dynamic.js')) return route.fulfill({ contentType: 'application/javascript', body: 'window.DY = window.DY || {}; window.DYO = window.DYO || {};' });
     if (url.endsWith('api_static.js')) return route.fulfill({ contentType: 'application/javascript', body: staticJs });
     if (url.includes('/choose')) {
-      return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ choices: [{ name: 'PDP Recs', decisionId: 'd1', variations: [] }], cookies: [{ name: '_dyid_server', value: '-4242', maxAge: '31536000' }] }) });
+      return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify(chooseAnswer) });
     }
+    if (url.includes('/collect/user/engagement')) return route.fulfill({ status: 204, headers: cors, body: '' });
     return route.fulfill({ headers: cors, body: '' });
   });
 
@@ -163,7 +187,7 @@ try {
 
   // Watching: the rail, with Setup first.
   const rail = await panel.locator('nav.rail').innerText().catch(() => '');
-  check(/Setup[\s\S]*Context[\s\S]*Events[\s\S]*Identity[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1, 'rail shows Setup, Context, Events, Identity and Log, with the live dot');
+  check(/Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1, 'rail shows Setup, Context, Events, API, Experiences, Identity and Log, with the live dot');
   let text = await panel.locator('main').innerText();
   check(text.includes('Installed') && text.includes('8765432') && text.includes('Open in admin'), 'Setup shows Installed and the section with its admin link');
   check(text.includes('Match the US data centre') && /High in the head|Middle of the head|Low in the head/.test(text), 'Setup shows the data centre and the snippet position');
@@ -236,6 +260,44 @@ try {
   check(/\d+ events on 2 pages since \d\d:\d\d:\d\d\./.test(text), 'Events footer counts events and pages');
   await shots('events');
 
+  // API calls: script first, each Choose with its identity and campaigns, the Engagement IDs found in
+  // Choose's answers, and the checks across the visit.
+  await panel.getByRole('button', { name: 'API', exact: true }).click();
+  await wait(300);
+  text = await panel.locator('main').innerText();
+  const facts = (await panel.locator('.facts .dsi-fact').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
+  check(facts.join('|') === 'choose 2|engagement 2|failed 0', `API calls counts (${facts.join(' | ')})`);
+  check((await panel.locator('.setup-row .dsi-tag').innerText()) === 'script + API · script first' && text.includes('On both page loads with Choose, the first Choose went out after DY\u2019s script ran. See the identity flow'), 'API calls: setup found, script first');
+  const apiChecks = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', '')]));
+  const apiState = (label) => apiChecks.find(([l]) => l === label)?.[1];
+  check(['Calls send the IDs whenever the cookies exist', 'IDs sent match the DY cookies on the page', 'Every call sends the same device identification', 'Cookies returned by Choose are set on the page', 'Engagements report a decision or slot Choose returned', 'Every API call gets a successful answer'].every((l) => apiState(l) === 'ok'),
+    `API calls: identity, cookies and engagement checks pass (${apiChecks.map((c) => c.join('=')).join(', ')})`);
+  // The shop's server sets _dyid_server on a first visit, which only a Choose on the server could give it.
+  // A check that isn't ok or differs keeps its detail folded: read it from the row.
+  const signs = await panel.locator('.check', { hasText: 'Signs that Choose runs on the customer' }).first().locator('.check-detail').textContent();
+  check(apiState('Signs that Choose runs on the customer\u2019s server') === 'unknown' && (signs ?? '').includes('On a first visit (no DY cookies sent), the page response set _dyid_server'), `API calls: the shop's first-visit _dyid_server shows as a sign of Choose on the server (${signs})`);
+  const card = await panel.locator('.api-card', { hasText: 'Identity sent' }).first().innerText();
+  check(/user\.dyid[\s\S]*Same as _dyid[\s\S]*user\.dyid_server[\s\S]*Same as _dyid_server[\s\S]*session\.dy[\s\S]*Same as _dyjsession/.test(card), 'Choose card: every ID the same as the page\'s cookie');
+  check(/PDP Hero[\s\S]*DECISION[\s\S]*Variation B/.test(card) && /PDP Recs[\s\S]*RECS_DECISION[\s\S]*2 products/.test(card) && /Free delivery bar[\s\S]*NO_DECISION[\s\S]*nothing/.test(card), 'Choose card: the campaigns returned');
+  check(/_dyid_server[\s\S]*Set on the page, with its maxAge[\s\S]*_dyjsession[\s\S]*Set on the page, with its maxAge/.test(card), `Choose card: both cookies written back (${(/Cookies returned[\s\S]*/.exec(card) ?? [''])[0].replace(/\s+/g, ' ').slice(0, 200)})`);
+  const eng = await panel.locator('.api-card', { hasText: 'Engagement' }).first().innerText();
+  check(eng.includes('decisionId matches the Choose response for PDP Hero') && eng.includes('slotId matches the Choose response for PDP Recs, slot 2 (SKU SKU-2)'), 'Engagement: the click and the slot click match Choose');
+  await panel.locator('.api-foot .link').first().click();
+  await wait(200);
+  const raw = await panel.locator('.api-raw').first().innerText();
+  check(raw.includes('"selector"') && raw.includes('"decisionId": "dec-hero"'), 'Choose card opens to its request and response');
+  await shots('api');
+
+  // Experiences: what DY's script and Choose served on the product page, the bucket, and dyexps.
+  await panel.getByRole('button', { name: 'Experiences' }).click();
+  await wait(300);
+  text = await panel.locator('main').innerText();
+  check(text.includes('Bucket 95: DY Experiences'), `Experiences: the global control group bucket from _dyid (${(/Bucket[^\n]*/.exec(text) ?? ['none'])[0]})`);
+  const firstLoad = await panel.locator('.api-load').first().innerText();
+  check(/From DY\u2019s script[\s\S]*1\s+11\s+Impression[\s\S]*2\s+22\s+Impression/.test(firstLoad) && /From Choose[\s\S]*PDP Hero[\s\S]*Variation B/.test(firstLoad), `Experiences: the product page's campaigns from the script and from Choose (${firstLoad.replace(/\s+/g, ' ').slice(0, 160)})`);
+  check(text.includes('_dyexps') && text.includes('"v": 11'), 'Experiences: dyexps from local storage, decoded');
+  await shots('experiences');
+
   await panel.getByRole('button', { name: 'Identity' }).click();
   await wait(300);
   text = await panel.locator('main').innerText();
@@ -281,6 +343,12 @@ try {
   check(has((e) => e.k === 'dy' && e.kind === 'pageview' && e.body?.format === 'json') === 1, 'uia page view with its body');
   check(has((e) => e.k === 'dy' && e.kind === 'batch' && e.body?.value?.data?.length === 2) === 1, 'batch beacon classified');
   check(has((e) => e.k === 'dy' && e.kind === 'choose' && e.body?.value?.user?.dyid === '-4242' && e.status === 200) === 1, 'Choose with its body and status');
+  const chooseReq = productEntries.find((e) => e.k === 'dy' && e.kind === 'choose');
+  const chooseNote = productEntries.find((e) => e.k === 'note' && e.kind === 'fetch-response' && /\/choose$/.test(e.data.url));
+  check(!!chooseReq?.bodyHash && chooseNote?.data.reqHash === chooseReq.bodyHash && chooseNote?.data.api?.choices?.length === 3 && chooseNote.data.api.choices[1].variations[0].slots.length === 2,
+    'Choose answer kept with its campaigns and slots, paired to its request by fingerprint');
+  check(has((e) => e.k === 'dy' && e.kind === 'engagement-api' && e.status === 204 && e.body?.value?.engagements?.length === 2) === 1, 'Engagement with its body and 204');
+  check(has((e) => e.k === 'note' && e.kind === 'load' && e.data.storage?.exps?._dyexps) === 1, "load note keeps DY's _dyexps");
   check(has((e) => e.k === 'dy' && e.method === 'OPTIONS') === 0, `no CORS preflights in the log (the shop sent ${preflights})`);
   const propsOf = (e) => { try { return JSON.parse(e.body?.value?.props ?? '{}'); } catch { return {}; } };
   const sku = (s) => has((e) => e.k === 'dy' && e.kind === 'event' && propsOf(e).productId === s);

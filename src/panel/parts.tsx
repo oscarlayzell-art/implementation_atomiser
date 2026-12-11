@@ -4,7 +4,7 @@
 import type { ComponentChildren } from 'preact';
 import type { Check, CheckStatus } from '../checks/types.ts';
 
-export type PageId = 'setup' | 'context' | 'events' | 'identity' | 'log';
+export type PageId = 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'log';
 
 const ICONS: Record<PageId, preact.JSX.Element> = {
   setup: <path d="M8 7l-5 5 5 5M16 7l5 5-5 5" />,
@@ -15,6 +15,13 @@ const ICONS: Record<PageId, preact.JSX.Element> = {
     </>
   ),
   events: <path d="M3 12h4l2.5-6 5 12 2.5-6h4" />,
+  api: <path d="M4 8h15l-3-3M20 16H5l3 3" />,
+  experiences: (
+    <>
+      <path d="M12 3l9 5-9 5-9-5 9-5z" />
+      <path d="M3 13l9 5 9-5" />
+    </>
+  ),
   identity: (
     <>
       <rect x="3" y="5" width="18" height="14" rx="2" />

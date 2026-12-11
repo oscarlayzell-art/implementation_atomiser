@@ -75,6 +75,12 @@ test('written by a script differs, naming the script', () => {
   assert.equal(r.dyidServerBy, 'written by an inline script (line 97)');
 });
 
+test('set by the server and also written back by the page\u2019s API code (as Choose asks) passes, naming both', () => {
+  const r = identityReport(journey({ sets: (t0) => [...serverSets(t0 + 40), ...scriptWrites(t0 + 744, `_dyid_server=${DYID}; max-age=${YEAR_S}; path=/`, `${SITE}/:97:14`)] }));
+  assert.equal(status(r, 'identity.server'), 'ok');
+  assert.equal(detail(r, 'identity.server'), 'Set-Cookie at +40 ms. Also written by an inline script (line 97) at +744 ms');
+});
+
 test("set before watching began, or by something the log can't see, is unknown", () => {
   const before = identityReport(journey({ sets: () => [], cookies: [cookie('_dyid', DYID), cookie('_dyid_server', DYID)] }));
   assert.equal(status(before, 'identity.server'), 'unknown');

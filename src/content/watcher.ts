@@ -3,8 +3,10 @@
 // sendBeacon and cookie writes. It changes nothing the page sees: every hook passes straight
 // through to the original, and nothing here may throw into the page.
 
+import { isApiUrl, MAX_API_RESPONSE } from '../shared/api.ts';
 import { CookieFilter, parseCookieWrite } from '../shared/cookies.ts';
 import { DY_HOSTS, isDyHost, isDyName } from '../shared/dy.ts';
+import { hash53 } from '../shared/hash.ts';
 import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared/messages.ts';
 
 (() => {
@@ -475,6 +477,15 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     return out;
   }
 
+  /** The page's own globals whose names start with DY or dy, such as DYO. */
+  function globalNames(): string[] {
+    try {
+      return Object.keys(window).filter((k) => /^_?dy/i.test(k) && k !== 'DY').slice(0, 30);
+    } catch {
+      return [];
+    }
+  }
+
   /** DY's keys in the page's storage (names only). */
   function storageKeys(get: () => Storage): string[] {
     try {
@@ -483,7 +494,24 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
       return [];
     }
   }
-  const storageNow = () => ({ local: storageKeys(() => localStorage), session: storageKeys(() => sessionStorage), ids: localIds() });
+  /**
+   * What DY keeps of the visitor's experiment selections and attribution (dy.dev: Cookies and Local
+   * Storage). Its format isn't documented, so it is kept as stored, cut at 8 KB.
+   */
+  const EXPS_KEYS = ['_dyexps', '_dy_att_exps', 'dyexps', 'dy_att_exps'];
+  function expsValues(): Record<string, string> {
+    const out: Record<string, string> = {};
+    try {
+      for (const name of EXPS_KEYS) {
+        const v = localStorage.getItem(name);
+        if (v !== null) out[name] = v.slice(0, 8192);
+      }
+    } catch {
+      // Storage blocked: nothing to add.
+    }
+    return out;
+  }
+  const storageNow = () => ({ local: storageKeys(() => localStorage), session: storageKeys(() => sessionStorage), ids: localIds(), exps: expsValues() });
   window.addEventListener('load', () => {
     poll();
     const dy = w.DY as Record<string, unknown> | undefined;
@@ -491,6 +519,8 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
       hasDY: !!dy,
       hasDYO: !!w.DYO,
       dyKeys: dy ? Object.keys(dy).slice(0, 40) : [],
+      // DY's other globals, by name only (such as DYO).
+      globals: globalNames(),
       storage: storageNow(),
     });
     // DY's script may store more once the page has loaded: look again a little later.
@@ -531,8 +561,27 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
     return String(body);
   }
 
-  function cut(text: string): string {
-    return text.length > MAX_RESPONSE ? `${text.slice(0, MAX_RESPONSE)}… (cut)` : text;
+  function cut(text: string, max = MAX_RESPONSE): string {
+    return text.length > max ? `${text.slice(0, max)}… (cut)` : text;
+  }
+
+  /**
+   * An Experience API answer is kept whole (up to MAX_API_RESPONSE) for the background to read, with
+   * a fingerprint of the request body, so it pairs with the request Chrome logged even when several
+   * calls run at once.
+   */
+  function responseNote(kind: string, base: Record<string, unknown>, text: string, api: boolean, reqText: string | null): void {
+    const max = api ? MAX_API_RESPONSE : MAX_RESPONSE;
+    const extra: Record<string, unknown> = {};
+    if (api) {
+      extra.bytes = text.length;
+      if (text.length > max) extra.cut = true;
+      if (reqText !== null) {
+        extra.reqHash = hash53(reqText);
+        extra.reqBytes = reqText.length;
+      }
+    }
+    note(kind, { ...base, body: cut(text, max), ...extra });
   }
 
   /** An answer from a known DY host is worth a note when it says something or went wrong. */
@@ -542,20 +591,32 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
 
   const originalFetch = window.fetch;
   window.fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const promise = originalFetch.call(this, input, init);
+    // An API call's body is read before the call starts: a Request's body can be read only once.
+    let reqText: Promise<string | null> | null = null;
     try {
       const url = input instanceof Request ? input.url : String(input);
+      if (isApiUrl(new URL(url, location.href).href)) {
+        const t = bodyText(init?.body);
+        reqText = t !== null ? Promise.resolve(t) : input instanceof Request && !input.bodyUsed ? input.clone().text() : Promise.resolve(null);
+      }
+    } catch {
+      reqText = null;
+    }
+    const promise = originalFetch.call(this, input, init);
+    try {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href).href;
       if (dyUrl(url)) {
         const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
         const started = now();
         const known = knownHost(url);
+        const api = reqText !== null;
         if (!known) note('fetch', { url, method, body: bodyText(init?.body) });
         promise.then(
           (res) => {
             const copy = res.clone();
-            copy.text().then(
-              (text) => {
-                if (worthNoting(known, res.status, text)) note('fetch-response', { url, method, status: res.status, ms: Math.round(now() - started), body: cut(text) });
+            Promise.all([copy.text(), (reqText ?? Promise.resolve(null)).catch(() => null)]).then(
+              ([text, sent]) => {
+                if (worthNoting(known, res.status, text)) responseNote('fetch-response', { url, method, status: res.status, ms: Math.round(now() - started) }, text, api, sent);
               },
               () => note('fetch-response', { url, method, status: res.status }),
             );
@@ -586,15 +647,20 @@ import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared
       if (info && dyUrl(info.url)) {
         const started = now();
         const known = knownHost(info.url);
+        const api = isApiUrl(info.url);
+        const sent = api ? bodyText(body) : null;
         if (!known) note('xhr', { ...info, body: bodyText(body) });
         this.addEventListener('loadend', () => {
           let text = '';
           try {
-            text = this.responseType === '' || this.responseType === 'text' ? this.responseText : `[${this.responseType}]`;
+            text =
+              this.responseType === '' || this.responseType === 'text' ? this.responseText
+              : this.responseType === 'json' && api ? JSON.stringify(this.response)
+              : `[${this.responseType}]`;
           } catch {
             text = '';
           }
-          if (worthNoting(known, this.status, text)) note('xhr-response', { ...info, status: this.status, ms: Math.round(now() - started), body: cut(text) });
+          if (worthNoting(known, this.status, text)) responseNote('xhr-response', { ...info, status: this.status, ms: Math.round(now() - started) }, text, api, sent);
         });
       }
     } catch {

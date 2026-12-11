@@ -1,7 +1,9 @@
 // Crafted logs for the check tests: one page load as DY's guidance says, with a knob for each
 // rule a check looks at. Every value here is made up.
 
+import { compactApiNote } from '../src/shared/api.ts';
 import { classifyDyUrl } from '../src/shared/dy.ts';
+import { hash53 } from '../src/shared/hash.ts';
 import type { CookieInfo, DyRequestEntry, LogEntry, NoteEntry, PageEntry } from '../src/shared/log.ts';
 
 export const T0 = Date.parse('2026-12-10T12:00:00Z');
@@ -180,7 +182,7 @@ export function snapshot(t: number, cookies: CookieInfo[]): LogEntry {
 
 const PX = 'https://async-px-eu.dynamicyield.com';
 
-function jsonBody(value: unknown) {
+export function jsonBody(value: unknown) {
   const text = JSON.stringify(value);
   return { format: 'json' as const, value, text, bytes: text.length, truncated: false };
 }
@@ -198,4 +200,94 @@ export function dpx(t: number, name: string, props: Record<string, unknown> | nu
 /** A context change found by the watcher's poll (an in-place change, its caller unseen). */
 export function ctxSeen(t: number, value: unknown, since: number, url = `${SITE}/`): NoteEntry {
   return note(t, 'context-changed', { value, how: 'seen', since }, url);
+}
+
+// ---- Experience API calls -----------------------------------------------------------------------
+
+export const CHOOSE_URL = 'https://direct.dy-api.eu/v2/serve/user/choose';
+export const ENGAGEMENT_URL = 'https://direct-collect.dy-api.eu/v2/collect/user/engagement';
+export const SESSION = 'sess-0001';
+
+export interface Ids {
+  dyid?: string;
+  dyid_server?: string;
+  session?: string;
+}
+
+/** The IDs a returning visitor's calls send, from their cookies. */
+export const IDS: Ids = { dyid: DYID, dyid_server: DYID, session: SESSION };
+
+function idBody(ids: Ids | null): Record<string, unknown> {
+  const user: Record<string, unknown> = { active_consent_accepted: true };
+  if (ids?.dyid) user.dyid = ids.dyid;
+  if (ids?.dyid_server) user.dyid_server = ids.dyid_server;
+  return ids?.session ? { user, session: { dy: ids.session } } : { user };
+}
+
+export function decision(name: string, decisionId: string, variation = 'Variation B', id = 1000001): Record<string, unknown> {
+  return {
+    id, name, type: 'DECISION', decisionId, groups: [],
+    variations: [{ id: 2000001, payload: { type: 'CUSTOM_JSON', data: { title: 'Hello' } }, analyticsMetadata: { campaignId: id, campaignName: name, variationId: 2000001, variationName: variation } }],
+  };
+}
+
+export function recs(name: string, decisionId: string, slots: Array<[string, string]>, id = 1000002): Record<string, unknown> {
+  return {
+    id, name, type: 'RECS_DECISION', decisionId, groups: [],
+    variations: [{ id: 2000002, payload: { type: 'RECS', data: { custom: {}, slots: slots.map(([sku, slotId]) => ({ sku, slotId, productData: { name: `Product ${sku}` } })) } } }],
+  };
+}
+
+export function noDecision(name: string, id = 1000003): Record<string, unknown> {
+  return { id, name, type: 'NO_DECISION', groups: [], variations: [] };
+}
+
+export function answer(choices: unknown[], cookies: Array<{ name: string; value: string; maxAge: number }> = []): Record<string, unknown> {
+  return { choices, cookies };
+}
+
+export interface ChooseCall {
+  ids?: Ids | null;
+  names?: string[];
+  pageType?: string;
+  answer?: unknown;
+  status?: number;
+  /** ms the call took. */
+  ms?: number;
+  /** Leave out the body fingerprints, as builds before 0.3.0 did. */
+  noHash?: boolean;
+  /** The answer as a build before 0.3.0 kept it: cut at 32 KB, not read into api. */
+  cutAt?: number;
+  url?: string;
+}
+
+/** A Choose call: Chrome's request entry, and the answer the page watcher saw (trimmed as the background does). */
+export function choose(t: number, o: ChooseCall = {}): LogEntry[] {
+  const body = {
+    ...idBody(o.ids === undefined ? IDS : o.ids),
+    context: { page: { type: o.pageType ?? 'HOMEPAGE', data: [], location: o.url ?? `${SITE}/`, locale: 'en_GB' }, device: { userAgent: 'test' } },
+    selector: { names: o.names ?? ['Hero banner'] },
+  };
+  const text = JSON.stringify(body);
+  const ms = o.ms ?? 80;
+  const hash = o.noHash ? undefined : hash53(text);
+  const request = req(t, CHOOSE_URL, { method: 'POST', type: 'xmlhttprequest', status: o.status ?? 200, tEnd: t + ms, body: jsonBody(body), ...(hash ? { bodyHash: hash } : {}) });
+  const reply = JSON.stringify(o.answer ?? answer([decision('Hero banner', 'dec-1')]));
+  const raw = { url: CHOOSE_URL, method: 'POST', status: o.status ?? 200, ms, body: o.cutAt ? `${reply.slice(0, o.cutAt)}… (cut)` : reply, ...(hash ? { reqHash: hash, reqBytes: text.length, bytes: reply.length } : {}) };
+  const data = o.cutAt ? raw : compactApiNote(raw);
+  return [request, note(t + ms + 2, 'fetch-response', data, o.url ?? `${SITE}/`)];
+}
+
+/** An Engagement call reporting these engagements, answered 204. */
+export function engagement(t: number, engagements: unknown[], ids: Ids | null = IDS): DyRequestEntry {
+  const body = { ...idBody(ids), engagements };
+  return req(t, ENGAGEMENT_URL, { method: 'POST', type: 'xmlhttprequest', status: 204, tEnd: t + 30, body: jsonBody(body), bodyHash: hash53(JSON.stringify(body)) });
+}
+
+/** A cookie Chrome saw change, with the life it was set with. */
+export function cookieChange(t: number, name: string, value: string, maxAgeS: number | null): LogEntry {
+  return {
+    k: 'cookie-change', t, removed: false, cause: 'explicit',
+    cookie: cookie(name, value, maxAgeS === null ? { session: true, expirationDate: undefined } : { expirationDate: (t + maxAgeS * 1000) / 1000 }),
+  };
 }

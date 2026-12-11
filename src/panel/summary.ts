@@ -351,7 +351,8 @@ export function describeResponse(d: Record<string, unknown>): string {
   } catch {
     parsed = null;
   }
-  const o = obj(parsed);
+  // From 0.3.0 the background keeps what a Choose answer returned in api, and only the start of its text.
+  const o = obj(d.api) ?? obj(parsed);
   if (info?.kind === 'choose' && o) {
     const choices = Array.isArray(o.choices) ? (o.choices as unknown[]).map((c) => obj(c) ?? {}) : [];
     const cookies = Array.isArray(o.cookies) ? (o.cookies as unknown[]).map((c) => String(obj(c)?.name ?? '?')) : [];

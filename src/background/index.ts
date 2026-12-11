@@ -2,9 +2,11 @@
 // log in session storage, and carries messages between the panel and the page.
 // It never calls DY or any other API itself.
 
+import { API_KINDS, compactApiNote } from '../shared/api.ts';
 import { CookieFilter } from '../shared/cookies.ts';
-import { decodeRequestBody, parseSetCookie, queryParams, type WebRequestBody } from '../shared/decode.ts';
+import { decodeRequestBody, parseSetCookie, queryParams, requestBodyText, type WebRequestBody } from '../shared/decode.ts';
 import { classifyDyUrl, isDyHostPattern, isDyName } from '../shared/dy.ts';
+import { hash53 } from '../shared/hash.ts';
 import {
   appendEntries,
   logKey,
@@ -206,6 +208,9 @@ chrome.webRequest.onBeforeRequest.addListener(
     // Decode now: the body's bytes are only lent to this listener.
     const info = details.method === 'OPTIONS' ? null : classifyDyUrl(details.url);
     const body = info ? decodeRequestBody(details.requestBody as WebRequestBody | undefined) : null;
+    // An API call's whole body, fingerprinted, pairs it with the answer the page watcher saw.
+    const sent = info && API_KINDS.has(info.kind) ? requestBodyText(details.requestBody as WebRequestBody | undefined) : null;
+    const bodyHash = sent === null ? undefined : hash53(sent);
     void (async () => {
       await ready;
       if (details.type === 'main_frame' && details.tabId >= 0) {
@@ -241,6 +246,7 @@ chrome.webRequest.onBeforeRequest.addListener(
         type: details.type,
         params: queryParams(details.url),
         body,
+        ...(bodyHash ? { bodyHash } : {}),
       });
     })();
   },
@@ -390,7 +396,9 @@ chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) =
         // would put its notes on the wrong page load. Shift them onto the browser's clock, the one
         // network requests are timed by; the panel refines the shift per page document (alignNotes).
         const clock = cs !== null && doc ? { t: n.t - cs, cs, doc } : { t: n.t };
-        push(tabId, { k: 'note', ...clock, url: n.url, kind: n.kind, data: n.data });
+        // An Experience API answer arrives whole: keep what the checks read, and the start of its text.
+        const data = n.kind === 'fetch-response' || n.kind === 'xhr-response' ? compactApiNote(n.data) : n.data;
+        push(tabId, { k: 'note', ...clock, url: n.url, kind: n.kind, data });
         if (n.kind === 'load') {
           void snapshotCookies(tabId, n.url);
           setTimeout(() => void snapshotCookies(tabId, n.url), 4000);
