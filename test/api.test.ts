@@ -367,6 +367,39 @@ test('a click on what the server picked: reported by a SLOT_CLICK from the brows
   assert.equal(find(heard, 'api.engagement-ids')?.status, 'ok');
 });
 
+test('a click on a tile holding no IDs counts by the product it opened, when a slot this route got named it', () => {
+  const dec = decisionIdFor([2000001]);
+  const slot = slotIdFor('SKU-7', dec, 1);
+  const held = idsNote(at(900), [dec, slot, slotIdFor('SKU-8', dec, 2)], '', 'response', `${SITE}/api/recs`);
+  // A single-page site: the tile click pushes the product's address, then the page sets its context.
+  const opens = (t: number, sku: string) => [
+    userClick(at(t), '\u200b'),
+    note(at(t + 100), 'url-change', { how: 'pushState', url: `${SITE}/p/${sku.toLowerCase()}?variant=${sku}` }),
+    note(at(t + 400), 'context-changed', { value: { type: 'PRODUCT', data: [sku], lng: 'en_GB' }, how: 'set', by: ['https://www.example.com/app.js:1:200'] }, `${SITE}/p/${sku.toLowerCase()}`),
+  ];
+
+  const heard = apiReport(visit([held, ...opens(3000, 'SKU-7'), engagement(at(3600), [{ type: 'SLOT_CLICK', slotId: slot }]), userClick(at(9000), 'Logo')]));
+  const ok = find(heard, 'api.clicks')!;
+  assert.equal(ok.status, 'ok');
+  assert.equal(ok.detail, 'Your click on content Choose picked was followed by SLOT_CLICK naming it, from the browser. It counts by the product it opened: a slot the server’s Choose picked for that page named SKU-7, though the tile held no IDs. Your other click didn’t open a product Choose picked or land on an element holding its IDs.');
+  const click = heard.loads.at(-1)!.clicks[0];
+  assert.equal(click.opened, 'SKU-7');
+  assert.equal(click.text, '', 'invisible characters dropped');
+  assert.equal(click.where, 'answer /api/recs');
+
+  const silent = find(apiReport(visit([held, ...opens(3000, 'SKU-7')])), 'api.clicks')!;
+  assert.equal(silent.status, 'unknown');
+  assert.match(silent.detail, /^No CLICK or SLOT_CLICK naming it left the browser after your click on content Choose picked \(the click that opened SKU-7\)\. It counts by the product it opened: .* The same product can also show outside DY’s content, so check which tile was clicked\. A Choose on the customer’s server picked that content/);
+
+  // The slot came with an earlier route: that content was gone once the address changed.
+  const moved = apiReport(visit([held, note(at(2000), 'url-change', { how: 'pushState', url: `${SITE}/other` }), ...opens(3000, 'SKU-7')]));
+  assert.equal(moved.loads.at(-1)!.clicks.length, 0);
+  assert.match(find(moved, 'api.clicks')!.detail, /^Your click didn’t land on an element holding the IDs/);
+
+  // A product no slot named isn't placed either.
+  assert.equal(apiReport(visit([held, ...opens(3000, 'SKU-99')])).loads.at(-1)!.clicks.length, 0);
+});
+
 test('text an older build read as an ID, naming no variations, is left out, and so are clicks credited to it', () => {
   // Builds before 0.3.3 kept such text: a script's file name and a link on a real page.
   const fake = note(at(900), 'dy-ids', { source: 'page', how: 'dom-ready', items: [{ kind: 'decision', hash: 'h-fake', decision: 'd-fake', variations: [], sku: null, where: 'script', attr: 'src' }] });

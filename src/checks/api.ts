@@ -28,6 +28,7 @@ import { hash53 } from '../shared/hash.ts';
 import { groupByPage, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
 import { clockOf, isFullLoad, notesOf, scriptFileOf } from './setup.ts';
+import { ctxData, ctxMoments } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 // The catalogue's next steps.
@@ -442,6 +443,9 @@ export interface DyClick {
   decisions: string[];
   /** How many IDs the clicked content held: 1 for one product or banner. */
   count: number;
+  /** The SKU of the product the click opened, when that is how it was placed: the click landed on
+   * nothing holding IDs, but a slot Choose picked for that page named the product it opened. */
+  opened: string | null;
   /** A Choose on the customer's server picked it. */
   server: boolean;
   reported: { call: ApiCall; type: string } | null;
@@ -453,6 +457,10 @@ export interface DyClick {
 const CLICK_TYPES = new Set(['CLICK', 'SLOT_CLICK']);
 /** How long after a click its Engagement call may leave. */
 const CLICK_WINDOW_MS = 10_000;
+/** A click opened a page when its route change or page request started this soon after it. */
+const NAV_MS = 2000;
+/** ...and that page set a product context this soon after the click. */
+const OPEN_MS = 5000;
 
 function pageIdsOf(log: LogEntry[], loadOf: Map<LogEntry, number>): PageId[] {
   const out: PageId[] = [];
@@ -524,27 +532,82 @@ function serverChoices(ids: PageId[], returned: { decisions: Set<string>; slots:
 }
 
 /** The engagement that reported a click: a CLICK or SLOT_CLICK naming the clicked content, soon after it. */
+/** Click text without the invisible characters some sites put in image links. */
+function clickText(d: Record<string, unknown>): string {
+  return String(d.text ?? '').replace(/[\u200b-\u200d\u2060\ufeff]/g, '').trim().slice(0, 60);
+}
+
+/**
+ * The product a click opened: a route change or page request started right after it, and the page
+ * then set a PRODUCT context. Sites that keep Choose's IDs in their data, not on the tiles, can
+ * still be placed this way, by the SKU the slot named.
+ */
+function openedBy(n: NoteEntry, load: number, groups: PageGroup[]): string | null {
+  const group = groups[load];
+  if (!group) return null;
+  const from = pathOnly(n.url);
+  const moved = group.entries.some((e) => e.k === 'note' && e.kind === 'url-change' && e.t >= n.t && e.t <= n.t + NAV_MS && pathOnly(String(dataOf(e.data).url ?? e.url)) !== from);
+  const next = groups.slice(load + 1).find((g) => g.page);
+  const loaded = !!next?.page && next.page.t >= n.t && next.page.t <= n.t + NAV_MS;
+  if (!moved && !loaded) return null;
+  const later = [...ctxMoments(group).filter((m) => m.t > n.t), ...(loaded ? ctxMoments(next!) : [])].filter((m) => m.t <= n.t + OPEN_MS);
+  const product = later.find((m) => m.ctx.type === 'PRODUCT');
+  return product ? (ctxData(product.ctx)[0] ?? null) : null;
+}
+
+/** When the route a click happened on began: its load, or the last route change before it. */
+function routeStart(n: NoteEntry, group: PageGroup): number {
+  let start = group.page?.t ?? group.entries[0]?.t ?? n.t;
+  let path = group.page ? pathOnly(group.page.url) : null;
+  for (const e of group.entries) {
+    if (e.t > n.t) break;
+    if (e.k !== 'note' || e.kind !== 'url-change') continue;
+    const to = pathOnly(String(dataOf(e.data).url ?? e.url));
+    if (path !== null && to !== path) start = e.t;
+    path = to;
+  }
+  return start;
+}
+
 function clicksOf(log: LogEntry[], loadOf: Map<LogEntry, number>, groups: PageGroup[], calls: ApiCall[], server: ServerChoice[], pageIds: PageId[]): DyClick[] {
   const onServer = new Set(server.map((c) => c.decision));
   // Only IDs read as DY's count: a click credited to anything else wasn't on content Choose picked.
   const known = new Set(pageIds.flatMap((x) => [x.hash, x.decision]));
+  const skuOf = new Map(pageIds.filter((x) => x.kind === 'slot' && x.sku).map((x) => [x.hash, x.sku!]));
   const out: DyClick[] = [];
   for (const n of log) {
     if (n.k !== 'note' || n.kind !== 'user-click') continue;
     const d = dataOf(n.data);
     const dy = dataOf(d.dy);
-    const hashes = Array.isArray(dy.hashes) ? dy.hashes.map(String).filter((h) => known.has(h)) : [];
-    const decisions = Array.isArray(dy.decisions) ? dy.decisions.map(String).filter((h) => known.has(h)) : [];
-    if (!hashes.length && !decisions.length) continue;
+    let hashes = Array.isArray(dy.hashes) ? dy.hashes.map(String).filter((h) => known.has(h)) : [];
+    let decisions = Array.isArray(dy.decisions) ? dy.decisions.map(String).filter((h) => known.has(h)) : [];
     const load = loadOf.get(n) ?? -1;
     const group = load >= 0 ? groups[load] : null;
+    let opened: string | null = null;
+    let where = String(dy.where ?? d.selector ?? '');
+    if (!hashes.length && !decisions.length && group) {
+      // Nothing on the element: place it by the product it opened, against the slots this route got.
+      const sku = openedBy(n, load, groups);
+      const since = routeStart(n, group);
+      const slots = sku ? pageIds.filter((x) => x.kind === 'slot' && x.sku === sku && x.load === load && x.t <= n.t && x.t >= since) : [];
+      if (!slots.length) continue;
+      opened = sku;
+      hashes = slots.map((x) => x.hash);
+      decisions = [...new Set(slots.map((x) => x.decision))];
+      where = list([...new Set(slots.map((x) => (x.source === 'response' ? `answer ${pathOnly(x.where)}` : x.where)))].slice(0, 2));
+    }
+    if (!hashes.length && !decisions.length) continue;
     const after = calls.filter((c) => c.kind === 'engagement' && c.t >= n.t - 200 && c.t <= n.t + CLICK_WINDOW_MS);
     let reported: DyClick['reported'] = null;
     let other = 0;
     for (const call of after) {
       const hit = call.items.find((item) => {
         if (!CLICK_TYPES.has(item.type)) return false;
-        if (item.slotId) return hashes.includes(hash53(item.slotId));
+        if (item.slotId) {
+          const h = hash53(item.slotId);
+          // Another slot of the same product counts: which tile showing it was clicked can't be told.
+          return hashes.includes(h) || (opened !== null && skuOf.get(h) === opened);
+        }
         return !!item.decisionId && decisions.includes(decisionHash(item.decisionId));
       });
       if (hit) {
@@ -557,11 +620,12 @@ function clicksOf(log: LogEntry[], loadOf: Map<LogEntry, number>, groups: PageGr
       t: n.t,
       load,
       at: group?.page ? clockOf(group).rel(n.t) : null,
-      text: String(d.text ?? '').slice(0, 60),
-      where: String(dy.where ?? d.selector ?? ''),
+      text: clickText(d),
+      where,
       hashes,
       decisions,
-      count: Number(dy.count ?? hashes.length) || hashes.length,
+      count: opened ? 1 : Number(dy.count ?? hashes.length) || hashes.length,
+      opened,
       server: decisions.some((x) => onServer.has(x)),
       reported,
       other,
@@ -984,7 +1048,8 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
   }
 
   // Clicks on content Choose picked reach DY as CLICK or SLOT_CLICK.
-  if (clicks.length) out.push(clicksCheck(clicks));
+  const userClicks = log.filter((e) => e.k === 'note' && e.kind === 'user-click').length;
+  if (clicks.length) out.push(clicksCheck(clicks, Math.max(0, userClicks - clicks.length)));
   else if (server.length) {
     const unplaced = unplacedClicks(log, calls, server);
     if (unplaced) out.push(unplaced);
@@ -1008,22 +1073,45 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
   return out;
 }
 
-const quoted = (c: DyClick) => (c.text ? `“${c.text}”` : 'a click');
+const quoted = (c: DyClick) => (c.opened ? `the click that opened ${c.opened}` : c.text ? `“${c.text}”` : 'a click');
 
-function clicksCheck(clicks: DyClick[]): Check {
+/** How clicks placed by the product they opened count, and what the rest of the clicks were. */
+function placedText(clicks: DyClick[], others: number): string {
+  const byProduct = clicks.filter((c) => c.opened);
+  const skus = [...new Set(byProduct.map((c) => c.opened!))];
+  const whose = byProduct.some((c) => c.server) ? 'the server’s Choose' : 'Choose';
+  const how = !byProduct.length
+    ? ''
+    : clicks.length === 1
+      ? ` It counts by the product it opened: a slot ${whose} picked for that page named ${skus[0]}, though the tile held no IDs.`
+      : byProduct.length === 1
+        ? ` The click that opened ${skus[0]} counts by that product: a slot ${whose} picked for that page named it, though the tile held no IDs.`
+        : ` The clicks that opened ${list(skus)} count by those products: slots ${whose} picked for those pages named them, though the tiles held no IDs.`;
+  const rest = !others
+    ? ''
+    : others === 1
+      ? ' Your other click didn’t open a product Choose picked or land on an element holding its IDs.'
+      : ` None of your other ${others} clicks opened a product Choose picked or landed on an element holding its IDs.`;
+  return how + rest;
+}
+
+function clicksCheck(clicks: DyClick[], others: number): Check {
   const label = 'Clicks on content Choose picked are reported';
   const missed = clicks.filter((c) => !c.reported);
+  const placed = placedText(clicks, others);
   if (!missed.length) {
     const types = [...new Set(clicks.map((c) => c.reported!.type))];
-    return check('api.clicks', label, 'ok', `${clicks.length === 1 ? 'Your click' : `All ${clicks.length} clicks`} on content Choose picked ${clicks.length === 1 ? 'was' : 'were'} followed by ${list(types)} naming it, from the browser.`);
+    return check('api.clicks', label, 'ok', `${clicks.length === 1 ? 'Your click' : `All ${clicks.length} clicks`} on content Choose picked ${clicks.length === 1 ? 'was' : 'were'} followed by ${list(types)} naming it, from the browser.${placed}`);
   }
   const which =
     clicks.length === 1 ? 'your click'
     : missed.length === clicks.length ? `any of the ${clicks.length} clicks`
     : `${missed.length} of the ${clicks.length} clicks`;
-  const named = missed.slice(0, 3).map((c) => `${quoted(c)} in ${c.where}`);
-  const others = missed.filter((c) => c.other).length;
-  const otherText = others ? ` Engagement calls did go out after ${others === 1 && missed.length === 1 ? 'it' : `${others} of them`}, naming other content.` : '';
+  const named = missed.slice(0, 3).map((c) => (c.opened ? quoted(c) : `${quoted(c)} in ${c.where}`));
+  const others2 = missed.filter((c) => c.other).length;
+  const otherText = others2 ? ` Engagement calls did go out after ${others2 === 1 && missed.length === 1 ? 'it' : `${others2} of them`}, naming other content.` : '';
+  // The same product can show outside DY's content too, so a click placed by it may not have been on DY's tile.
+  const maybe = missed.some((c) => c.opened) ? ' The same product can also show outside DY’s content, so check which tile was clicked.' : '';
   const why = missed.some((c) => c.server)
     ? ' A Choose on the customer’s server picked that content, so the server may report its clicks: DY counts a click only once CLICK or SLOT_CLICK reaches it, so ask whether it does.'
     : ' DY counts a click only once CLICK or SLOT_CLICK reaches it.';
@@ -1031,7 +1119,7 @@ function clicksCheck(clicks: DyClick[]): Check {
     id: 'api.clicks',
     label,
     status: 'unknown',
-    detail: `No CLICK or SLOT_CLICK naming it left the browser after ${which} on content Choose picked (${list(named)}${missed.length > 3 ? ' and more' : ''}).${otherText}${why}`,
+    detail: `No CLICK or SLOT_CLICK naming it left the browser after ${which} on content Choose picked (${list(named)}${missed.length > 3 ? ' and more' : ''}).${otherText}${placed}${maybe}${why}`,
     fix: FIX_CLICKS,
   };
 }

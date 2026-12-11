@@ -104,6 +104,22 @@ test('Purchase: an order number, sent once, with SKUs this visit added', () => {
 
   const shipping = row(eventsReport(productLoad([[400, 'Purchase', { ...buy, value: 24.99 }]])), 'Purchase');
   assert.equal(prop(shipping, 'value')?.status, 'unknown', 'shipping or a discount can explain it');
+
+  // An item left from an earlier visit: no Add to Cart in this visit sent it, but the Add to Cart's
+  // cart listed it, so its SKU reached DY the same way.
+  const kept = [{ productId: 'SKU-OLD', quantity: 1, itemPrice: 50 }, ...cart];
+  const returning = row(eventsReport([
+    ...productLoad([[5000, 'Add to Cart', { ...ADD, cart: kept }]]),
+    ...productLoad([[400, 'Purchase', { ...buy, value: 70, cart: kept }]], { t0: T0 + 60_000, ctx: { type: 'OTHER' }, url: `${SITE}/thanks` }),
+  ]), 'Purchase');
+  const skus = returning.checks.find((c) => c.id === 'event.skus')!;
+  assert.equal(skus.status, 'ok');
+  assert.equal(skus.detail, 'All 2 SKUs match an Add to Cart or an earlier cart.');
+  const stranger = row(eventsReport([
+    ...productLoad([[5000, 'Add to Cart', { ...ADD, cart }]]),
+    ...productLoad([[400, 'Purchase', { ...buy, value: 70, cart: kept }]], { t0: T0 + 60_000, ctx: { type: 'OTHER' }, url: `${SITE}/thanks` }),
+  ]), 'Purchase');
+  assert.equal(stranger.checks.find((c) => c.id === 'event.skus')?.detail, 'SKU-OLD is in the cart, but no Add to Cart in this visit sent it, and no earlier cart listed it.');
 });
 
 test('Sync Cart: the whole cart as value, SKUs from this visit, and on every page load once the site uses it', () => {

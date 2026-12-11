@@ -88,7 +88,7 @@ test('scripts from the memory cache count as loaded', () => {
 test('async or defer differs', () => {
   const r = report({ tag: { async: true, asyncAttr: true } });
   assert.equal(status(r, 'setup.plain'), 'differs');
-  assert.match(detail(r, 'setup.plain'), /api_dynamic\.js has async; api_static\.js has async/);
+  assert.equal(detail(r, 'setup.plain'), 'api_dynamic.js and api_static.js both have async.');
   assert.equal(r.checks.find((c) => c.id === 'setup.plain')?.fix, 'Load them as plain script tags');
   assert.equal(status(report({ tag: { defer: true, deferAttr: true } }), 'setup.plain'), 'differs');
 });
@@ -99,7 +99,7 @@ test('a tag manager adding the tags differs on own code and on plain tags', () =
   assert.equal(status(r, 'setup.own-code'), 'differs');
   assert.equal(detail(r, 'setup.own-code'), 'api_dynamic.js and api_static.js were added by Google Tag Manager (GTM-TEST).');
   assert.equal(status(r, 'setup.plain'), 'differs');
-  assert.match(detail(r, 'setup.plain'), /runs async, because it was added by Google Tag Manager \(GTM-TEST\)/);
+  assert.equal(detail(r, 'setup.plain'), 'api_dynamic.js and api_static.js both run async, because they were added by Google Tag Manager (GTM-TEST).');
 });
 
 test('an inline script that a tag manager ran is the tag manager, not the page', () => {

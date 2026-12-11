@@ -170,7 +170,7 @@ test('a cart context found by looking is dated from the page view that carried i
     extra: [add, (t0) => ctxSeen(t0 + 5400, { type: 'CART', data: ['SKU-9'] }, t0 + 4900, url)],
   }));
   assert.equal(find(missing, 'context.cart')?.status, 'differs');
-  assert.equal(find(missing, 'context.cart')?.detail, "SKU-1 was added in this visit but isn't in the cart context, and no Remove from Cart was seen.");
+  assert.equal(find(missing, 'context.cart')?.detail, 'SKU-1 was added in this visit, but the cart context lists SKU-9, and no Remove from Cart was seen.');
 
   const sync = contextReport(one({
     ctx: { type: 'CART', data: ['SKU-1'] },
@@ -180,6 +180,28 @@ test('a cart context found by looking is dated from the page view that carried i
   assert.equal(find(sync, 'context.cart')?.status, 'differs');
   assert.equal(find(sync, 'context.cart')?.detail, 'The cart context lists SKU-1, but Sync Cart lists SKU-1 and SKU-2.');
   assert.equal(find(sync, 'context.cart')?.fix, 'Build the cart context and Sync Cart from the same cart data');
+});
+
+test('an empty cart context differs when an Add to Cart before or after it listed an older item in the cart', () => {
+  const url = `${SITE}/cart`;
+  const empty = { type: 'CART', data: [] };
+  // The product page's Add to Cart lists the whole cart: SKU-OLD from an earlier visit, and SKU-1.
+  const product = one({ extra: [(t0) => dpx(t0 + 5000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: 'SKU-1', quantity: 1, value: 10, cart: [{ productId: 'SKU-OLD', quantity: 1, itemPrice: 50 }, { productId: 'SKU-1', quantity: 1, itemPrice: 10 }] })] });
+  const cartPage = one({ t0: T0 + 20_000, url, ctx: empty, views: [empty] });
+  const before = contextReport([...product, ...cartPage]);
+  assert.equal(find(before, 'context.cart')?.status, 'differs');
+  assert.equal(find(before, 'context.cart')?.detail, 'SKU-1 was added in this visit, and the Add to Cart 15.2 s before listed SKU-OLD in the cart, but the cart context lists nothing, and no Remove from Cart was seen.');
+
+  // The cart page is the first page, and an add from its carousel lists the cart afterwards.
+  const after = contextReport(one({
+    url, ctx: empty, views: [empty],
+    extra: [(t0) => dpx(t0 + 8000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: 'SKU-2', quantity: 1, value: 10, cart: [{ productId: 'SKU-OLD', quantity: 1, itemPrice: 50 }, { productId: 'SKU-2', quantity: 1, itemPrice: 10 }] }, url)],
+  }));
+  assert.equal(find(after, 'context.cart')?.status, 'differs');
+  assert.equal(find(after, 'context.cart')?.detail, 'The cart context lists nothing, but the Add to Cart 7.8 s later listed SKU-OLD in the cart, and no Add to Cart for it came in between, so it was in the cart here already.');
+
+  // Nothing to compare with: the first page, and no event lists the cart.
+  assert.equal(find(contextReport(one({ url, ctx: empty, views: [empty] })), 'context.cart')?.status, 'unknown');
 });
 
 test('an Add to Cart DY gets after the next page context differs, as DY credits that context', () => {

@@ -264,6 +264,21 @@ function cartSkus(cart: unknown): string[] {
   return Array.isArray(cart) ? cart.map((x) => dataOf(x).productId).filter((x) => x !== undefined && x !== null).map(String) : [];
 }
 
+/**
+ * The first event after a moment that lists the whole cart (Add to Cart, Sync Cart and others
+ * send it), with the SKUs added or removed from that moment up to it.
+ */
+function laterCart(log: LogEntry[], from: number): { t: number; name: string; skus: string[]; touched: Set<string> } | null {
+  const touched = new Set<string>();
+  for (const e of log.filter(isDpx).filter((x) => x.t > from).sort((a, b) => a.t - b.t)) {
+    const ev = dpxEvent(e);
+    const id = ev.props?.productId;
+    if ((ev.dyType === 'add-to-cart-v1' || ev.dyType === 'remove-from-cart-v1') && id !== undefined && id !== null && id !== '') touched.add(String(id));
+    if (Array.isArray(ev.props?.cart)) return { t: e.t, name: ev.name || 'event', skus: cartSkus(ev.props!.cart), touched };
+  }
+  return null;
+}
+
 function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, moments: CtxMoment[]): Check[] {
   const out: Check[] = [];
   const events = group.entries.filter(isDpx).map((e) => ({ e, ev: dpxEvent(e) }));
@@ -324,34 +339,73 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
     .sort((a, b) => a.t - b.t)
     .at(-1);
   if (cartAt) {
-    const CART = "Cart context matches Sync Cart and this visit's adds";
+    const CART = "Cart context matches the cart in DY's cart events";
     const skus = ctxData(cartAt.ctx);
     // Events sent with the cart context, or just before it, count; later ones change the cart again.
     const upTo = cartAt.t + PAIR_MS;
     const syncs = events.filter((x) => x.ev.dyType === 'sync-cart-v1');
     const sync = syncs.filter((x) => x.e.t <= upTo).at(-1) ?? syncs[0];
     const synced = sync ? cartSkus(sync.ev.props?.cart) : null;
-    // The SKUs added in this visit and not removed since.
+    // The SKUs in the cart by DY's own events: the latest one before the cart context that listed
+    // the whole cart (Add to Cart sends it, with items from earlier visits), then each add and
+    // remove after it. Without one, the SKUs added in this visit and not removed since.
     const inCart = new Set<string>();
+    const listedBy = new Map<string, { name: string; t: number }>();
+    let listing: { name: string; t: number } | null = null;
+    let addsSince = 0;
     let adds = 0;
-    for (const ev of log.filter(isDpx).filter((e) => e.t <= upTo).sort((a, b) => a.t - b.t).map(dpxEvent)) {
+    for (const e of log.filter(isDpx).filter((x) => x.t <= upTo).sort((a, b) => a.t - b.t)) {
+      const ev = dpxEvent(e);
       const id = ev.props?.productId;
-      if (id === undefined || id === null || id === '') continue;
+      const has = id !== undefined && id !== null && id !== '';
+      if (Array.isArray(ev.props?.cart) && (ev.dyType === 'add-to-cart-v1' || ev.dyType === 'sync-cart-v1' || ev.dyType === 'remove-from-cart-v1')) {
+        inCart.clear();
+        listedBy.clear();
+        listing = { name: ev.name || 'event', t: e.t };
+        addsSince = 0;
+        for (const sku of cartSkus(ev.props!.cart)) {
+          inCart.add(sku);
+          listedBy.set(sku, listing);
+        }
+        // An Add to Cart's own cart already holds what it added.
+        if (has) listedBy.delete(String(id));
+        if (ev.dyType === 'add-to-cart-v1') adds++;
+        continue;
+      }
+      if (!has) continue;
       if (ev.dyType === 'add-to-cart-v1') {
         inCart.add(String(id));
+        listedBy.delete(String(id));
         adds++;
+        addsSince++;
       } else if (ev.dyType === 'remove-from-cart-v1') inCart.delete(String(id));
     }
     const missing = [...inCart].filter((s) => !skus.includes(s));
+    const missingAdded = missing.filter((s) => !listedBy.has(s));
+    const missingListed = missing.filter((s) => listedBy.has(s));
     const offSync = synced ? [...new Set([...synced.filter((s) => !skus.includes(s)), ...skus.filter((s) => !synced.includes(s))])] : [];
+    // A later event's cart lists the whole cart: what it holds that nothing added in between was
+    // in the cart here too, such as an item added on an earlier visit.
+    const later = laterCart(log, upTo);
+    const before = later ? later.skus.filter((s) => !later.touched.has(s) && !skus.includes(s)) : [];
+    const was = (n: number) => (n === 1 ? 'was' : 'were');
+    const missingText = [
+      missingAdded.length ? `${list(missingAdded)} ${was(missingAdded.length)} added in this visit` : '',
+      missingListed.length ? `the ${listedBy.get(missingListed[0])!.name} ${formatGap(cartAt.t - listedBy.get(missingListed[0])!.t)} before listed ${list(missingListed)} in the cart` : '',
+    ].filter(Boolean).join(', and ');
     out.push(
       offSync.length
         ? check('context.cart', CART, 'differs', `The cart context lists ${skus.length ? list(skus) : 'nothing'}, but Sync Cart lists ${synced!.length ? list(synced!) : 'nothing'}.`, FIX_CART)
         : missing.length
-          ? check('context.cart', CART, 'differs', `${list(missing)} ${missing.length === 1 ? 'was' : 'were'} added in this visit but ${missing.length === 1 ? "isn't" : "aren't"} in the cart context, and no Remove from Cart was seen.`, FIX_CART)
-          : !synced && !adds
+          ? check('context.cart', CART, 'differs', `${missingText[0].toUpperCase()}${missingText.slice(1)}, but the cart context lists ${skus.length ? list(skus) : 'nothing'}, and no Remove from Cart was seen.`, FIX_CART)
+          : before.length
+            ? check('context.cart', CART, 'differs', `The cart context lists ${skus.length ? list(skus) : 'nothing'}, but the ${later!.name} ${formatGap(later!.t - cartAt.t)} later listed ${list(before)} in the cart, and no Add to Cart for ${before.length === 1 ? 'it' : 'them'} came in between, so ${before.length === 1 ? 'it was' : 'they were'} in the cart here already.`, FIX_CART)
+          : !synced && !adds && !listing
             ? check('context.cart', CART, 'unknown', 'No Sync Cart or Add to Cart to compare with yet.')
-            : check('context.cart', CART, 'ok', `${skus.length} SKU${skus.length === 1 ? '' : 's'}, the same as ${[synced ? 'Sync Cart' : '', adds ? 'the SKUs added in this visit' : ''].filter(Boolean).join(' and ')}.`),
+            : check('context.cart', CART, 'ok', `${skus.length} SKU${skus.length === 1 ? '' : 's'}, the same as ${[
+              synced ? 'Sync Cart' : '',
+              listing ? `the cart the ${listing.name} ${formatGap(cartAt.t - listing.t)} before listed${addsSince ? ` and the ${addsSince === 1 ? 'add' : `${addsSince} adds`} since` : ''}` : adds ? 'the SKUs added in this visit' : '',
+            ].filter(Boolean).join(' and ')}.`),
     );
   }
 

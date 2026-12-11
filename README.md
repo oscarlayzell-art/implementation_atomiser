@@ -63,8 +63,10 @@ is watching.
 - **Checked against DY's other signals:** every page view carried a context the page set; each Add
   to Cart on a product page sent the product context's SKU (even where the page switches to a CART
   context as it adds); each Add to Cart reached DY before the next page context did, because DY
-  credits an event to the campaigns of the context it last received; a cart context matches Sync
-  Cart and the SKUs added in this visit (less any Remove from Cart); on a single-page site, the
+  credits an event to the campaigns of the context it last received; a cart context matches the
+  cart DY's events show: Sync Cart, else the cart the last Add to Cart listed (items from earlier
+  visits included) plus each add and Remove from Cart since, else the SKUs added in this visit, and
+  any item a later event's cart lists that nothing added in between; on a single-page site, the
   context changed with each URL change.
 - **Category map:** the category paths DY received as you browse, as a tree, with each product
   page opened from them. For reference, the page's breadcrumb (from its structured data, else its
@@ -83,8 +85,9 @@ next step, and the raw request. The suggested version 1 events are checked again
   and the closest call.
 - **Purchase:** uniqueTransactionId sent, at most 64 characters, and one Purchase per order; value
   against the cart's items (shipping, tax or a discount can explain a difference, so that one is
-  "not known"); every SKU in the cart was added in this visit.
-- **Sync Cart:** value is the whole cart; SKUs added in this visit; sent on every page load once
+  "not known"); every SKU in the cart was added in this visit or listed by an earlier cart event (an
+  Add to Cart lists the whole cart, items from earlier visits included).
+- **Sync Cart:** value is the whole cart; SKUs added or listed earlier in this visit; sent on every page load once
   the site sends it at all.
 - **Login, Signup, Newsletter, Identify User:** a CUID, without `/` and at most 250 characters,
   and one CUID type across the visit.
@@ -109,10 +112,12 @@ DY supports:
   names a `decisionId`, and each SLOT_CLICK a `slotId`, that a Choose answer in this visit
   returned, or one the page got from the customer's server; every call answered with success;
   your clicks on content Choose picked were followed by a CLICK or SLOT_CLICK naming it (when
-  none left the browser, "not known": the customer's server may report them; when the site keeps
-  the IDs in its data or its own answers rather than on the content shown, which clicks were on
-  that content can't be told, and the check says whether any CLICK or SLOT_CLICK left the
-  browser at all). Then signs that
+  none left the browser, "not known": the customer's server may report them). Where the site
+  keeps the IDs in its data or its own answers rather than on the tiles, a click counts by the
+  product it opened: a route change or page load right after it set a PRODUCT context whose SKU a
+  slot this route got named, and a SLOT_CLICK for any slot of that product counts as reported.
+  When no click can be placed either way, the check says whether any CLICK or SLOT_CLICK left
+  the browser at all. Then signs that
   Choose also runs on the customer's server: the page holding a decision's or slot's IDs that no
   Choose in the browser returned, a first-visit page response that sets `_dyid_server` or
   `_dyjsession`, `_dyjsession` set by `Set-Cookie`, or engagements naming IDs no Choose in the
@@ -157,7 +162,10 @@ DY supports:
   sharing.
 - `_dyid_server` checks: same value as `_dyid`; set by the server (a `Set-Cookie` header, not
   JavaScript; a script writing the same value back afterwards, as API setups do, is fine); about
-  a year; the whole site (Domain `.example.com`, Path `/`); Secure; set again
+  a year; the whole site (Domain `.example.com`, Path `/`); Secure; not SameSite=Strict (a page
+  request that a link on another site starts, such as an ad, an email or a search result, leaves
+  a Strict cookie out, so the server can't read it for Choose on those landings; DY sets its own
+  cookies Lax, and the check names a landing that came without it); set again
   on every page load that had an ID to copy (a load whose request sent `_dyid_server` and got no
   new one back leaves its year running down); removed when consent is withdrawn (shown as not
   tested until the visit includes an opt-out).

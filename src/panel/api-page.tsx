@@ -463,14 +463,14 @@ function ClicksCard({ clicks }: { clicks: DyClick[] }) {
             <div class="eng-row" key={c.t}>
               <div class="eng-line">
                 <span class="dsi-tag dsi-tag--api">click</span>
-                <span class="eng-target">{c.text ? `“${c.text}”` : 'A click'}</span>
+                <span class="eng-target">{c.opened ? `Opened ${c.opened}` : c.text ? `“${c.text}”` : 'A click'}</span>
                 <span class="api-time dsi-mono">{clock(c.t)}</span>
               </div>
               <span class={`inline-check inline-check--${status}`}>
                 <StatusIcon status={status} size={11} />
                 <span>{text}</span>
               </span>
-              {c.where && <span class="srv-where dsi-mono">{c.where}</span>}
+              {c.where && <span class="srv-where dsi-mono">{c.opened ? `a slot in ${c.where} named it` : c.where}</span>}
             </div>
           );
         })}

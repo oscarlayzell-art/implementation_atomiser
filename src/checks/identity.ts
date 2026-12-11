@@ -8,7 +8,7 @@ import { isDyHost, isDyName } from '../shared/dy.ts';
 import { fromPageClock, groupByPage, type CookieInfo, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { isIpOrLocal, siteOf } from '../shared/site.ts';
 import { callerLabel, formatMs, hostText, lifeLabel } from '../shared/text.ts';
-import { clockOf, isFullLoad, scriptRanAt, setByPage } from './setup.ts';
+import { clockOf, isFullLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
 import { check, dataOf, type Check } from './types.ts';
 
 const DAY = 86_400_000;
@@ -18,6 +18,7 @@ export const YEAR_MIN_MS = 350 * DAY;
 export const MATCH_WINDOW_MS = 2000;
 
 const FIX_SET = 'Have the server copy _dyid into _dyid_server: 1-year expiry, Secure, whole domain, set again on every page load';
+const FIX_SAME_SITE = 'Set it with SameSite=Lax, as DY sets _dyid, so page requests from links on other sites carry it';
 
 /** How long before accepted turns true a DY cookie write can still have come with the consent. */
 const CONSENT_GRACE_MS = 100;
@@ -331,6 +332,30 @@ function renewText(missed: Array<{ group: PageGroup }>, setOn: number): string {
   return `. ${which} sent _dyid_server and no response set it again, so its year never restarts`;
 }
 
+/** How a cookie's SameSite reads: chrome.cookies says no_restriction and unspecified. */
+function sameSiteText(mode: string): string | null {
+  const m = mode.toLowerCase();
+  return m === 'strict' ? 'Strict' : m === 'lax' ? 'Lax' : m === 'no_restriction' || m === 'none' ? 'None' : m === 'unspecified' ? 'not set, so Chrome treats it as Lax' : null;
+}
+
+/**
+ * Page loads whose request left _dyid_server out though the browser had it: a SameSite=Strict
+ * cookie stays out of a page request that a link on another site started.
+ */
+function arrivalsWithout(log: LogEntry[], loads: Load[], site: string | null): Array<{ path: string; from: string | null }> {
+  const out: Array<{ path: string; from: string | null }> = [];
+  for (const l of loads) {
+    const page = l.group.page;
+    if (!page || (page.sentDyCookies ?? []).includes('_dyid_server')) continue;
+    if (!currentCookies(log.filter((e) => e.t < page.t)).some((c) => c.name === '_dyid_server')) continue;
+    const ref = String(dataOf(notesOf(l.group.entries, 'start')[0]?.data).referrer ?? '');
+    const host = ref ? hostText(ref) : '';
+    if (host && site && siteOf(host) === site) continue;
+    out.push({ path: pathOf(page.url), from: host || null });
+  }
+  return out;
+}
+
 export function identityReport(log: LogEntry[]): IdentityReport {
   const groups = groupByPage(log);
   const loads: Load[] = [];
@@ -443,6 +468,24 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     checks.push(dyidServer.secure
       ? check('identity.secure', 'Secure', 'ok', 'Yes')
       : check('identity.secure', 'Secure', 'differs', 'No', 'Add Secure to the Set-Cookie header'));
+
+    // A page request that a link on another site started leaves out SameSite=Strict cookies, so
+    // a server reading _dyid_server for Choose can't on those landings, nor renew it.
+    const SAME = 'Sent when visitors arrive from other sites';
+    const mode = sameSiteText(serverRaw!.sameSite ?? '');
+    const dyMode = dyidRaw ? sameSiteText(dyidRaw.sameSite ?? '') : null;
+    if (mode === 'Strict') {
+      const without = arrivalsWithout(log, loads, site);
+      const seen = without[0];
+      const example = seen ? `: the request for ${seen.path} came from ${seen.from ?? 'another site'} without it` : '';
+      checks.push(check('identity.same-site', SAME, 'differs',
+        `SameSite=Strict, so page requests started from another site (a link in an ad, an email or a search result) leave it out${example}${without.length > 1 ? ` (${without.length} page loads like this)` : ''}. On those landings the server can’t read it for Choose${dyMode && dyMode !== 'Strict' ? `. _dyid is ${dyMode.startsWith('not set') ? 'without SameSite' : `SameSite=${dyMode}`}` : ''}.`,
+        FIX_SAME_SITE));
+    } else if (mode) {
+      checks.push(check('identity.same-site', SAME, 'ok', mode.startsWith('not set') ? `SameSite ${mode}` : `SameSite=${mode}`));
+    } else {
+      checks.push(check('identity.same-site', SAME, 'unknown', 'The log didn’t record its SameSite.'));
+    }
 
     // Every load where there was an ID to copy: the page request sent one, or one was set.
     const EVERY = 'Set on every load';

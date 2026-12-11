@@ -284,18 +284,27 @@ function cartValue(rows: PropRow[], kind: Kind, p: Record<string, unknown>): voi
 }
 
 /** The SKUs added to the cart in this visit up to a time, minus those removed since. */
-function addedBy(events: Array<{ t: number; dyType: string | null; id: unknown }>, t: number): { skus: Set<string>; adds: number } {
+/**
+ * The SKUs DY's own events put in the cart before an event: each Add to Cart, less each Remove
+ * from Cart, and every item an earlier event's cart listed (items from earlier visits included).
+ */
+function addedBy(events: Array<{ e: LogEntry; t: number; dyType: string | null; id: unknown; cart: string[] | null }>, upTo: LogEntry): { skus: Set<string>; adds: number; listed: number } {
   const skus = new Set<string>();
   let adds = 0;
+  let listed = 0;
   for (const ev of events) {
-    if (ev.t > t) break;
+    if (ev.e === upTo || ev.t > upTo.t) break;
+    if (ev.cart) {
+      for (const sku of ev.cart) skus.add(sku);
+      listed++;
+    }
     if (isMissing(ev.id) || ev.id === '') continue;
     if (ev.dyType === 'add-to-cart-v1') {
       skus.add(String(ev.id));
       adds++;
     } else if (ev.dyType === 'remove-from-cart-v1') skus.delete(String(ev.id));
   }
-  return { skus, adds };
+  return { skus, adds, listed };
 }
 
 function finish(r: Omit<EventRow, 'status' | 'differs' | 'checked' | 'fix'>, custom: boolean): EventRow {
@@ -323,7 +332,11 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   const groups = groupByPage(log);
   const dpxAll = log.filter(isDpx).sort((a, b) => a.t - b.t);
   const decoded = new Map(dpxAll.map((e) => [e, dpxEvent(e)]));
-  const timeline = dpxAll.map((e) => ({ t: e.t, dyType: decoded.get(e)!.dyType, id: decoded.get(e)!.props?.productId }));
+  const timeline = dpxAll.map((e) => {
+    const p = decoded.get(e)!.props;
+    const cart = Array.isArray(p?.cart) ? (cartItems(p!.cart) ?? []).map((x) => x.productId).filter((x): x is string => !!x) : null;
+    return { e, t: e.t, dyType: decoded.get(e)!.dyType, id: p?.productId, cart };
+  });
   const out: EventGroup[] = [];
   const syncLoads: Array<{ group: EventGroup; has: boolean }> = [];
   const allViews = tabViews(groups);
@@ -391,12 +404,12 @@ export function eventsReport(log: LogEntry[]): EventsReport {
           cartValue(props, std.kind, p);
           const items = cartItems(p.cart);
           if (items?.length) {
-            const { skus, adds } = addedBy(timeline, e.t);
-            const label = 'Every SKU was added in this visit';
+            const { skus, adds, listed } = addedBy(timeline, e);
+            const label = 'Every SKU matches an earlier cart event';
             const never = [...new Set(items.map((x) => x.productId).filter((x): x is string => !!x && !skus.has(x)))];
-            checks.push(!adds ? check('event.skus', label, 'unknown', 'No Add to Cart in this visit to compare with.')
-              : never.length ? check('event.skus', label, 'differs', `${list(never)} ${never.length === 1 ? 'is' : 'are'} in the cart, but no Add to Cart in this visit sent ${never.length === 1 ? 'it' : 'them'}.`, FIX_SKUS)
-                : check('event.skus', label, 'ok', `All ${plural(items.length, 'SKU')} match an Add to Cart.`));
+            checks.push(!adds && !listed ? check('event.skus', label, 'unknown', 'No Add to Cart in this visit to compare with.')
+              : never.length ? check('event.skus', label, 'differs', `${list(never)} ${never.length === 1 ? 'is' : 'are'} in the cart, but no Add to Cart in this visit sent ${never.length === 1 ? 'it' : 'them'}, and no earlier cart listed ${never.length === 1 ? 'it' : 'them'}.`, FIX_SKUS)
+                : check('event.skus', label, 'ok', `All ${plural(items.length, 'SKU')} match an Add to Cart${listed ? ' or an earlier cart' : ''}.`));
           }
           if (std.kind === 'purchase') {
             const id = isMissing(p.uniqueTransactionId) || p.uniqueTransactionId === '' ? null : String(p.uniqueTransactionId);

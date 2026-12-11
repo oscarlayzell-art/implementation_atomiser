@@ -265,6 +265,20 @@ function adderOf(inserted: unknown, pageUrl: string): Adder | null | undefined {
   return { label, inline: !manager && top.startsWith('by an inline script'), manager };
 }
 
+/** Why scripts aren't plain tags, with files that share a reason said once: "a.js and b.js both run async, because …". */
+function looseText(loose: ScriptRow[]): string {
+  const reasons = new Map<string, string[]>();
+  for (const s of loose) {
+    const why = s.attrs.length ? `has ${s.attrs.join(' and ')}` : `runs async, because it was added ${s.addedBy?.label ?? 'by a script'}`;
+    reasons.set(why, [...(reasons.get(why) ?? []), s.file]);
+  }
+  return [...reasons].map(([why, files]) => {
+    if (files.length === 1) return `${files[0]} ${why}`;
+    const plural = why.replace(/^has /, 'have ').replace(/^runs async, because it was added/, 'run async, because they were added');
+    return `${list(files)} ${files.length === 2 ? 'both' : 'all'} ${plural}`;
+  }).join('; ') + '.';
+}
+
 export function setupReport(group: PageGroup): SetupReport {
   const entries = group.entries;
   const start = notesOf(entries, 'start')[0];
@@ -418,9 +432,7 @@ export function setupReport(group: PageGroup): SetupReport {
       scripts.every((s) => s.inHead === null)
         ? check('setup.plain', PLAIN, 'unknown', "The watcher didn't see the tags on this page.")
         : loose.length
-          ? check('setup.plain', PLAIN, 'differs',
-            loose.map((s) => (s.attrs.length ? `${s.file} has ${s.attrs.join(' and ')}` : `${s.file} runs async, because it was added ${s.addedBy?.label ?? 'by a script'}`)).join('; ') + '.',
-            'Load them as plain script tags')
+          ? check('setup.plain', PLAIN, 'differs', looseText(loose), 'Load them as plain script tags')
           : check('setup.plain', PLAIN, 'ok', scripts.length > 1 ? 'Both are plain script tags.' : 'A plain script tag.'),
     );
 

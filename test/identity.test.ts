@@ -47,9 +47,28 @@ test('a server that copies _dyid on every load passes every _dyid_server check',
     ['identity.expiry', 'ok', '365 days'],
     ['identity.scope', 'ok', '.example.com, path /'],
     ['identity.secure', 'ok', 'Yes'],
+    ['identity.same-site', 'ok', 'SameSite=Lax'],
     ['identity.every-load', 'ok', '2 of 2 loads'],
     ['identity.opt-out', 'unknown', 'Not tested yet'],
   ]);
+});
+
+test('a SameSite=Strict _dyid_server differs, naming a page request from another site that left it out', () => {
+  const strict = cookie('_dyid_server', DYID, { sameSite: 'strict' });
+  const log = journey({ sets: () => [], cookies: [cookie('_dyid', DYID), strict], loads: [{}, { sent: ['_dyid', '_dyjsession'] }] })
+    .map((e) => (e.k === 'note' && e.kind === 'start' && e.t > LOAD2 ? { ...e, data: { ...(e.data as object), referrer: 'https://game.partner.example/play' } } : e));
+  const r = identityReport(log);
+  assert.equal(status(r, 'identity.same-site'), 'differs');
+  assert.equal(detail(r, 'identity.same-site'), 'SameSite=Strict, so page requests started from another site (a link in an ad, an email or a search result) leave it out: the request for / came from game.partner.example without it. On those landings the server can’t read it for Choose. _dyid is SameSite=Lax.');
+  assert.equal(fix(r, 'identity.same-site'), 'Set it with SameSite=Lax, as DY sets _dyid, so page requests from links on other sites carry it');
+
+  // Strict with no such landing seen still differs, without an example.
+  const quiet = identityReport(journey({ sets: () => [], cookies: [cookie('_dyid', DYID), strict] }));
+  assert.equal(detail(quiet, 'identity.same-site'), 'SameSite=Strict, so page requests started from another site (a link in an ad, an email or a search result) leave it out. On those landings the server can’t read it for Choose. _dyid is SameSite=Lax.');
+
+  const unset = identityReport(journey({ sets: () => [], cookies: [cookie('_dyid', DYID), cookie('_dyid_server', DYID, { sameSite: 'unspecified' })] }));
+  assert.equal(status(unset, 'identity.same-site'), 'ok');
+  assert.equal(detail(unset, 'identity.same-site'), 'SameSite not set, so Chrome treats it as Lax');
 });
 
 test('no _dyid_server differs when _dyid is there', () => {

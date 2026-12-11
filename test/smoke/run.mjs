@@ -61,9 +61,20 @@ ${extra}<a id="next" href="/product/hat">Next product</a>`;
 // with made-up contents.
 const serverDecision = decisionIdFor([3003], 3);
 const bannerDecision = decisionIdFor([4004], 4);
+// A second strip as some server-side sites keep it: the slot IDs in the page's data, none on the
+// tiles. Its tile reports SLOT_CLICK from the browser, then opens the product.
+const dataRecs = `<script id="page-data" type="application/json">${JSON.stringify({ recs: [{ sku: 'SKU-888', slotId: slotIdFor('SKU-888', serverDecision, 3) }] })}</script>
+<div id="more"><h2>You may also like</h2><a class="plain-tile" href="/product/scarf" onclick="event.preventDefault(); openRec()">Wool scarf</a></div>
+<script>function openRec() {
+  const { slotId } = JSON.parse(document.getElementById('page-data').textContent).recs[0];
+  fetch('https://direct-collect.dy-api.com/v2/collect/user/engagement', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ user: { dyid: '-4242', dyid_server: '-4242' }, session: { dy: 'abc123' }, engagements: [{ type: 'SLOT_CLICK', slotId }] }) })
+    .finally(() => { location.href = '/product/scarf'; });
+}</script>`;
 const serverRecs = `<div id="recs"><h2>Picked for you</h2>${['SKU-31', 'SKU-32'].map((sku, i) => `<div class="tile" data-dy-slot="${slotIdFor(sku, serverDecision, i + 1)}"><span>${sku}</span><button class="rec-add">Add</button></div>`).join('')}</div>
 <script>fetch('/api/banner').then((r) => r.json());</script>
-<script type="speculationrules">{"prefetch":[{"source":"list","urls":["/product/scarf"]}]}</script>`;
+<script type="speculationrules">{"prefetch":[{"source":"list","urls":["/product/scarf"]}]}</script>
+${dataRecs}`;
 const server = createServer((req, res) => {
   if (req.url === '/favicon.ico') return void res.writeHead(404).end();
   if (req.url === '/consent.js') return void res.writeHead(200, { 'content-type': 'text/javascript' }).end('DY.userActiveConsent.accepted = true;');
@@ -74,6 +85,7 @@ const server = createServer((req, res) => {
     return void res.end(shopPage('Socks', { type: 'CATEGORY', data: ['Clothing', 'Socks'] }, `${crumbsLd}<h1>Socks</h1><a id="to-socks" href="/go/socks">Merino socks</a>`));
   }
   const hat = req.url.includes('hat');
+  if (req.url.includes('scarf')) return void res.end(shopPage('Wool scarf', { type: 'PRODUCT', data: ['SKU-888'] }, productBody('Wool scarf')));
   res.end(shopPage(hat ? 'Wool hat' : 'Merino socks', { type: 'PRODUCT', data: [hat ? 'SKU-777' : 'SKU-123'] }, productBody(hat ? 'Wool hat' : 'Merino socks', hat ? serverRecs : '')));
 });
 await new Promise((r) => server.listen(0, r));
@@ -429,7 +441,8 @@ try {
   const found = (source) => hat.filter((e) => e.k === 'note' && e.kind === 'dy-ids' && e.data.source === source).flatMap((e) => e.data.items);
   const inPage = found('page');
   const inAnswer = found('response');
-  check(inPage.length === 2 && inPage.every((x) => x.kind === 'slot' && x.where === '#recs … div.tile' && x.variations[0] === 3003) && inPage.map((x) => x.sku).join(',') === 'SKU-31,SKU-32',
+  const onTiles = inPage.filter((x) => x.where === '#recs … div.tile');
+  check(onTiles.length === 2 && inPage.every((x) => x.kind === 'slot' && x.variations[0] === 3003) && onTiles.map((x) => x.sku).join(',') === 'SKU-31,SKU-32' && inPage.some((x) => x.sku === 'SKU-888' && x.where === '#page-data'),
     `slot IDs found in the page's HTML (${inPage.map((x) => `${x.kind} ${x.sku} ${x.where}`).join(' | ')})`);
   check(inAnswer.length === 1 && inAnswer[0].kind === 'decision' && inAnswer[0].variations[0] === 4004 && hat.some((e) => e.k === 'note' && e.kind === 'dy-ids' && e.data.url === `http://localhost:${port}/api/banner`),
     `a decision ID found in the site's own answer (${inAnswer.map((x) => x.kind).join(',')})`);
@@ -443,11 +456,11 @@ try {
   const facts2 = (await panel.locator('.facts .dsi-fact').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
   check(facts2.includes('chosen on the server 2') && (await panel.locator('.setup-row .dsi-tag').innerText()) === 'script + API · script first · server too', `API calls: two decisions chosen on the server, and the setup says so (${facts2.join(' | ')})`);
   const serverCard = await panel.locator('.api-card', { hasText: 'Chosen on the server' }).first().innerText();
-  check(/Variation 3003[\s\S]*2 products: SKU-31, SKU-32[\s\S]*#recs … div\.tile/.test(serverCard) && /Variation 4004[\s\S]*answer \/api\/banner/.test(serverCard), `API calls: the server card names the variations, SKUs and places (${serverCard.replace(/\s+/g, ' ').slice(0, 200)})`);
+  check(/Variation 3003[\s\S]*3 products: SKU-31, SKU-32, SKU-888[\s\S]*#recs … div\.tile/.test(serverCard) && /Variation 4004[\s\S]*answer \/api\/banner/.test(serverCard), `API calls: the server card names the variations, SKUs and places (${serverCard.replace(/\s+/g, ' ').slice(0, 200)})`);
   const clicksCard = await panel.locator('.api-card', { hasText: 'Your clicks on it' }).first().innerText();
   check(clicksCard.includes('No CLICK or SLOT_CLICK from the browser: the customer\u2019s server may report it'), `API calls: the click on a recommendation, with no Engagement from the browser (${clicksCard.replace(/\s+/g, ' ').slice(0, 160)})`);
   const signs2 = await panel.locator('.check', { hasText: 'Signs that Choose runs on the customer' }).first().locator('.check-detail').textContent();
-  check((signs2 ?? '').startsWith('The page held IDs of 2 Choose decisions (2 products) that no Choose in the browser returned, in #recs … div.tile and in the site\u2019s own answer from /api/banner'), `API calls: the page's IDs are the first sign of Choose on the server (${signs2})`);
+  check((signs2 ?? '').startsWith('The page held IDs of 2 Choose decisions (3 products) that no Choose in the browser returned, in #recs … div.tile and #page-data and in the site\u2019s own answer from /api/banner'), `API calls: the page's IDs are the first sign of Choose on the server (${signs2})`);
   const clickCheck = await panel.locator('.check', { hasText: 'Clicks on content Choose picked are reported' }).first().locator('.check-detail').textContent();
   check(/^No CLICK or SLOT_CLICK naming it left the browser after your click on content Choose picked \(\u201cAdd\u201d in #recs … div\.tile\)/.test(clickCheck ?? ''), `API calls: the click check (${clickCheck})`);
   await shots('api-server');
@@ -459,6 +472,23 @@ try {
   const logText = await panel.locator('main').innerText();
   check(logText.includes('Chrome fetched /product/scarf ahead of a click (prefetch)'), 'Log: the prefetch is a row, not a page load');
   await shots('log-prefetch');
+
+  // A tile holding no IDs: the click counts by the product it opened, whose SKU a slot in the
+  // page's data named, and the SLOT_CLICK the tile sent counts as its report.
+  await shop.click('#more .plain-tile');
+  await shop.waitForURL('**/product/scarf');
+  await wait(2500);
+  log = await readLog();
+  const appIds = groupByPage(log).at(-2)?.entries.filter((e) => e.k === 'note' && e.kind === 'dy-ids').flatMap((e) => e.data.items).filter((x) => x.sku === 'SKU-888') ?? [];
+  check(appIds.length === 1 && appIds[0].kind === 'slot', `the slot in the page's data is found (${appIds.map((x) => `${x.kind} ${x.sku} ${x.where}`).join(' | ')})`);
+  await panel.getByRole('button', { name: 'API', exact: true }).click();
+  await wait(300);
+  const opened = (await panel.locator('.api-card', { hasText: 'Your clicks on it' }).allInnerTexts()).join(' ').replace(/\s+/g, ' ');
+  check(/Opened SKU-888 .*SLOT_CLICK went out from the browser \d+ ms later/.test(opened), `API calls: the tile click counts by the product it opened (${opened.slice(0, 220)})`);
+  const clickCheck2 = await panel.locator('.check', { hasText: 'Clicks on content Choose picked are reported' }).first().locator('.check-detail').textContent();
+  check((clickCheck2 ?? '').includes('after 1 of the 2 clicks on content Choose picked (\u201cAdd\u201d in #recs … div.tile)') && (clickCheck2 ?? '').includes('The click that opened SKU-888 counts by that product'),
+    `API calls: the click check names how the tile click was placed (${clickCheck2})`);
+  await shots('api-opened');
 
   writeFileSync(join(out, 'log.json'), JSON.stringify(log, null, 2));
   check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);
