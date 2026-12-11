@@ -154,3 +154,28 @@ test('leaves notes from before 0.2.1 as they are, and aligning twice changes not
   const once = alignNotes(log);
   assert.deepEqual(alignNotes(once), once);
 });
+
+const docNote = (t: number, kind: string, doc: string, path = 'cart', data: unknown = {}): LogEntry => ({ k: 'note', t, url: `https://shop.example.com/${path}`, kind, data, doc });
+
+test('a page Chrome only fetched ahead of a click is no page load: the tab stayed where it was', () => {
+  const ahead: LogEntry = { k: 'page', t: 30, id: 'checkout', url: 'https://shop.example.com/checkout', sentDyCookies: ['_dyid'], speculative: 'prefetch' };
+  const groups = groupByPage([page(10, 'cart'), docNote(12, 'start', 'd1'), ahead, docNote(35, 'dy-ids', 'd1'), docNote(40, 'user-click', 'd1')]);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].entries.map((e) => e.t), [12, 30, 35, 40]);
+});
+
+test('a page Chrome prerendered is a load once the watcher runs in it, and each page keeps its own notes', () => {
+  const ahead: LogEntry = { k: 'page', t: 30, id: 'next', url: 'https://shop.example.com/next', sentDyCookies: [], speculative: 'prerender' };
+  const groups = groupByPage([
+    page(10, 'cart'),
+    docNote(12, 'start', 'd1'),
+    ahead,
+    docNote(31, 'start', 'd2', 'next', { prerendering: true }),
+    // The page still shown goes on reporting while the next one loads out of sight.
+    docNote(33, 'user-click', 'd1'),
+    docNote(50, 'shown', 'd2', 'next'),
+  ]);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups[0].entries.map((e) => e.t), [12, 33]);
+  assert.deepEqual(groups[1].entries.map((e) => e.t), [31, 50]);
+});

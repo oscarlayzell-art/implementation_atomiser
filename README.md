@@ -36,10 +36,12 @@ is watching.
   don't count against it. Anywhere in the head works; higher is better.
 - **How it loads:** both scripts found and loaded; in the head; preconnects for `cdn`, `st` and
   `rcom` above the scripts; the context set before `api_dynamic.js` runs; plain script tags, not
-  `async` or `defer`; in the page's own code, not added by a tag manager; each script once with
-  one section ID; `DY` and `DYO` on the page once DY's scripts have run (a tag manager can add
-  them after the page's load event, so the watcher looks again a second after they run). Click a
-  row for what the log showed.
+  `async` or `defer`; in the page's own code, not added by a tag manager (one anywhere on the
+  stack counts, such as Google Tag Manager running a custom HTML tag, named with its container
+  ID); each script once with one section ID, naming who added each copy and whether every copy
+  ran; `DY` and `DYO` on the page once DY's scripts have run (a tag manager can add them after
+  the page's load event, so the watcher looks again a second after they run). Click a row for
+  what the log showed.
 - A load timeline (ms from the page start) and each script's status, size and time.
 
 **Context** is about what DY was told on the page load shown, and how it fits the visit:
@@ -50,7 +52,10 @@ is watching.
   such as a tag manager's empty variable), and once while the page loaded. DY's script reads the
   context when it runs, so values the page replaced before then are no switch: DY reads only the
   last, and the format checks judge only what DY read. A change after the page loaded (a mini
-  cart, a single-page route) is fine and listed: DY counts each change as a page view.
+  cart, a single-page route) is fine and listed: DY counts each change as a page view. On a
+  single-page site, the context should change within 2 s of each new URL: a later change is
+  named with how late it came, and a URL the page left (or the log ends on) within those 2 s
+  isn't judged.
 - **Format:** the type is one of DY's page types in capitals; data is an array of strings, with
   one SKU on a product page, the full path on a category page and the cart's SKUs (or `[]`) on a
   cart page; `lng` looks like `en_GB` when it is sent.
@@ -104,7 +109,10 @@ DY supports:
   names a `decisionId`, and each SLOT_CLICK a `slotId`, that a Choose answer in this visit
   returned, or one the page got from the customer's server; every call answered with success;
   your clicks on content Choose picked were followed by a CLICK or SLOT_CLICK naming it (when
-  none left the browser, "not known": the customer's server may report them). Then signs that
+  none left the browser, "not known": the customer's server may report them; when the site keeps
+  the IDs in its data or its own answers rather than on the content shown, which clicks were on
+  that content can't be told, and the check says whether any CLICK or SLOT_CLICK left the
+  browser at all). Then signs that
   Choose also runs on the customer's server: the page holding a decision's or slot's IDs that no
   Choose in the browser returned, a first-visit page response that sets `_dyid_server` or
   `_dyjsession`, `_dyjsession` set by `Set-Cookie`, or engagements naming IDs no Choose in the
@@ -119,8 +127,10 @@ DY supports:
   returning them: its variation, the products (SKUs) for recommendations, and where the page held
   them (an element, or one of the site's own answers). DY's decision IDs are base64 of one
   MessagePack array, and its slot IDs two of them joined by `*` (the second is the decision's), so
-  they are recognised by shape; the variation and SKU are read from where the IDs keep them today.
-  Below it, your clicks on that content and whether a CLICK or SLOT_CLICK followed.
+  they are recognised by shape, and a decision must also name its variation IDs where DY's IDs
+  keep them today (other long base64, such as a script's file name, can unpack as an array too,
+  but never with those). Below it, your clicks on that content and whether a CLICK or SLOT_CLICK
+  followed.
 - **Each call:** what it asked for (selector names or groups, and the page context), the IDs sent
   beside the cookies on the page, each campaign returned (name, ID, decision type, and a
   variation, products or nothing), the cookies returned and whether the page has them afterwards,
@@ -148,7 +158,8 @@ DY supports:
 - `_dyid_server` checks: same value as `_dyid`; set by the server (a `Set-Cookie` header, not
   JavaScript; a script writing the same value back afterwards, as API setups do, is fine); about
   a year; the whole site (Domain `.example.com`, Path `/`); Secure; set again
-  on every page load that had an ID to copy; removed when consent is withdrawn (shown as not
+  on every page load that had an ID to copy (a load whose request sent `_dyid_server` and got no
+  new one back leaves its year running down); removed when consent is withdrawn (shown as not
   tested until the visit includes an opt-out).
 - **Consent:** whether `DY.userActiveConsent` is used; its latest value, and on the last load each
   value it took, when and by which script (a consent tool often sets `false` first and changes it
@@ -162,6 +173,17 @@ DY supports:
 **Log** is the spike's view: every DY request, cookie and page note for each page load, the event
 names, and the scripted click test. A uia page view leads with its `ctx`, and a dpx event with its
 `props`; the rest of the request is underneath when the row is opened.
+
+### Pages Chrome loads ahead of a click
+
+Sites can ask Chrome to fetch or even run a page before the visitor clicks a link to it
+(speculation rules), and Chrome does the same for addresses typed in its address bar. Chrome's
+request log shows those as page requests like any other; only their `Sec-Purpose` header tells
+them apart. From 0.3.3 such a request is a row of the page that asked for it ("Chrome fetched
+/checkout/ ahead of a click"), not a page load: the tab still shows the page it was on, which
+stays the one watched. A prerendered page becomes a page load once the watcher runs in it, and
+the Log says when Chrome showed it. Each page document's notes stay with its own page load, even
+those that arrive after the next one began.
 
 ### Timing
 
@@ -192,8 +214,10 @@ gaps between its own notes stay exact). Exported logs keep the notes as stored, 
   page has loaded, a second after its load event, and as it adds elements), and the site's own
   JSON, HTML and text answers to fetch and XHR calls. Only a fingerprint of each ID is kept, with
   its variation, a slot's SKU and where it was, never the ID itself or the rest of the answer.
-  A click on an element that holds IDs carries their fingerprints, to match it with an
-  Engagement call.
+  A click inside an element that holds IDs, or beside one in a small block such as a product
+  tile, carries their fingerprints, to match it with an Engagement call. IDs in scripts, in the
+  head, or in one element naming more than three decisions (the page's data) say nothing about
+  where a click landed, so they never count for one.
 
 Chrome's request log never shows a response body, so the watcher reads the answers to API calls
 inside the page, and pairs each with its request by a fingerprint of the request body (the same

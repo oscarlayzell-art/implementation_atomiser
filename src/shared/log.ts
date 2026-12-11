@@ -15,6 +15,12 @@ export interface PageEntry {
   redirectedFrom?: string;
   /** DY cookie names the browser sent with the page request. */
   sentDyCookies: string[];
+  /**
+   * Chrome asked for the page ahead of a click (its Sec-Purpose header): 'prefetch' only fetched
+   * it, 'prerender' may also have run it out of sight. The tab kept showing the page it was on, so
+   * this is no page load, unless the watcher started in that page (a prerender).
+   */
+  speculative?: 'prefetch' | 'prerender';
 }
 
 /** A request to a DY host, seen by Chrome's webRequest API. */
@@ -259,13 +265,26 @@ export function groupByPage(log: LogEntry[]): PageGroup[] {
   const groups: PageGroup[] = [];
   let current: PageGroup = { page: null, entries: [] };
   const sorted = [...log].sort((a, b) => a.t - b.t);
+  const starts = sorted.filter((e): e is NoteEntry => e.k === 'note' && e.kind === 'start');
+  // A page Chrome asked for ahead of a click starts a load only once the watcher runs in it.
+  const ranAhead = (p: PageEntry): boolean =>
+    p.speculative === 'prerender' &&
+    starts.some((s) => s.t > p.t && samePath(s.url, p.url) && !sorted.some((x) => x.k === 'page' && !x.speculative && x.t > p.t && x.t < s.t));
+  // Each page document's notes stay with its load, even those that arrive after the next began.
+  const homes = new Map<string, PageGroup>();
   for (const e of sorted) {
-    if (e.k === 'page') {
+    if (e.k === 'page' && (!e.speculative || ranAhead(e))) {
       if (current.page || current.entries.length) groups.push(current);
       current = { page: e, entries: [] };
-    } else {
-      current.entries.push(e);
+      continue;
     }
+    const home = e.k === 'note' && e.doc ? homes.get(e.doc) : undefined;
+    if (home) {
+      home.entries.push(e);
+      continue;
+    }
+    if (e.k === 'note' && e.doc) homes.set(e.doc, current);
+    current.entries.push(e);
   }
   if (current.page || current.entries.length) groups.push(current);
 

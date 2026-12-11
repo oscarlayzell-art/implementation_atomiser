@@ -22,10 +22,12 @@ export interface ScriptRow {
   /** The script runs without blocking the page: an async attribute, or added by another script. */
   runsAsync: boolean;
   /**
-   * Who added the tag from script: another file such as a tag manager, or an inline script of the
-   * page. null when the page's HTML had it; undefined when the log doesn't say.
+   * Who added the first tag from script: another file such as a tag manager, or an inline script
+   * of the page. null when the page's HTML had it; undefined when the log doesn't say.
    */
-  addedBy: { label: string; inline: boolean } | null | undefined;
+  addedBy: Adder | null | undefined;
+  /** Who added each tag for this file, in the order they were added (the first is addedBy). */
+  copies: Array<Adder | null | undefined>;
   loaded: boolean | null;
   error: string | null;
   status: number | null;
@@ -37,6 +39,8 @@ export interface ScriptRow {
   end: number | null;
   /** When the script had run (its load event). */
   ran: number | null;
+  /** How many times it ran: one load event per copy on the page. */
+  runs: number;
 }
 
 export interface HeadPosition {
@@ -180,6 +184,87 @@ export function scriptRanAt(group: PageGroup, file: ScriptFile): number | null {
 const ms = (n: number | null): string => (n === null ? '?' : formatMs(n));
 const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
+/** "api_dynamic.js and api_static.js were added by X, and again by Y": files with the same adders together. */
+function addedText(rows: Array<{ file: string; labels: string[] }>): string {
+  const byLabels = new Map<string, string[]>();
+  for (const r of rows) byLabels.set(r.labels.join('\n'), [...(byLabels.get(r.labels.join('\n')) ?? []), r.file]);
+  return [...byLabels]
+    .map(([key, files]) => {
+      const [first, ...more] = key.split('\n');
+      return `${list(files)} ${files.length > 1 ? 'were' : 'was'} added ${first}${more.map((l) => `, and again ${l}`).join('')}`;
+    })
+    .join('; ');
+}
+
+/** How often each script is on the page, who added each copy, and whether every copy ran. */
+function copiesText(rows: ScriptRow[]): string {
+  const byWhat = new Map<string, ScriptRow[]>();
+  for (const r of rows) {
+    const who = r.copies.every((c) => c !== undefined) ? r.copies.map((c) => c?.label ?? "in the page's HTML") : [];
+    const key = JSON.stringify([r.tags, who, r.runs >= r.tags]);
+    byWhat.set(key, [...(byWhat.get(key) ?? []), r]);
+  }
+  return [...byWhat.values()]
+    .map((same) => {
+      const r = same[0];
+      const files = same.map((x) => x.file);
+      const who = r.copies.every((c) => c !== undefined) ? r.copies.map((c) => (c ? c.label : "in the page's HTML")) : [];
+      const head = files.length > 1 ? `${list(files)} are each on the page ${r.tags} times` : `${r.file} is on the page ${r.tags} times`;
+      const phrase = (l: string) => (l.startsWith('in ') ? l : `added ${l}`);
+      const added = !who.length
+        ? ''
+        : new Set(who).size === 1
+          ? `, ${r.tags === 2 ? 'both' : 'all'} ${phrase(who[0])}`
+          : `: ${phrase(who[0])}${who.slice(1).map((l) => `, and again ${l}`).join('')}`;
+      const ran = r.runs >= r.tags ? (r.tags === 2 ? (files.length > 1 ? ', and both copies of each ran' : ', and both copies ran') : ', and every copy ran') : '';
+      return `${head}${added}${ran}`;
+    })
+    .join('; ');
+}
+
+/** Who added a script tag, from the stack the watcher kept when it was added. */
+export interface Adder {
+  label: string;
+  /** An inline script of the page added it, and no tag manager ran that script. */
+  inline: boolean;
+  /** The tag manager on the stack, such as "Google Tag Manager (GTM-ABC1234)". */
+  manager: string | null;
+}
+
+/** Tag managers, known by the URL of their script. */
+const MANAGERS: Array<{ test: RegExp; name: string; id?: RegExp }> = [
+  { test: /googletagmanager\.com\/gtm\.js|\/gtm\.js\?(?:[^#]*&)?id=GTM-/i, name: 'Google Tag Manager', id: /[?&]id=(GTM-[A-Z0-9]+)/i },
+  { test: /googletagmanager\.com\/gtag\/js/i, name: 'the Google tag', id: /[?&]id=([A-Z]{1,3}-[A-Z0-9]+)/i },
+  { test: /tags\.tiqcdn\.com|\/utag(?:\.sync)?\.js/i, name: 'Tealium iQ' },
+  { test: /assets\.adobedtm\.com|\/launch-[\w-]+(?:\.min)?\.js/i, name: 'Adobe Launch' },
+  { test: /tagcommander\.com/i, name: 'Commanders Act' },
+  { test: /ensighten\.com/i, name: 'Ensighten' },
+];
+
+/** The tag manager anywhere on a stack, with its container ID when its URL names one. */
+function managerOn(stack: string[]): string | null {
+  for (const frame of stack) {
+    const url = frame.replace(/:\d+:\d+$/, '');
+    const m = MANAGERS.find((x) => x.test.test(url));
+    if (!m) continue;
+    const id = m.id?.exec(url)?.[1];
+    return id ? `${m.name} (${id})` : m.name;
+  }
+  return null;
+}
+
+/** Who added a tag: null when it was in the page's HTML, undefined when the log doesn't say. */
+function adderOf(inserted: unknown, pageUrl: string): Adder | null | undefined {
+  if (!Array.isArray(inserted)) return inserted === undefined ? undefined : null;
+  if (!inserted.length) return { label: 'by another script', inline: false, manager: null };
+  const stack = inserted.map(String);
+  const top = callerLabel(stack[0], pageUrl);
+  const manager = managerOn(stack);
+  // A tag manager's own code, or a script it ran (a custom HTML tag runs as an inline script).
+  const label = !manager ? top : managerOn([stack[0]]) ? `by ${manager}` : `${top}, run by ${manager}`;
+  return { label, inline: !manager && top.startsWith('by an inline script'), manager };
+}
+
 export function setupReport(group: PageGroup): SetupReport {
   const entries = group.entries;
   const start = notesOf(entries, 'start')[0];
@@ -210,7 +295,10 @@ export function setupReport(group: PageGroup): SetupReport {
       if ('asyncAttr' in tag ? tag.asyncAttr : tag.async) attrs.push('async');
       if ('deferAttr' in tag ? tag.deferAttr : tag.defer) attrs.push('defer');
     }
-    const inserted = tag && 'insertedBy' in tag ? tag.insertedBy : undefined;
+    const copies = tags.map((t) => {
+      const d = dataOf(t.data);
+      return adderOf('insertedBy' in d ? d.insertedBy : undefined, pageUrl);
+    });
     scripts.push({
       file,
       src,
@@ -220,11 +308,8 @@ export function setupReport(group: PageGroup): SetupReport {
       attrs,
       // The async property is true for an async attribute and for any tag another script added.
       runsAsync: tag ? Boolean(tag.async) || attrs.includes('async') : false,
-      addedBy: Array.isArray(inserted)
-        ? inserted.length
-          ? { label: callerLabel(String(inserted[0]), pageUrl), inline: callerLabel(String(inserted[0]), pageUrl).startsWith('by an inline script') }
-          : { label: 'by another script', inline: false }
-        : inserted === undefined ? undefined : null,
+      addedBy: tag ? copies[0] : undefined,
+      copies,
       loaded: error ? false : ranNote || (req?.status && req.status < 400) || memory ? true : null,
       error,
       status: req?.status ?? null,
@@ -233,6 +318,7 @@ export function setupReport(group: PageGroup): SetupReport {
       start: req ? rel(req.t) : td && timeOrigin ? rel(timeOrigin + Number(td.startTime)) : null,
       end: req?.tEnd ? rel(req.tEnd) : td && timeOrigin ? rel(timeOrigin + Number(td.responseEnd)) : null,
       ran: ranNote ? rel(ranNote.t) : null,
+      runs: notesOf(entries, 'script-load').filter((n) => of(n, 'src')).length,
     });
   }
   const dynamic = scripts.find((s) => s.file === 'api_dynamic.js') ?? null;
@@ -339,13 +425,19 @@ export function setupReport(group: PageGroup): SetupReport {
     );
 
     const OWN = "In the page's own code, not a tag manager";
-    const added = scripts.filter((s) => s.addedBy && !s.addedBy.inline);
+    // Every copy counts: a page can have the snippet in its own code and a tag manager add it again.
+    const outside = scripts
+      .map((s) => ({ file: s.file, labels: [...new Set(s.copies.filter((c): c is Adder => !!c && !c.inline).map((c) => c.label))] }))
+      .filter((x) => x.labels.length);
+    const inlineAdder = scripts.flatMap((s) => s.copies).find((c): c is Adder => !!c && c.inline);
     checks.push(
-      added.length
-        ? check('setup.own-code', OWN, 'differs', added.map((s) => `${s.file} was added ${s.addedBy!.label}`).join('; ') + '.', "Move the snippet into the site's <head>")
+      outside.length
+        ? check('setup.own-code', OWN, 'differs', `${addedText(outside)}.`, "Move the snippet into the site's <head>")
         : scripts.some((s) => s.addedBy === undefined)
           ? check('setup.own-code', OWN, 'unknown', "This log doesn't record who added the tags. Builds from 0.1.0 do.")
-          : check('setup.own-code', OWN, 'ok', scripts.length > 1 ? "Both tags are in the page's HTML." : "The tag is in the page's HTML."),
+          : inlineAdder
+            ? check('setup.own-code', OWN, 'ok', `${scripts.length > 1 ? 'Both tags were' : 'The tag was'} added ${inlineAdder.label}, in the page's HTML.`)
+            : check('setup.own-code', OWN, 'ok', scripts.length > 1 ? "Both tags are in the page's HTML." : "The tag is in the page's HTML."),
     );
 
     const ONCE = 'Each script once, both with the same section ID';
@@ -353,7 +445,7 @@ export function setupReport(group: PageGroup): SetupReport {
     const sectionList = [...sections];
     checks.push(
       twice.length
-        ? check('setup.once', ONCE, 'differs', `${twice.map((s) => `${s.file} is on the page ${s.tags} times`).join('; ')}, so page views and events can count twice.`, 'Remove the extra copy')
+        ? check('setup.once', ONCE, 'differs', `${copiesText(twice)}, so page views and events can count twice.`, 'Remove the extra copy')
         : sectionList.length > 1
           ? check('setup.once', ONCE, 'differs', `Sections ${list(sectionList)} are both used, so data splits across them.`, 'Use one section ID in both')
           : check('setup.once', ONCE, 'ok', sectionId ? `Once each, section ${sectionId}.` : 'Once each.'),

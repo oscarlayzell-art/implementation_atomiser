@@ -62,7 +62,10 @@ import { siteOf } from '../shared/site.ts';
   });
   dispatch.call(document, new Custom(EV_PING));
 
-  note('start', { timeOrigin, readyState: document.readyState, referrer: document.referrer });
+  // Chrome can load a page out of sight, ahead of a click (prerender): say so, and when it is shown.
+  const ahead = (document as Document & { prerendering?: boolean }).prerendering === true;
+  note('start', { timeOrigin, readyState: document.readyState, referrer: document.referrer, ...(ahead ? { prerendering: true } : {}) });
+  if (ahead) document.addEventListener('prerenderingchange', () => note('shown', {}), { once: true });
 
   /** Where a write came from: the first script URLs on the stack that aren't this watcher. */
   function callers(): string[] {

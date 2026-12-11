@@ -5,7 +5,7 @@
 // fix is the catalogue's "Next step".
 
 import { groupByPage, type LogEntry, type PageGroup } from '../shared/log.ts';
-import { formatMs, formatOffset } from '../shared/text.ts';
+import { formatGap, formatMs, formatOffset } from '../shared/text.ts';
 import { clockOf, currentLoad, isFullLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
 import {
   ctxData,
@@ -367,10 +367,32 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
   if (moves.length) {
     const SPA = 'Changes with the URL';
     const { rel } = clockOf(group);
-    const stale = moves.filter((m) => !moments.some((x) => x.t >= m.t - 50 && x.t <= m.t + ROUTE_MS));
-    out.push(stale.length
-      ? check('context.route', SPA, 'differs', `The URL changed to ${stale[0].path} at ${formatOffset(rel(stale[0].t))}, but the context stayed ${ctxText(ctxAt(moments, stale[0].t))}${stale.length > 1 ? ` (${stale.length} times)` : ''}.`, FIX_SPA)
-      : check('context.route', SPA, 'ok', `The context changed with ${moves.length === 1 ? 'the URL change' : `each of ${moves.length} URL changes`}.`));
+    const end = Math.max(...group.entries.map((e) => e.t));
+    let inTime = 0;
+    const late: Array<{ t: number; path: string; lag: number | null; to: Ctx | null }> = [];
+    for (const [i, m] of moves.entries()) {
+      if (moments.some((x) => x.t >= m.t - 50 && x.t <= m.t + ROUTE_MS)) {
+        inTime++;
+        continue;
+      }
+      // The page moved on (another URL, a new page load) or the log ends before the context could change.
+      const stop = Math.min(moves[i + 1]?.t ?? Infinity, end);
+      if (stop < m.t + ROUTE_MS) continue;
+      const later = moments.find((x) => x.t > m.t + ROUTE_MS && x.t <= stop + 50) ?? null;
+      late.push({ t: m.t, path: m.path, lag: later ? later.t - m.t : null, to: later?.ctx ?? null });
+    }
+    if (late.length) {
+      const [first] = late;
+      const kept = ctxText(ctxAt(moments, first.t));
+      const what = first.lag === null || !first.to
+        ? `but the context stayed ${kept}`
+        : `but the context changed only ${formatGap(first.lag)} later, to ${ctxText(first.to)}: until then DY kept ${kept}`;
+      const longest = Math.max(...late.map((x) => x.lag ?? 0));
+      const more = late.length > 1 ? ` (${late.length} times${late.every((x) => x.lag !== null) ? `, the longest ${formatGap(longest)}` : ''})` : '';
+      out.push(check('context.route', SPA, 'differs', `The URL changed to ${first.path} at ${formatOffset(rel(first.t))}, ${what}${more}.`, FIX_SPA));
+    } else if (inTime) {
+      out.push(check('context.route', SPA, 'ok', `The context changed with ${inTime === 1 ? 'the URL change' : `each of ${inTime} URL changes`}.`));
+    }
   }
   return out;
 }

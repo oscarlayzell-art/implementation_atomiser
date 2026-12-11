@@ -34,6 +34,7 @@ import {
   idsNote,
   load,
   noDecision,
+  note,
   recs,
   SESSION,
   SITE,
@@ -364,4 +365,25 @@ test('a click on what the server picked: reported by a SLOT_CLICK from the brows
   assert.equal(row.status, 'ok');
   assert.equal(row.text, 'slotId matches one the page got from a Choose on the customer’s server (SKU SKU-1), variation 2000001');
   assert.equal(find(heard, 'api.engagement-ids')?.status, 'ok');
+});
+
+test('text an older build read as an ID, naming no variations, is left out, and so are clicks credited to it', () => {
+  // Builds before 0.3.3 kept such text: a script's file name and a link on a real page.
+  const fake = note(at(900), 'dy-ids', { source: 'page', how: 'dom-ready', items: [{ kind: 'decision', hash: 'h-fake', decision: 'd-fake', variations: [], sku: null, where: 'script', attr: 'src' }] });
+  const click = userClick(at(3000), 'Logo', { hashes: ['h-fake'], decisions: ['d-fake'], count: 1, where: 'html' });
+  const r = apiReport(visit([fake, click]));
+  assert.equal(r.counts.server, 0);
+  assert.equal(find(r, 'api.clicks'), undefined);
+  assert.match(find(r, 'api.server')!.detail, /^None seen in the browser/);
+});
+
+test('clicks on pages whose server-picked IDs sit in data, not on the content, can’t be placed', () => {
+  const held = idsNote(at(900), [decisionIdFor([2000002], 2)], '', 'response', `${SITE}/api/recs`);
+  const one = apiReport(visit([held, userClick(at(3000), 'A product')]));
+  const c = find(one, 'api.clicks')!;
+  assert.equal(c.status, 'unknown');
+  assert.equal(c.detail, 'Your click didn’t land on an element holding the IDs of what the server’s Choose picked: the pages kept them in the site’s own answer from /api/recs, not on the content shown, so whether it was on that content can’t be told. No CLICK or SLOT_CLICK left the browser on this visit, so if those clicks reach DY, the customer’s server reports them: ask whether it does.');
+  assert.equal(c.fix, FIX_CLICKS);
+  // Nothing to say without a click.
+  assert.equal(find(apiReport(visit([held])), 'api.clicks'), undefined);
 });

@@ -187,6 +187,7 @@ const API_KINDS = new Set<string>(['choose', 'engagement-api', 'collect-api', 'a
 
 const RESPONSE_TYPE: Record<string, string> = {
   main_frame: 'page response',
+  prefetch: 'response to Chrome’s prefetch',
   sub_frame: 'frame response',
   xmlhttprequest: 'XHR or fetch response',
   script: 'script response',
@@ -230,6 +231,14 @@ function storedCookieLine(c: CookieInfo, now: number): string {
 export function summarize(e: LogEntry, now = Date.now()): Summary {
   switch (e.k) {
     case 'page':
+      if (e.speculative) {
+        return {
+          tag: 'page',
+          style: 'plain',
+          text: `Chrome ${e.speculative === 'prerender' ? 'loaded' : 'fetched'} ${pathOf(e.url)} ahead of a click (${e.speculative})`,
+          sub: 'The tab stayed on this page, so it is no page load',
+        };
+      }
       return {
         tag: 'page',
         style: 'plain',
@@ -272,7 +281,11 @@ function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
   const d = obj(data) ?? {};
   const by = Array.isArray(d.by) && d.by.length ? callerLabel(String(d.by[0]), pageUrl) : undefined;
   switch (kind) {
-    case 'start': return { tag: 'watch', style: 'plain', text: 'Watcher started before the page scripts' };
+    case 'start':
+      return d.prerendering
+        ? { tag: 'watch', style: 'plain', text: 'Watcher started before the page scripts', sub: 'Chrome loaded this page out of sight, ahead of a click (prerender)' }
+        : { tag: 'watch', style: 'plain', text: 'Watcher started before the page scripts' };
+    case 'shown': return { tag: 'watch', style: 'plain', text: 'Chrome showed this page, which it had loaded ahead of the click' };
     case 'dy-object': return { tag: 'DY', style: 'plain', text: `DY object ${String(d.how ?? 'set')}`, sub: by };
     case 'context': {
       const v = obj(d.value);

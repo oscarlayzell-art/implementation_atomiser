@@ -209,9 +209,23 @@ test('a page view whose context the page never set differs', () => {
 
 test('on a single-page site the context has to follow the URL', () => {
   const url = `${SITE}/c/men`;
-  const stale = contextReport(one({ ctx: CATEGORY, url, views: [CATEGORY], extra: [(t0) => note(t0 + 6000, 'url-change', { how: 'pushState', url: `${SITE}/p/sku-1` }, url)] }));
+  const moved = (t0: number) => note(t0 + 6000, 'url-change', { how: 'pushState', url: `${SITE}/p/sku-1` }, url);
+  const later = (ms: number) => (t0: number) => note(t0 + ms, 'user-click', { selector: '#x', tag: 'a', text: 'x' }, `${SITE}/p/sku-1`);
+  const stale = contextReport(one({ ctx: CATEGORY, url, views: [CATEGORY], extra: [moved, later(9000)] }));
   assert.equal(find(stale, 'context.route')?.status, 'differs');
   assert.equal(find(stale, 'context.route')?.detail, 'The URL changed to /p/sku-1 at +6.00 s, but the context stayed CATEGORY · Men › Jackets.');
+
+  // Changed, but seconds late: DY kept the last page's context until then.
+  const late = contextReport(one({
+    ctx: CATEGORY, url, views: [CATEGORY],
+    extra: [moved, (t0) => note(t0 + 9600, 'context', { value: PRODUCT, by: [`${SITE}/app.js:1:200`] }, `${SITE}/p/sku-1`), later(12_000)],
+  }));
+  assert.equal(find(late, 'context.route')?.status, 'differs');
+  assert.equal(find(late, 'context.route')?.detail, 'The URL changed to /p/sku-1 at +6.00 s, but the context changed only 3.6 s later, to PRODUCT · SKU-1: until then DY kept CATEGORY · Men › Jackets.');
+
+  // The page left (or the log ends) before the context could change: nothing to judge yet.
+  const left = contextReport(one({ ctx: CATEGORY, url, views: [CATEGORY], extra: [moved, later(6400)] }));
+  assert.equal(find(left, 'context.route'), undefined);
 
   const followed = contextReport(one({
     ctx: CATEGORY, url, views: [CATEGORY],

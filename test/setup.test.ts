@@ -97,14 +97,32 @@ test('a tag manager adding the tags differs on own code and on plain tags', () =
   const gtm = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST:1:2000';
   const r = report({ tag: { async: true, insertedBy: [gtm] } });
   assert.equal(status(r, 'setup.own-code'), 'differs');
-  assert.match(detail(r, 'setup.own-code'), /api_dynamic\.js was added by gtm\.js from www\.googletagmanager\.com/);
+  assert.equal(detail(r, 'setup.own-code'), 'api_dynamic.js and api_static.js were added by Google Tag Manager (GTM-TEST).');
   assert.equal(status(r, 'setup.plain'), 'differs');
-  assert.match(detail(r, 'setup.plain'), /runs async, because it was added by gtm\.js/);
+  assert.match(detail(r, 'setup.plain'), /runs async, because it was added by Google Tag Manager \(GTM-TEST\)/);
+});
+
+test('an inline script that a tag manager ran is the tag manager, not the page', () => {
+  // A custom HTML tag runs as an inline script: the tag manager is further down the stack.
+  const gtm = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST:1078:429';
+  const r = report({ tag: { async: true, insertedBy: [`${SITE}/:88:5120`, `${SITE}/:88:5120`, gtm] } });
+  assert.equal(status(r, 'setup.own-code'), 'differs');
+  assert.equal(detail(r, 'setup.own-code'), 'api_dynamic.js and api_static.js were added by an inline script (line 88), run by Google Tag Manager (GTM-TEST).');
+});
+
+test('a copy from the site and another from a tag manager are both named', () => {
+  const site = 'https://cdn.example.net/chunks/app.js:1:2048';
+  const gtm = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST:1078:429';
+  const r = report({ tag: { async: true, insertedBy: [site] }, twice: true, twiceBy: [gtm], twiceRan: true });
+  assert.equal(status(r, 'setup.once'), 'differs');
+  assert.equal(detail(r, 'setup.once'), 'api_dynamic.js is on the page 2 times: added by app.js from cdn.example.net (line 1), and again by Google Tag Manager (GTM-TEST), and both copies ran, so page views and events can count twice.');
+  assert.equal(detail(r, 'setup.own-code'), 'api_dynamic.js was added by app.js from cdn.example.net (line 1), and again by Google Tag Manager (GTM-TEST); api_static.js was added by app.js from cdn.example.net (line 1).');
 });
 
 test("an inline loader is the page's own code, but still async", () => {
   const r = report({ tag: { async: true, insertedBy: [`${SITE}/:40:9`] } });
   assert.equal(status(r, 'setup.own-code'), 'ok');
+  assert.equal(detail(r, 'setup.own-code'), "Both tags were added by an inline script (line 40), in the page's HTML.");
   assert.equal(status(r, 'setup.plain'), 'differs');
   assert.match(detail(r, 'setup.plain'), /added by an inline script \(line 40\)/);
 });
@@ -122,7 +140,7 @@ test('tags in the body differ', () => {
 test('a second copy or a second section differs', () => {
   const twice = report({ twice: true });
   assert.equal(status(twice, 'setup.once'), 'differs');
-  assert.match(detail(twice, 'setup.once'), /api_dynamic\.js is on the page 2 times/);
+  assert.equal(detail(twice, 'setup.once'), "api_dynamic.js is on the page 2 times, both in the page's HTML, so page views and events can count twice.");
 
   const other = STAT.replace(SECTION, '9876544');
   const split = report({ staticUrl: other });

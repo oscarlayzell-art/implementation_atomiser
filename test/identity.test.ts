@@ -86,7 +86,7 @@ test("set before watching began, or by something the log can't see, is unknown",
   assert.equal(status(before, 'identity.server'), 'unknown');
   assert.match(detail(before, 'identity.server'), /Not set while watching/);
   assert.equal(status(before, 'identity.every-load'), 'differs');
-  assert.equal(detail(before, 'identity.every-load'), '0 of 2 loads');
+  assert.equal(detail(before, 'identity.every-load'), '0 of 2 loads. Both page requests sent _dyid_server and no response set it again, so its year never restarts');
 
   const unseen: LogEntry = { k: 'cookie-change', t: T0 + 50, removed: false, cause: 'explicit', cookie: cookie('_dyid_server', DYID) };
   const r = identityReport(journey({ sets: (t0) => (t0 === T0 ? [unseen] : []), cookies: [cookie('_dyid', DYID)] }));
@@ -135,7 +135,7 @@ test('a cookie for one host or one path differs; localhost is fine host-only', (
 test('set on some loads only differs; a first visit with no ID yet is not counted', () => {
   const some = identityReport(journey({ sets: (t0) => (t0 === T0 ? serverSets(t0 + 40) : []) }));
   assert.equal(status(some, 'identity.every-load'), 'differs');
-  assert.equal(detail(some, 'identity.every-load'), '1 of 2 loads');
+  assert.equal(detail(some, 'identity.every-load'), '1 of 2 loads. On the other, the page request sent _dyid_server and no response set it again, so its year never restarts');
 
   const firstVisit = identityReport(journey({ loads: [{ sent: [] }, {}], sets: (t0) => (t0 === T0 ? [] : serverSets(t0 + 40)) }));
   assert.equal(status(firstVisit, 'identity.every-load'), 'ok');

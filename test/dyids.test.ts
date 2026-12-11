@@ -39,9 +39,19 @@ test('anything else is not a DY ID', () => {
   const cut = DECISION.slice(0, 100);
   const png = `iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==`;
   const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
-  for (const [name, v] of Object.entries({ random, map, short, cut, png, jwt, hex: 'a'.repeat(64), badSlot: `${SLOT.split('*')[0]}*${random}` })) {
+  // Arrays that unpack whole but name no variation IDs where a decision keeps them: on real pages,
+  // a script's file name and a link did.
+  const decisionLike = (fifth: unknown, size = 13) => b64([...pack(Array.from({ length: size }, (_, i) => (i === 5 ? fifth : i === 0 ? 'x'.repeat(20) : i)))]);
+  const noVariations = decisionLike([]);
+  const smallNumbers = decisionLike([1, 2]);
+  const notAList = decisionLike('2000001');
+  const tooShort = b64([...pack(['x'.repeat(40), 1, 2, 3, 4])]);
+  const slotOfNothing = `${SLOT.split('*')[0]}*${noVariations}`;
+  const cases = { random, map, short, cut, png, jwt, hex: 'a'.repeat(64), badSlot: `${SLOT.split('*')[0]}*${random}`, noVariations, smallNumbers, notAList, tooShort, slotOfNothing };
+  for (const [name, v] of Object.entries(cases)) {
     assert.equal(readDyId(v), null, name);
   }
+  assert.ok(readDyId(decisionLike([2000001, 2000002])), 'the same array naming variation IDs is one');
   assert.deepEqual(findDyIds(`<img src="data:image/png;base64,${png}"> ${jwt} ${random}`), []);
 });
 

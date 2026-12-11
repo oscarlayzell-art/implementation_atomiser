@@ -2,8 +2,9 @@
 // in its scripts, or in the site's own answers. A Choose answer's decisionId is base64 of one
 // complete MessagePack array; a slotId is another such array, then '*', then its decision's ID.
 // When a page holds IDs like these that no Choose in the browser returned, a Choose on the
-// customer's server picked that content. Only the shape decides; the fields read out of an ID (its
-// variation IDs, a slot's SKU) are where DY's IDs keep them today and may move.
+// customer's server picked that content. A decision must also name its variation IDs where DY's
+// IDs keep them today (index 5), because other long base64 text (a file name, a token) sometimes
+// unpacks as an array too, but never with those. If DY moves them, this reader needs the new place.
 
 import { hash53 } from './hash.ts';
 
@@ -13,7 +14,7 @@ export interface DyId {
   hash: string;
   /** A fingerprint of its decision: the ID itself for a decision, the part after '*' for a slot. */
   decision: string;
-  /** The variation IDs the decision names, when they are where DY keeps them today. */
+  /** The variation IDs the decision names (always at least one: an ID without any isn't read as DY's). */
   variations: number[];
   /** A slot's SKU, when it is where DY keeps it today. */
   sku: string | null;
@@ -141,10 +142,30 @@ export function decisionHash(id: string): string {
   return hash53(normId(id));
 }
 
-function variationsOf(a: Packed[]): number[] {
+/** DY's variation IDs are large database IDs; a small number there means the text only looked like an ID. */
+const MIN_VARIATION = 1000;
+
+/**
+ * The variation IDs a decision names (index 5 of its array, where DY keeps them today), or null
+ * when that place holds anything else. Every decision that picked content names at least one, and
+ * a run of base64 that only happens to unpack as an array (a file name, a token) almost never does.
+ */
+function variationsOf(a: Packed[]): number[] | null {
   const v = a[5];
-  if (!Array.isArray(v)) return [];
-  return v.map((x) => (typeof x === 'number' ? x : typeof x === 'string' && /^\d{1,15}$/.test(x) ? Number(x) : NaN)).filter((x) => Number.isInteger(x) && x > 0);
+  if (!Array.isArray(v) || !v.length || v.length > 50) return null;
+  const out: number[] = [];
+  for (const x of v) {
+    const n = typeof x === 'number' ? x : typeof x === 'string' && /^\d{4,15}$/.test(x) ? Number(x) : NaN;
+    if (!Number.isSafeInteger(n) || n < MIN_VARIATION) return null;
+    out.push(n);
+  }
+  return out;
+}
+
+/** A decision ID's variation IDs, or null when the text isn't a decision ID that picked content. */
+function decisionOf(part: string): number[] | null {
+  const a = packedArray(part, 6);
+  return a ? variationsOf(a) : null;
 }
 
 /** A DY decision or slot ID, read from its shape; null for anything else. */
@@ -152,19 +173,20 @@ export function readDyId(token: string): DyId | null {
   if (token.length < 24 || token.length > 4096) return null;
   const parts = token.split('*');
   if (parts.length === 1) {
-    const a = packedArray(parts[0], 4);
-    return a ? { kind: 'decision', hash: hash53(token), decision: decisionHash(token), variations: variationsOf(a), sku: null } : null;
+    const variations = decisionOf(parts[0]);
+    return variations ? { kind: 'decision', hash: hash53(token), decision: decisionHash(token), variations, sku: null } : null;
   }
   if (parts.length !== 2) return null;
-  const slot = packedArray(parts[0], 4);
-  const dec = slot && packedArray(parts[1], 4);
-  if (!slot || !dec) return null;
+  // A slot: its own array (the SKU at index 5), then the decision that picked it.
+  const slot = packedArray(parts[0], 6);
+  const variations = slot && decisionOf(parts[1]);
+  if (!slot || !variations) return null;
   const sku = slot[5];
   return {
     kind: 'slot',
     hash: hash53(token),
     decision: decisionHash(parts[1]),
-    variations: variationsOf(dec),
+    variations,
     sku: typeof sku === 'string' && sku ? sku.slice(0, 64) : typeof sku === 'number' ? String(sku) : null,
   };
 }

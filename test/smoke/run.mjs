@@ -62,7 +62,8 @@ ${extra}<a id="next" href="/product/hat">Next product</a>`;
 const serverDecision = decisionIdFor([3003], 3);
 const bannerDecision = decisionIdFor([4004], 4);
 const serverRecs = `<div id="recs"><h2>Picked for you</h2>${['SKU-31', 'SKU-32'].map((sku, i) => `<div class="tile" data-dy-slot="${slotIdFor(sku, serverDecision, i + 1)}"><span>${sku}</span><button class="rec-add">Add</button></div>`).join('')}</div>
-<script>fetch('/api/banner').then((r) => r.json());</script>`;
+<script>fetch('/api/banner').then((r) => r.json());</script>
+<script type="speculationrules">{"prefetch":[{"source":"list","urls":["/product/scarf"]}]}</script>`;
 const server = createServer((req, res) => {
   if (req.url === '/favicon.ico') return void res.writeHead(404).end();
   if (req.url === '/consent.js') return void res.writeHead(200, { 'content-type': 'text/javascript' }).end('DY.userActiveConsent.accepted = true;');
@@ -415,10 +416,16 @@ try {
 
   // The hat page's server picked recommendations and a banner: their IDs are found in the page and
   // in the site's own answer, and a click on one is checked for an Engagement call.
+  await shop.click('h1');
   await shop.click('#recs .tile:nth-of-type(1) .rec-add');
   await wait(1500);
   log = await readLog();
   const hat = groupByPage(log).at(-1)?.entries ?? [];
+  // The hat page asks Chrome to fetch the scarf page ahead of a click: that's no page load.
+  check(groupByPage(log).length === 3 && hat.some((e) => e.k === 'page' && e.speculative === 'prefetch' && e.url.endsWith('/product/scarf')),
+    `Chrome's prefetch of the next page stays a row on the page that asked for it (${log.filter((e) => e.k === 'page').map((e) => `${new URL(e.url).pathname}${e.speculative ? ` ${e.speculative}` : ''}`).join(', ')})`);
+  const titleClick = hat.find((e) => e.k === 'note' && e.kind === 'user-click' && e.data.tag === 'h1');
+  check(titleClick && !titleClick.data.dy, `a click outside the recommendations carries no DY IDs (${JSON.stringify(titleClick?.data.dy ?? null)})`);
   const found = (source) => hat.filter((e) => e.k === 'note' && e.kind === 'dy-ids' && e.data.source === source).flatMap((e) => e.data.items);
   const inPage = found('page');
   const inAnswer = found('response');
@@ -444,6 +451,14 @@ try {
   const clickCheck = await panel.locator('.check', { hasText: 'Clicks on content Choose picked are reported' }).first().locator('.check-detail').textContent();
   check(/^No CLICK or SLOT_CLICK naming it left the browser after your click on content Choose picked \(\u201cAdd\u201d in #recs … div\.tile\)/.test(clickCheck ?? ''), `API calls: the click check (${clickCheck})`);
   await shots('api-server');
+
+  // The Log shows Chrome's prefetch as a row of the page that asked for it.
+  await panel.getByRole('button', { name: 'Log', exact: true }).click();
+  await panel.getByRole('button', { name: /^All/ }).click();
+  await wait(300);
+  const logText = await panel.locator('main').innerText();
+  check(logText.includes('Chrome fetched /product/scarf ahead of a click (prefetch)'), 'Log: the prefetch is a row, not a page load');
+  await shots('log-prefetch');
 
   writeFileSync(join(out, 'log.json'), JSON.stringify(log, null, 2));
   check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);

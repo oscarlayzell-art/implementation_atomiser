@@ -25,6 +25,12 @@ const MAX_ITEMS = 600;
 const MAX_ELEMENTS = 30_000;
 const MAX_SCRIPT = 3 * 1024 * 1024;
 const NEW_NODES_MS = 400;
+/** Elements whose IDs say nothing about where content sits: the page itself, its head, its scripts. */
+const NOT_CONTENT = new Set(['HTML', 'HEAD', 'BODY', 'SCRIPT', 'STYLE', 'LINK', 'META', 'BASE', 'TITLE', 'NOSCRIPT', 'TEMPLATE']);
+/** An element naming more decisions than this carries the page's data, not one piece of content. */
+const MAX_DECISIONS = 3;
+/** IDs beside the click, not around it, count only inside a block this small: a tile, not a page. */
+const MAX_BLOCK = 300;
 
 export class PageIdScanner {
   private seen = new Set<string>();
@@ -113,7 +119,11 @@ export class PageIdScanner {
     }
   }
 
-  /** The DY IDs around a clicked element: in it, or in the nearest element around it that has some. */
+  /**
+   * The DY IDs of the content a click landed in: an element holding them around the click, or
+   * beside it in a small block such as a product tile. IDs in the page's data (scripts, the head,
+   * an element naming many decisions) say nothing about where the click was, so they never count.
+   */
   clickIds(target: EventTarget | null): ClickIds | null {
     if (this.pending.size) {
       clearTimeout(this.timer);
@@ -122,10 +132,15 @@ export class PageIdScanner {
     let el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
     if (!el || !this.holders.size) return null;
     for (const h of [...this.holders.keys()]) if (!h.isConnected) this.holders.delete(h);
-    for (let depth = 0; el && depth < 12; depth++, el = el.parentElement) {
+    const content = [...this.holders].filter(([h, ids]) => !NOT_CONTENT.has(h.tagName) && !h.closest('head') && new Set(ids.map((x) => x.decision)).size <= MAX_DECISIONS);
+    if (!content.length) return null;
+    for (let depth = 0; el && depth < 12 && !NOT_CONTENT.has(el.tagName); depth++, el = el.parentElement) {
       const around = el;
-      const ids = [...this.holders].filter(([h]) => around.contains(h)).flatMap(([, v]) => v);
-      if (!ids.length) continue;
+      const inside = content.filter(([h]) => around.contains(h));
+      if (!inside.length) continue;
+      // The nearest block holding IDs is too big to be the content clicked: the click was elsewhere.
+      if (!inside.some(([h]) => h === around) && around.getElementsByTagName('*').length > MAX_BLOCK) return null;
+      const ids = inside.flatMap(([, v]) => v);
       const hashes = [...new Set(ids.map((x) => x.hash))];
       return { hashes: hashes.slice(0, 8), decisions: [...new Set(ids.map((x) => x.decision))].slice(0, 8), count: hashes.length, where: placeOf(around) };
     }

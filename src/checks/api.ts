@@ -118,7 +118,7 @@ export class CookieTimeline {
         if (e.removed) jar.delete(key(e.cookie));
         else jar.set(key(e.cookie), e.cookie);
         if (TRACKED.includes(e.cookie.name)) record(e.t, 'change', [e.cookie.name]);
-      } else if (e.k === 'page') {
+      } else if (e.k === 'page' && !e.speculative) {
         this.pages.push({ t: e.t, sent: e.sentDyCookies ?? [] });
       }
     }
@@ -464,12 +464,15 @@ function pageIdsOf(log: LogEntry[], loadOf: Map<LogEntry, number>): PageId[] {
     for (const raw of Array.isArray(d.items) ? d.items : []) {
       const x = dataOf(raw);
       if ((x.kind !== 'decision' && x.kind !== 'slot') || typeof x.hash !== 'string' || typeof x.decision !== 'string' || seen.has(x.hash)) continue;
+      // Builds before 0.3.3 also kept text that only looked like an ID, naming no variation IDs.
+      const variations = Array.isArray(x.variations) ? x.variations.filter((v): v is number => typeof v === 'number' && v > 0) : [];
+      if (!variations.length) continue;
       seen.add(x.hash);
       out.push({
         kind: x.kind,
         hash: x.hash,
         decision: x.decision,
-        variations: Array.isArray(x.variations) ? x.variations.filter((v): v is number => typeof v === 'number') : [],
+        variations,
         sku: typeof x.sku === 'string' ? x.sku : null,
         where: String((source === 'response' ? d.url : x.where) ?? ''),
         source,
@@ -521,15 +524,17 @@ function serverChoices(ids: PageId[], returned: { decisions: Set<string>; slots:
 }
 
 /** The engagement that reported a click: a CLICK or SLOT_CLICK naming the clicked content, soon after it. */
-function clicksOf(log: LogEntry[], loadOf: Map<LogEntry, number>, groups: PageGroup[], calls: ApiCall[], server: ServerChoice[]): DyClick[] {
+function clicksOf(log: LogEntry[], loadOf: Map<LogEntry, number>, groups: PageGroup[], calls: ApiCall[], server: ServerChoice[], pageIds: PageId[]): DyClick[] {
   const onServer = new Set(server.map((c) => c.decision));
+  // Only IDs read as DY's count: a click credited to anything else wasn't on content Choose picked.
+  const known = new Set(pageIds.flatMap((x) => [x.hash, x.decision]));
   const out: DyClick[] = [];
   for (const n of log) {
     if (n.k !== 'note' || n.kind !== 'user-click') continue;
     const d = dataOf(n.data);
     const dy = dataOf(d.dy);
-    const hashes = Array.isArray(dy.hashes) ? dy.hashes.map(String) : [];
-    const decisions = Array.isArray(dy.decisions) ? dy.decisions.map(String) : [];
+    const hashes = Array.isArray(dy.hashes) ? dy.hashes.map(String).filter((h) => known.has(h)) : [];
+    const decisions = Array.isArray(dy.decisions) ? dy.decisions.map(String).filter((h) => known.has(h)) : [];
     if (!hashes.length && !decisions.length) continue;
     const load = loadOf.get(n) ?? -1;
     const group = load >= 0 ? groups[load] : null;
@@ -729,10 +734,11 @@ export function apiReport(log: LogEntry[]): ApiReport {
   });
 
   const chooses = calls.filter((c) => c.kind === 'choose');
-  const server = serverChoices(pageIdsOf(log, loadOf), returnedIds(chooses), groups);
+  const pageIds = pageIdsOf(log, loadOf);
+  const server = serverChoices(pageIds, returnedIds(chooses), groups);
   for (const c of calls) if (c.kind === 'engagement') c.engagementRows = c.items.map((item) => engagementRow(item, chooses, c.t, server));
   for (const c of chooses) c.cookieRows = (c.answer?.cookies ?? []).map((ck) => cookieRow(ck, c, timeline));
-  const clicks = clicksOf(log, loadOf, groups, calls, server);
+  const clicks = clicksOf(log, loadOf, groups, calls, server, pageIds);
 
   const bucket = bucketOf(log, timeline, calls);
 
@@ -979,6 +985,10 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
 
   // Clicks on content Choose picked reach DY as CLICK or SLOT_CLICK.
   if (clicks.length) out.push(clicksCheck(clicks));
+  else if (server.length) {
+    const unplaced = unplacedClicks(log, calls, server);
+    if (unplaced) out.push(unplaced);
+  }
 
   // Signs that Choose runs on the customer's server. A server's calls never reach the browser, so
   // seeing none of its marks can't rule it out: only the customer can.
@@ -1026,19 +1036,42 @@ function clicksCheck(clicks: DyClick[]): Check {
   };
 }
 
+/** Where the pages held the IDs of what a server's Choose picked: elements, and the site's own answers. */
+function heldIn(server: ServerChoice[]): string {
+  const places = [...new Set(server.flatMap((c) => c.where))];
+  const answers = [...new Set(server.flatMap((c) => c.answers))];
+  return list([
+    places.length ? `in ${list(places.slice(0, 3))}${places.length > 3 ? ' and more' : ''}` : null,
+    answers.length ? `in the site’s own ${answers.length === 1 ? 'answer' : 'answers'} from ${list(answers.slice(0, 2).map(pathOnly))}${answers.length > 2 ? ' and more' : ''}` : null,
+  ].filter((x): x is string => !!x));
+}
+
+/**
+ * Clicks on pages where a server's Choose picked content, when none landed on an element holding
+ * its IDs: the site keeps them elsewhere (its data, its answers), so which click was on that
+ * content can't be told. Whether any click reached DY from the browser still can.
+ */
+function unplacedClicks(log: LogEntry[], calls: ApiCall[], server: ServerChoice[]): Check | null {
+  const userClicks = log.filter((e) => e.k === 'note' && e.kind === 'user-click');
+  if (!userClicks.length || !server.length) return null;
+  const reported = calls.filter((c) => c.kind === 'engagement' && c.items.some((item) => CLICK_TYPES.has(item.type)));
+  const sent = reported.length
+    ? `${plural(reported.length, 'Engagement call')} with CLICK or SLOT_CLICK left the browser on this visit: open them to see what they name.`
+    : 'No CLICK or SLOT_CLICK left the browser on this visit, so if those clicks reach DY, the customer’s server reports them: ask whether it does.';
+  return {
+    id: 'api.clicks',
+    label: 'Clicks on content Choose picked are reported',
+    status: 'unknown',
+    detail: `${userClicks.length === 1 ? 'Your click didn’t land' : `None of your ${userClicks.length} clicks landed`} on an element holding the IDs of what the server’s Choose picked: the pages kept them ${heldIn(server)}, not on the content shown, so ${userClicks.length === 1 ? 'whether it was' : 'which clicks were'} on that content can’t be told. ${sent}`,
+    fix: FIX_CLICKS,
+  };
+}
+
 /** The marks a server-side Choose leaves behind: the catalogue's, and the IDs of what it picked. */
 function serverSigns(log: LogEntry[], calls: ApiCall[], timeline: CookieTimeline, server: ServerChoice[]): string[] {
   const out: string[] = [];
-  if (server.length) {
-    const places = [...new Set(server.flatMap((c) => c.where))];
-    const answers = [...new Set(server.flatMap((c) => c.answers))];
-    const where = [
-      places.length ? `in ${list(places.slice(0, 3))}${places.length > 3 ? ' and more' : ''}` : null,
-      answers.length ? `in the site’s own ${answers.length === 1 ? 'answer' : 'answers'} from ${list(answers.slice(0, 2).map(pathOnly))}${answers.length > 2 ? ' and more' : ''}` : null,
-    ].filter(Boolean) as string[];
-    out.push(`The page held ${serverText(server)} that no Choose in the browser returned, ${list(where)}: a Choose on the customer’s server picked them.`);
-  }
-  const pages = log.filter((e): e is Extract<LogEntry, { k: 'page' }> => e.k === 'page');
+  if (server.length) out.push(`The page held ${serverText(server)} that no Choose in the browser returned, ${heldIn(server)}: a Choose on the customer’s server picked them.`);
+  const pages = log.filter((e): e is Extract<LogEntry, { k: 'page' }> => e.k === 'page' && !e.speculative);
   const sets = log.filter((e): e is Extract<LogEntry, { k: 'site-set-cookie' }> => e.k === 'site-set-cookie');
   const firstVisit = sets.find((s) => {
     if (s.type !== 'main_frame') return false;

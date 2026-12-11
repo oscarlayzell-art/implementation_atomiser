@@ -318,12 +318,25 @@ const at = (n: number | null) => (n === null ? '' : ` at ${formatMs(n)}`);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
+/** Why loads without a Set-Cookie matter when the browser already had the cookie: it isn't renewed. */
+function renewText(missed: Array<{ group: PageGroup }>, setOn: number): string {
+  const had = missed.filter((l) => (l.group.page?.sentDyCookies ?? []).includes('_dyid_server')).length;
+  if (!had) return '';
+  const all = had === missed.length;
+  const which = setOn
+    ? `On ${all ? (had === 1 ? 'the other' : `the other ${had}`) : `${had} of the other ${missed.length}`}, the page request`
+    : all
+      ? missed.length === 1 ? 'The page request' : missed.length === 2 ? 'Both page requests' : `All ${missed.length} page requests`
+      : `${had} of the page requests`;
+  return `. ${which} sent _dyid_server and no response set it again, so its year never restarts`;
+}
+
 export function identityReport(log: LogEntry[]): IdentityReport {
   const groups = groupByPage(log);
   const loads: Load[] = [];
   for (const group of groups) if (isFullLoad(group)) loads.push({ group, index: loads.length });
   const now = log.reduce((m, e) => Math.max(m, e.t), 0);
-  const lastPage = [...log].reverse().find((e) => e.k === 'page' || e.k === 'note');
+  const lastPage = [...log].reverse().find((e) => (e.k === 'page' && !e.speculative) || e.k === 'note');
   const pageUrl = lastPage && 'url' in lastPage ? lastPage.url : '';
   const pageHost = hostText(pageUrl);
   const site = pageHost && pageHost !== pageUrl ? siteOf(pageHost) : null;
@@ -443,7 +456,7 @@ export function identityReport(log: LogEntry[]): IdentityReport {
         ? check('identity.every-load', EVERY, 'unknown', 'No full page load seen yet')
         : setOn.length === eligible.length
           ? check('identity.every-load', EVERY, 'ok', `${setOn.length} of ${plural(eligible.length, 'load')}`)
-          : check('identity.every-load', EVERY, 'differs', `${setOn.length} of ${plural(eligible.length, 'load')}`,
+          : check('identity.every-load', EVERY, 'differs', `${setOn.length} of ${plural(eligible.length, 'load')}${renewText(eligible.filter((l) => !setOn.includes(l)), setOn.length)}`,
             'Send it in a Set-Cookie header on every page load, from the page response or another call to the site'),
     );
   }

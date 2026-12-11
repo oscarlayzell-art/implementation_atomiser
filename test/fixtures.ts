@@ -52,6 +52,10 @@ export interface LoadOptions {
   staticUrl?: string;
   tag?: Partial<Record<'async' | 'defer' | 'asyncAttr' | 'deferAttr' | 'inHead', boolean>> & { insertedBy?: string[] | null | 'absent' };
   twice?: boolean;
+  /** Who added the second copy of api_dynamic.js (with twice), when not the same as the first. */
+  twiceBy?: string[] | null;
+  /** The second copy ran too (with twice). */
+  twiceRan?: boolean;
   /** The request for api_dynamic.js failed with this error. */
   blocked?: string;
   /** Scripts came from the memory cache: no request, only resource timing. */
@@ -102,7 +106,7 @@ export function load(o: LoadOptions = {}): LogEntry[] {
         src, async: tag.async ?? false, defer: tag.defer ?? false, asyncAttr: tag.asyncAttr ?? false, deferAttr: tag.deferAttr ?? false,
         type: '', inHead: tag.inHead ?? true, headIndex: 4 + i, headCount: 5 + i,
       };
-      if (tag.insertedBy !== 'absent') data.insertedBy = tag.insertedBy ?? null;
+      if (tag.insertedBy !== 'absent') data.insertedBy = c === 1 && o.twiceBy !== undefined ? o.twiceBy : (tag.insertedBy ?? null);
       if (tag.insertedBy === 'absent') { delete data.asyncAttr; delete data.deferAttr; }
       out.push(note(at(30 + i), 'script-tag', data, url));
     }
@@ -113,6 +117,7 @@ export function load(o: LoadOptions = {}): LogEntry[] {
       out.push(req(at(32 + i), src, failed ? { error: o.blocked, tEnd: at(40) } : { status: 200, tEnd: at(80 + 40 * i), bytes: i ? 90_000 : 3_000 }));
     }
     if (watcher) out.push(note(at(failed ? 41 : 90 + 40 * i), failed ? 'script-error' : 'script-load', { src }, url));
+    if (watcher && o.twice && o.twiceRan && i === 0) out.push(note(at(95), 'script-load', { src }, url));
   });
   if (files.length && !o.blocked) out.push(req(at(200), 'https://async-px-eu.dynamicyield.com/uia?sec=' + SECTION, { type: 'xmlhttprequest', status: 200, tEnd: at(240) }));
   if (watcher) {

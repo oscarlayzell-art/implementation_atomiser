@@ -183,6 +183,23 @@ function dyRequest(url: string, method: string): boolean {
 /** The page request last logged in each tab, so a redirect updates it instead of adding a page. */
 const lastPageRequest = new Map<number, string>();
 
+/**
+ * What each tab showed before a main-frame request, by request ID: Chrome also asks for pages ahead
+ * of a click (speculation rules, its own preloading), and then the tab stays where it was. Only the
+ * request's Sec-Purpose header, sent after the request is logged, tells the two apart.
+ */
+const shownBefore = new Map<string, { tabId: number; page: string | undefined; request: string | undefined }>();
+
+/** Main-frame requests Chrome made ahead of a click, so their responses aren't taken for the page's. */
+const aheadRequests = new Set<string>();
+
+/** 'prefetch' or 'prerender' when Chrome asked for a page ahead of a click, from Sec-Purpose. */
+function aheadOfClick(headers: chrome.webRequest.HttpHeader[] | undefined): 'prefetch' | 'prerender' | null {
+  const purpose = [...headerValues(headers, 'sec-purpose'), ...headerValues(headers, 'purpose')].join(';').toLowerCase();
+  if (!purpose.includes('prefetch')) return null;
+  return purpose.includes('prerender') ? 'prerender' : 'prefetch';
+}
+
 /** Per tab: which cookie changes get a row (identity cookies on every change, others once a page). */
 const cookieFilters = new Map<number, CookieFilter>();
 
@@ -215,6 +232,10 @@ chrome.webRequest.onBeforeRequest.addListener(
       await ready;
       if (details.type === 'main_frame' && details.tabId >= 0) {
         const redirected = lastPageRequest.get(details.tabId) === details.requestId;
+        if (!redirected) {
+          shownBefore.set(details.requestId, { tabId: details.tabId, page: tabPages.get(details.tabId), request: lastPageRequest.get(details.tabId) });
+          if (shownBefore.size > 50) shownBefore.delete(shownBefore.keys().next().value!);
+        }
         if (isAllowedUrl(details.url)) {
           tabPages.set(details.tabId, details.url);
           if (redirected) {
@@ -259,8 +280,23 @@ chrome.webRequest.onSendHeaders.addListener(
     void (async () => {
       await ready;
       if (details.type === 'main_frame') {
+        const ahead = aheadOfClick(details.requestHeaders);
         if (details.tabId >= 0 && isAllowedUrl(details.url)) {
-          patch(details.tabId, details.requestId, { sentDyCookies: cookieNames(details.requestHeaders).filter(isDyName) });
+          patch(details.tabId, details.requestId, { sentDyCookies: cookieNames(details.requestHeaders).filter(isDyName), ...(ahead ? { speculative: ahead } : {}) });
+        }
+        const before = shownBefore.get(details.requestId);
+        shownBefore.delete(details.requestId);
+        if (ahead) {
+          aheadRequests.add(details.requestId);
+          if (aheadRequests.size > 50) aheadRequests.delete(aheadRequests.values().next().value!);
+        }
+        if (ahead && before && before.tabId === details.tabId) {
+          // The tab still shows the page it was on: keep watching that one.
+          if (before.page) tabPages.set(details.tabId, before.page);
+          else tabPages.delete(details.tabId);
+          if (before.request) lastPageRequest.set(details.tabId, before.request);
+          else lastPageRequest.delete(details.tabId);
+          saveTabPages();
         }
         return;
       }
@@ -301,7 +337,8 @@ chrome.webRequest.onHeadersReceived.addListener(
         k: 'site-set-cookie',
         t: details.timeStamp,
         url: details.url,
-        type: details.type,
+        // A page Chrome fetched ahead of a click is not the page the tab shows.
+        type: details.type === 'main_frame' && aheadRequests.has(details.requestId) ? 'prefetch' : details.type,
         status: details.statusCode,
         cookies: dyCookies,
       });
