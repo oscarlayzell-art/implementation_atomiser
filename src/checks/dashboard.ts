@@ -8,7 +8,7 @@ import type { Region } from '../shared/dy.ts';
 import { lifeLabel } from '../shared/text.ts';
 import type { EventRow, PropRow } from './events.ts';
 import { apiLoadOf, eventGroupOf, experienceLoadOf, leading, type Reports } from './findings.ts';
-import { isFullLoad } from './setup.ts';
+import { isKnownLoad } from './setup.ts';
 import { ctxData, ctxText, type Ctx } from './signals.ts';
 import type { Check, CheckStatus } from './types.ts';
 
@@ -225,7 +225,7 @@ function rowFindingText(row: EventRow): string {
 export function dashboardReport(r: Reports): DashboardReport {
   const setup = r.setup;
   const current = r.current;
-  const full = r.groups.filter(isFullLoad);
+  const full = r.groups.filter(isKnownLoad);
   const loadIndex = current ? full.indexOf(current) : -1;
   const ctx = r.context.ctx;
   const group = eventGroupOf(r);

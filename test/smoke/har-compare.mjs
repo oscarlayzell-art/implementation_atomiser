@@ -42,9 +42,11 @@ const rank = { differs: 3, ok: 2, unknown: 1, na: 0 };
 function byKey(log) {
   const out = new Map();
   for (const f of checksOf(reportsOf(log))) {
-    const list = out.get(f.key) ?? [];
+    // An error's detail is part of its finding key (a new error is a new finding): compare by check.
+    const key = f.page === 'errors' ? `errors:${f.check.id}` : f.key;
+    const list = out.get(key) ?? [];
     list.push(f.check);
-    out.set(f.key, list);
+    out.set(key, list);
   }
   return out;
 }
@@ -56,6 +58,7 @@ const contradictions = [];
 const unknownFromHar = [];
 const onlyLive = [];
 const onlyHar = [];
+const unknownOnlyHar = [];
 for (const [key, list] of a) {
   const other = b.get(key);
   if (!other) {
@@ -68,7 +71,12 @@ for (const [key, list] of a) {
   if (y === 'unknown' || y === 'na') unknownFromHar.push(`${key}: tab ${x}, HAR ${y}: ${other.find((c) => c.status === y)?.detail}`);
   else contradictions.push(`${key}: tab ${x} (${list.find((c) => c.status === x)?.detail}) but HAR ${y} (${other.find((c) => c.status === y)?.detail})`);
 }
-for (const [key, list] of b) if (!a.has(key)) onlyHar.push(`${key} (${worst(list)}): ${list[0].detail}`);
+// A check only the HAR shows may say what it can't tell (such as no cookies in the file), never more.
+for (const [key, list] of b) {
+  if (a.has(key)) continue;
+  const w = worst(list);
+  (w === 'unknown' || w === 'na' ? unknownOnlyHar : onlyHar).push(`${key} (${w}): ${list[0].detail}`);
+}
 
 const show = (title, items) => {
   console.log(`\n${title}: ${items.length}`);
@@ -79,7 +87,8 @@ if (flags.includes('--show')) {
   show('HAR', [...b].map(([k, l]) => `${k}: ${worst(l)}`));
 }
 show('Contradictions (must be none)', contradictions);
-show('Only in the HAR (must be none)', onlyHar);
+show('Only in the HAR, as ok or differs (must be none)', onlyHar);
+show('Only in the HAR, as unknown', unknownOnlyHar);
 show('Unknown from the HAR', unknownFromHar);
 show('Not shown from the HAR', onlyLive);
 const same = [...a.keys()].filter((k) => b.has(k) && worst(a.get(k)) === worst(b.get(k))).length;

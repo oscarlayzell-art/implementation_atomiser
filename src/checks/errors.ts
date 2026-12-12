@@ -364,8 +364,15 @@ export function errorsReport(log: LogEntry[]): ErrorsReport {
   }
   const hereFailed = failed.filter(here);
   const FAILED = 'Every DY request went through';
+  // The page's security policy against what DY's docs list (its check comes last).
+  const policies = shown ? policiesOf(shown) : null;
+  const usesApi = log.some((e) => (e.k === 'dy' && isApiUrl(e.url)) || (e.k === 'note' && /^(fetch|xhr)(-error)?$/.test(e.kind) && isApiUrl(String(dataOf(e.data).url ?? ''))));
+  const verdict = shown && policies?.length ? dyCspVerdict(policies, shown.page?.url ?? '', setupReport(shown).region, usesApi) : null;
   if (current < 0) checks.push(check('errors.failed', FAILED, 'unknown', 'No page load watched yet.'));
-  else if (!hereFailed.length) checks.push(check('errors.failed', FAILED, 'ok', 'None failed or was blocked on this page load.'));
+  else if (!hereFailed.length && har && verdict?.misses.length) {
+    // A request the browser blocks before sending it can be left out of a HAR.
+    checks.push(check('errors.failed', FAILED, 'unknown', 'None of DY’s requests in this HAR failed. But the page’s Content Security Policy blocks some of what DY needs (see below), and a HAR can leave out a request the browser blocked before sending it.'));
+  } else if (!hereFailed.length) checks.push(check('errors.failed', FAILED, 'ok', har ? 'None of DY’s requests on this page load failed in this HAR.' : 'None failed or was blocked on this page load.'));
   else {
     const first = hereFailed.at(-1)!;
     const more = hereFailed.length > 1 ? `, and ${plural(hereFailed.length - 1, 'more')}` : '';
@@ -392,13 +399,12 @@ export function errorsReport(log: LogEntry[]): ErrorsReport {
 
   // The page's security policy against what DY's docs list.
   const CSP = 'The page’s Content Security Policy allows what DY needs';
-  const policies = shown ? policiesOf(shown) : null;
   if (current < 0 || !shown) checks.push(check('errors.csp', CSP, 'unknown', 'No page load watched yet.'));
   else if (policies === null) checks.push(check('errors.csp', CSP, 'unknown', 'This log is from a build before 0.4.0, which didn’t read the policy.'));
   else if (!policies.length) checks.push(check('errors.csp', CSP, 'ok', 'The page sets no Content Security Policy.'));
   else {
-    const api = log.some((e) => (e.k === 'dy' && isApiUrl(e.url)) || (e.k === 'note' && /^(fetch|xhr)(-error)?$/.test(e.kind) && isApiUrl(String(dataOf(e.data).url ?? ''))));
-    const v = dyCspVerdict(policies, shown.page?.url ?? '', setupReport(shown).region, api);
+    const api = usesApi;
+    const v = verdict!;
     const open = v.open.length ? ` Not judged: ${v.open.join('; ')}.` : '';
     if (v.misses.length) checks.push(check('errors.csp', CSP, 'differs', `${missText(v.misses)}.${open}`, `${FIX_CSP}${api ? FIX_CSP_API : ''}`));
     else if (v.open.length) checks.push(check('errors.csp', CSP, 'unknown', `${v.open.join('; ')}.`, `${FIX_CSP}${api ? FIX_CSP_API : ''}`));

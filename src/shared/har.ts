@@ -8,6 +8,7 @@ import { keepForDy } from '../checks/csp.ts';
 import { API_KINDS, compactApiNote, MAX_API_RESPONSE } from './api.ts';
 import { decodeText, parseSetCookie, queryParams, type SetCookie } from './decode.ts';
 import { classifyDyUrl, isDyName } from './dy.ts';
+import { findDyIds, mayHoldDyId } from './dyids.ts';
 import { hash53 } from './hash.ts';
 import { headOf } from './html-head.ts';
 import type { CookieChangeEntry, CookieInfo, DyRequestEntry, LogEntry, NoteEntry, PageEntry, SiteSetCookieEntry } from './log.ts';
@@ -313,6 +314,60 @@ class CookieJar {
   }
 }
 
+/** As the watcher: at most this many of the site's answers per page, and this much of each. */
+const MAX_ANSWERS = 300;
+const MAX_SCANNED = 2 * 1024 * 1024;
+
+/**
+ * DY decision and slot IDs in the page's HTML and in the site's own answers to the page's fetch
+ * and XHR calls, as the watcher and the page scan find them: a sign of Choose on the customer's
+ * server. Each ID once per page.
+ */
+class IdScan {
+  private seen = new Set<string>();
+  private answers = 0;
+  private out: LogEntry[];
+  constructor(out: LogEntry[]) {
+    this.out = out;
+  }
+
+  /** A new page: a new document, as the watcher starts again on each. */
+  reset(): void {
+    this.seen.clear();
+    this.answers = 0;
+  }
+
+  scan(text: string, t: number, pageUrl: string, source: 'page' | 'response', url: string): void {
+    if (source === 'response' && this.answers++ >= MAX_ANSWERS) return;
+    if (!mayHoldDyId(text)) return;
+    const found = findDyIds(text.length > MAX_SCANNED ? text.slice(0, MAX_SCANNED) : text, 200).filter((x) => !this.seen.has(x.hash));
+    if (!found.length) return;
+    for (const x of found) this.seen.add(x.hash);
+    if (source === 'page') {
+      for (let i = 0; i < found.length; i += 100) {
+        this.out.push({ k: 'note', t, url: pageUrl, kind: 'dy-ids', data: { source: 'page', how: 'html', items: found.slice(i, i + 100).map((x) => ({ ...x, where: 'the page’s HTML' })) } });
+      }
+      return;
+    }
+    let where = url;
+    try {
+      const u = new URL(url);
+      where = u.origin + u.pathname;
+    } catch {
+      // keep it as it was
+    }
+    this.out.push({ k: 'note', t, url: pageUrl, kind: 'dy-ids', data: { source: 'response', url: where, items: found.slice(0, 100) } });
+  }
+}
+
+/** A fetch or XHR answer the watcher would have read: JSON, HTML or text. */
+function scannableAnswer(e: HarEntry): boolean {
+  const type = (e._resourceType ?? '').toLowerCase();
+  const mime = e.response?.content?.mimeType ?? '';
+  if (type) return (type === 'xhr' || type === 'fetch') && (!mime || /json|html|text|javascript/i.test(mime));
+  return /json/i.test(mime);
+}
+
 /** Turn a HAR (parsed JSON) into the log the checks read. */
 export function logFromHar(file: unknown): FileResult {
   const har = obj(obj(file)?.log);
@@ -334,6 +389,7 @@ export function logFromHar(file: unknown): FileResult {
 
   const log: LogEntry[] = [];
   const jar = new CookieJar(log);
+  const ids = new IdScan(log);
   let page: PageEntry | null = null;
   let redirectTo: string | null = null;
   let anyCookie = false;
@@ -367,6 +423,7 @@ export function logFromHar(file: unknown): FileResult {
         if (!ahead) {
           page = next;
           pages++;
+          ids.reset();
         }
       }
       redirectTo = status >= 300 && status < 400 && !ahead ? locationOf(e) : null;
@@ -376,7 +433,7 @@ export function logFromHar(file: unknown): FileResult {
         log.push(siteSet(e, t, ahead ? 'prefetch' : 'main_frame', status, dyCookies));
         if (!ahead) jar.set(dyCookies, url, headersAt(e, t));
       }
-      if (!ahead && page) htmlNotes(log, e, t, page, pageTimes);
+      if (!ahead && page) htmlNotes(log, e, t, page, pageTimes, ids);
       continue;
     }
 
@@ -444,6 +501,10 @@ export function logFromHar(file: unknown): FileResult {
     const pageHost = hostOf(page.url);
     if (!host || !pageHost || !hostOnSite(host, siteOf(pageHost))) continue;
     jar.sent(e, t);
+    if (status >= 200 && status < 300 && scannableAnswer(e)) {
+      const answer = contentText(e);
+      if (answer) ids.scan(answer, t + Math.max(0, e.time ?? 0), page.url, 'response', url);
+    }
     const dyCookies = setCookiesOf(e).filter((c) => isDyName(c.name));
     if (!dyCookies.length) continue;
     log.push(siteSet(e, t, typeOf(e), status, dyCookies));
@@ -476,7 +537,7 @@ export function logFromHar(file: unknown): FileResult {
  * preconnects as the server sent them, and the head's layout when the HTML was parsed. Marked as
  * the HTML only (html: true), since tags a script adds later aren't in it.
  */
-function htmlNotes(log: LogEntry[], e: HarEntry, t: number, page: PageEntry, pageTimes: Map<string, { start: number; contentLoad: number }>): void {
+function htmlNotes(log: LogEntry[], e: HarEntry, t: number, page: PageEntry, pageTimes: Map<string, { start: number; contentLoad: number }>, ids: IdScan): void {
   const status = e.response?.status ?? 0;
   if (status < 200 || status >= 300 || !/html/i.test(e.response?.content?.mimeType ?? '')) return;
   const html = contentText(e);
@@ -501,6 +562,8 @@ function htmlNotes(log: LogEntry[], e: HarEntry, t: number, page: PageEntry, pag
       html: true,
     },
   });
+  // The IDs the server wrote into the page, as the page scan finds them once the page is ready.
+  ids.scan(html, Math.max(ready, arrived), page.url, 'page', e.request.url);
 }
 
 function siteSet(e: HarEntry, t: number, type: string, status: number, cookies: SetCookie[]): SiteSetCookieEntry {
