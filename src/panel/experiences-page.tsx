@@ -7,7 +7,7 @@ import { returnedText } from '../checks/api.ts';
 import { experiencesReport, type ExperienceLoad, type ExperiencesReport, type StoredValue } from '../checks/experiences.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
-import { TypeName } from './api-page.tsx';
+import { KindName } from './api-page.tsx';
 import { Led, PageHeader, Section, useFile } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
@@ -24,7 +24,7 @@ export function ExperiencesPage({ log, report }: { log: LogEntry[]; report?: Exp
 
       <Bucket r={r} />
 
-      {r.loads.length ? r.loads.map((l, i) => <LoadServed key={l.index} load={l} first={i === 0} />) : <p class="empty">Waiting for the page to load…</p>}
+      {r.loads.length ? r.loads.map((l, i) => <LoadServed key={`${l.index}:${l.t}`} load={l} first={i === 0} />) : <p class="empty">Waiting for the page to load…</p>}
 
       <Section title="Stored by DY" aside="dyexps">
         {r.stored.length ? (
@@ -142,7 +142,7 @@ function LoadServed({ load, first }: { load: ExperienceLoad; first: boolean }) {
           {path}
         </span>
         <span class="api-load-meta dsi-mono">
-          {load.type ?? 'no context'} · {load.full ? clock(load.t) : 'start not in the log'}
+          {load.moved ? 'no reload · ' : ''}{load.type ?? 'no context'} · {load.full || load.moved ? clock(load.t) : 'start not in the log'}
         </span>
       </div>
       {nothing && <p class="note served-none">Nothing served on this page load yet.</p>}
@@ -208,7 +208,7 @@ function LoadServed({ load, first }: { load: ExperienceLoad; first: boolean }) {
                         {choice.id && <span class="api-val">{choice.id}</span>}
                       </th>
                       <td class="dsi-mono api-type">
-                        <TypeName type={choice.type} />
+                        <KindName choice={choice} />
                       </td>
                       <td class={text === 'nothing' ? 'muted' : undefined}>
                         {text}

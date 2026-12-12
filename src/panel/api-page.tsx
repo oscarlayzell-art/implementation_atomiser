@@ -3,7 +3,8 @@
 // checks across the visit, then each page load's Choose cards and Engagement rows, newest first.
 
 import { useMemo, useState } from 'preact/hooks';
-import { apiReport, idTail, returnedText, type ApiCall, type ApiLoad, type ApiReport, type DyClick, type IdRow, type ServerChoice } from '../checks/api.ts';
+import { apiPages, apiReport, campaignKind, idTail, returnedText, type ApiCall, type ApiLoad, type ApiPageView, type ApiReport, type DyClick, type IdRow, type ServerChoice } from '../checks/api.ts';
+import type { Choice } from '../shared/api.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { lifeLabel, sizeLabel } from '../shared/text.ts';
@@ -24,7 +25,7 @@ export function ApiPage({ log, report, onNavigate }: { log: LogEntry[]; report?:
   const host = latest?.url ? hostOf(latest.url) : null;
   const watched = r.loads.filter((l) => l.full).length;
   const file = useFile();
-  const loads = r.loads.filter((l) => l.calls.length || l.checks.length || l.server.length || l.clicks.length).reverse();
+  const loads = r.loads.flatMap(apiPages).filter((l) => l.calls.length || l.checks.length || l.server.length || l.clicks.length).reverse();
   return (
     <>
       <PageHeader title="API calls" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} ${loadsWord(file)}` : null}>
@@ -75,7 +76,7 @@ export function ApiPage({ log, report, onNavigate }: { log: LogEntry[]; report?:
       )}
 
       {loads.length ? (
-        loads.map((l) => <LoadCalls key={l.index} load={l} />)
+        loads.map((l) => <LoadCalls key={`${l.index}:${l.t}`} load={l} />)
       ) : (
         <p class="empty">{file ? 'No Experience API call from the browser in this file.' : 'No Experience API call from the browser in this tab yet.'}</p>
       )}
@@ -83,7 +84,7 @@ export function ApiPage({ log, report, onNavigate }: { log: LogEntry[]; report?:
   );
 }
 
-function LoadCalls({ load }: { load: ApiLoad }) {
+function LoadCalls({ load }: { load: ApiPageView }) {
   const chooses = load.calls.filter((c) => c.kind === 'choose');
   const engagements = load.calls.filter((c) => c.kind === 'engagement');
   const others = load.calls.filter((c) => c.kind === 'other');
@@ -95,8 +96,8 @@ function LoadCalls({ load }: { load: ApiLoad }) {
           {path}
         </span>
         <span class="api-load-meta dsi-mono">
-          {SETUP_SHORT[load.setup]}
-          {load.server.length ? ' + server' : ''} · {load.full ? clock(load.t) : 'start not in the log'}
+          {load.first ? SETUP_SHORT[load.setup] : 'no reload'}
+          {load.first && load.server.length ? ' + server' : ''} · {load.full || load.moved ? clock(load.t) : 'start not in the log'}
         </span>
       </div>
       {load.checks.length > 0 && (
@@ -116,6 +117,16 @@ function LoadCalls({ load }: { load: ApiLoad }) {
         <OtherCard key={c.id} call={c} />
       ))}
     </section>
+  );
+}
+
+/** recs or custom code, with DY's own type (such as RECS_DECISION) under it. */
+export function KindName({ choice }: { choice: Choice }) {
+  const kind = campaignKind(choice);
+  return (
+    <span title={`DY's type: ${choice.type}`}>
+      {kind ?? <TypeName type={choice.type} />}
+    </span>
   );
 }
 
@@ -264,7 +275,7 @@ function ChooseCard({ call }: { call: ApiCall }) {
                       {c.id && <span class="api-val">{c.id}</span>}
                     </th>
                     <td class="dsi-mono api-type">
-                      <TypeName type={c.type} />
+                      <KindName choice={c} />
                     </td>
                     <td class={text === 'nothing' ? 'muted' : undefined}>{text}</td>
                   </tr>
@@ -434,7 +445,7 @@ function ServerCard({ choices }: { choices: ServerChoice[] }) {
           return (
             <div class="eng-row" key={c.decision}>
               <div class="eng-line">
-                <span class="dsi-tag dsi-tag--api">{c.slots.length ? 'products' : 'decision'}</span>
+                <span class="dsi-tag dsi-tag--api">{c.slots.length ? 'recs' : 'custom code'}</span>
                 <span class="eng-target">{c.variations.length ? `Variation ${c.variations.join(', ')}` : `Decision ${idTail(c.decision)}`}</span>
               </div>
               {c.slots.length > 0 && (

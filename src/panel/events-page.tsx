@@ -92,11 +92,11 @@ function Group({ g, rows, open, onToggle }: { g: EventGroup; rows: EventRow[]; o
   return (
     <section class="ev-group" aria-label={`${g.path}, ${g.type ?? 'no context'}`}>
       <div class="ev-group-head">
-        <span class="ev-path dsi-mono" title={g.url}>
+        <span class="ev-path dsi-mono" title={g.moved ? `${g.url}\nThe site moved here without loading a page` : g.url}>
           {g.path}
         </span>
         <span class="ev-meta dsi-mono">
-          {g.type ?? '—'} · {g.cut ? 'start not in the log' : clock(g.t)}
+          {g.moved ? 'no reload · ' : ''}{g.type ?? '—'} · {g.cut ? 'start not in the log' : clock(g.t)}
         </span>
       </div>
       {loadChecks.length > 0 && (

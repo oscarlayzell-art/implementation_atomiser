@@ -48,7 +48,11 @@ export function reportsOf(log: LogEntry[]): Reports {
 /** The current load's rows on the Events page, API calls and campaigns served. */
 export function eventGroupOf(r: Reports): EventGroup | null {
   const t = r.current?.page?.t;
-  return t === undefined ? null : r.events.groups.find((g) => g.t === t && !g.cut) ?? null;
+  if (t === undefined) return null;
+  // A single-page site's load holds several pages: read them together, as the load they came in.
+  const pages = r.events.groups.filter((g) => g.load === t && !g.cut);
+  const first = pages.at(-1);
+  return first ? { ...first, rows: pages.flatMap((g) => g.rows), checks: pages.flatMap((g) => g.checks) } : null;
 }
 
 export function apiLoadOf(r: Reports): ApiLoad | null {
@@ -58,7 +62,10 @@ export function apiLoadOf(r: Reports): ApiLoad | null {
 
 export function experienceLoadOf(r: Reports): ExperienceLoad | null {
   const t = r.current?.page?.t;
-  return t === undefined ? null : r.experiences.loads.find((l) => l.t === t) ?? null;
+  if (t === undefined) return null;
+  const pages = r.experiences.loads.filter((l) => l.load === t);
+  const first = pages.at(-1);
+  return first ? { ...first, script: pages.flatMap((l) => l.script), choose: pages.flatMap((l) => l.choose) } : null;
 }
 
 /**

@@ -4,7 +4,7 @@
 // take the same customer ID. Values are compared with DY's other signals, never with the page.
 // Each fix is the check catalogue's "Next step" (plan doc, tab 2).
 
-import { groupByPage, sentFromUrl, type DyRequestEntry, type LogEntry, type PageGroup } from '../shared/log.ts';
+import { groupByPage, pagesOf, sentFromUrl, type DyRequestEntry, type LogEntry, type PageGroup } from '../shared/log.ts';
 import { formatGap, formatOffset } from '../shared/text.ts';
 import { formatChecks } from './context.ts';
 import { clockOf, isFullLoad, isHarLoad, notesOf } from './setup.ts';
@@ -96,6 +96,10 @@ export interface EventGroup {
   checks: Check[];
   /** The load's start is no longer in the log, which keeps the newest entries. */
   cut: boolean;
+  /** When the page load this page belongs to started (its first page's t). */
+  load: number;
+  /** Reached without a page load: a single-page site moved here. */
+  moved: boolean;
 }
 
 export interface EventsReport {
@@ -520,12 +524,26 @@ export function eventsReport(log: LogEntry[]): EventsReport {
           ? check('event.views', VIEWS, 'differs', parts.join(' '), fixes.join('. '))
           : check('event.views', VIEWS, 'ok', watched ? `${plural(uia.length, 'page view')}, ${uia.length === 1 ? 'for one context' : `one for each of ${expected} contexts`}.` : `${plural(uia.length, 'page view')}.`));
     }
-    const type = (views.filter((x) => x.ctx).at(-1)?.ctx ?? moments.at(-1)?.ctx ?? null)?.type ?? null;
     // A load whose start fell out of the log: DY's requests still name the page.
-    const url = group.page?.url ?? group.entries.map(sentFromUrl).find((x): x is string => !!x) ?? '';
-    const eg: EventGroup = { t: group.page?.t ?? rows[0]?.t ?? 0, url, path: url ? pathOf(url) : 'An earlier page', type, rows, checks: loadChecks, cut: !group.page };
-    if (group.page && uia.length) syncLoads.push({ group: eg, has: dpx.some((e) => decoded.get(e)!.dyType === 'sync-cart-v1') });
-    if (rows.length || loadChecks.length) out.push(eg);
+    const loadUrl = group.page?.url ?? group.entries.map(sentFromUrl).find((x): x is string => !!x) ?? '';
+    const loadT = group.page?.t ?? rows.at(-1)?.t ?? 0;
+    // Each page the visitor saw in the load gets its own group; the load's checks sit on its first.
+    const pages = pagesOf(group);
+    const pageOf = new Map<LogEntry, number>();
+    pages.forEach((p, i) => p.entries.forEach((e) => pageOf.set(e, i)));
+    pages.forEach((p, i) => {
+      const own = rows.filter((x) => (pageOf.get(x.entry) ?? 0) === i);
+      const ownViews = views.filter((v) => (pageOf.get(v.e) ?? 0) === i);
+      const ownMoments = moments.filter((m) => m.t >= p.t && (i + 1 >= pages.length || m.t < pages[i + 1].t));
+      const type = (ownViews.filter((x) => x.ctx).at(-1)?.ctx ?? ownMoments.at(-1)?.ctx ?? (pages.length === 1 ? moments.at(-1)?.ctx : null) ?? null)?.type ?? null;
+      const url = i === 0 ? loadUrl : p.url;
+      const eg: EventGroup = {
+        t: i === 0 ? loadT : p.t, url, path: url ? pathOf(url) : 'An earlier page', type, rows: own,
+        checks: i === 0 ? loadChecks : [], cut: !group.page && i === 0, load: loadT, moved: p.moved,
+      };
+      if (i === 0 && group.page && uia.length) syncLoads.push({ group: eg, has: dpx.some((e) => decoded.get(e)!.dyType === 'sync-cart-v1') });
+      if (own.length || eg.checks.length) out.push(eg);
+    });
   }
 
   // Across the tab.

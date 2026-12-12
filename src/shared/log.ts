@@ -354,6 +354,64 @@ export function groupByPage(log: LogEntry[]): PageGroup[] {
   return groups;
 }
 
+/**
+ * One page a visitor saw within a page load. A single-page site moves to new pages without loading
+ * one (pushState or popstate), so one load can hold several: each starts when the path changes.
+ * A replaceState to the same path, or a change to the query alone (sort, filters), is the same page.
+ */
+export interface PageMove {
+  url: string;
+  t: number;
+  /** Reached without a page load: the site moved here in the page. */
+  moved: boolean;
+  entries: LogEntry[];
+}
+
+/** How long before the URL change an event may still be sent naming the new page. */
+const MOVE_LEAD_MS = 2000;
+
+/**
+ * Split a page load into the pages the visitor saw in it. DY's page views, events and /batch
+ * requests name the page they were sent from, so they go to that page; everything else by time.
+ */
+export function pagesOf(group: PageGroup): PageMove[] {
+  const sorted = [...group.entries].sort((a, b) => a.t - b.t);
+  const firstUrl = group.page?.url ?? sorted.map(sentFromUrl).find((x): x is string => !!x) ?? '';
+  const pages: PageMove[] = [{ url: firstUrl, t: group.page?.t ?? sorted[0]?.t ?? 0, moved: false, entries: [] }];
+  for (const e of sorted) {
+    if (e.k !== 'note' || e.kind !== 'url-change') continue;
+    const url = obj(e.data)?.url;
+    if (typeof url !== 'string' || !url) continue;
+    const last = pages[pages.length - 1];
+    if (!last.url) last.url = url;
+    else if (!samePath(url, last.url)) pages.push({ url, t: e.t, moved: true, entries: [] });
+  }
+  if (pages.length === 1) {
+    pages[0].entries = sorted;
+    return pages;
+  }
+  for (const e of sorted) {
+    let i = pageIndexAt(pages, e.t);
+    const from = sentFromUrl(e);
+    if (from && !samePath(from, pages[i].url)) {
+      // The page it names: the latest such page begun by then (or just after, as a site can send
+      // the new page's events before it changes the URL); else the time decides.
+      let best = -1;
+      for (let j = 0; j < pages.length; j++) if (pages[j].t <= e.t + MOVE_LEAD_MS && samePath(from, pages[j].url)) best = j;
+      if (best >= 0) i = best;
+    }
+    pages[i].entries.push(e);
+  }
+  return pages;
+}
+
+/** Which of a load's pages a time falls in. */
+export function pageIndexAt(pages: Array<{ t: number }>, t: number): number {
+  let i = 0;
+  while (i + 1 < pages.length && pages[i + 1].t <= t) i++;
+  return i;
+}
+
 /** Milliseconds from the start of the page load, as shown in the log. */
 export function sinceStart(e: LogEntry, page: PageEntry | null): string {
   if (!page) return '';

@@ -25,7 +25,7 @@ import {
 import { parseSetCookie } from '../shared/decode.ts';
 import { decisionHash, findDyIds, type DyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
-import { groupByPage, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
+import { groupByPage, pageIndexAt, pagesOf, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
 import { clockOf, HAR_ONLY, isKnownLoad, notesOf, scriptFileOf } from './setup.ts';
 import { ctxData, ctxMoments } from './signals.ts';
@@ -361,6 +361,31 @@ export interface ApiLoad {
   clicks: DyClick[];
   /** Checks that belong to this load (API first, first call alone, NO_DECISION). */
   checks: Check[];
+}
+
+/** One page of a load, as the API calls page shows it: a single-page site's load holds several. */
+export interface ApiPageView extends ApiLoad {
+  moved: boolean;
+  first: boolean;
+}
+
+/** A load split into the pages the visitor saw in it; the load's checks sit on its first page. */
+export function apiPages(load: ApiLoad): ApiPageView[] {
+  const pages = pagesOf(load.group);
+  return pages.map((p, i) => {
+    const mine = <T extends { t: number }>(xs: T[]): T[] => xs.filter((x) => pageIndexAt(pages, x.t) === i);
+    return {
+      ...load,
+      url: i === 0 ? load.url : p.url,
+      t: i === 0 ? load.t : p.t,
+      calls: mine(load.calls),
+      server: mine(load.server),
+      clicks: mine(load.clicks),
+      checks: i === 0 ? load.checks : [],
+      moved: p.moved,
+      first: i === 0,
+    };
+  });
 }
 
 /** When DY's script ran on a load: its load event, else when its request or tag was seen. */
@@ -1260,6 +1285,15 @@ function pathOnly(url: string): string {
 }
 
 /** "Hero banner · Variation B", "8 products", "nothing": what one campaign returned, in a few words. */
+/**
+ * The campaign's type the way a TAM names it (Oscar's rule): recs when it returned products, else
+ * custom code. A NO_DECISION returned nothing, so it has no type to name.
+ */
+export function campaignKind(c: Pick<Choice, 'type' | 'variations'>): 'recs' | 'custom code' | null {
+  if (c.type === 'NO_DECISION') return null;
+  return c.variations.some((v) => v.slots.length || v.slotCount || v.payload === 'RECS') || /RECS/.test(c.type) ? 'recs' : 'custom code';
+}
+
 export function returnedText(c: Choice): string {
   if (isNoDecision(c)) return 'nothing';
   const v = c.variations[0];

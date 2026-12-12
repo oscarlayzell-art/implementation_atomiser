@@ -4,7 +4,7 @@
 // checks on it live on the API calls page.
 
 import type { Choice } from '../shared/api.ts';
-import { groupByPage, type DyRequestEntry, type LogEntry } from '../shared/log.ts';
+import { groupByPage, pageIndexAt, pagesOf, type DyRequestEntry, type LogEntry } from '../shared/log.ts';
 import { apiReport, type ApiCall, type Bucket } from './api.ts';
 import { isKnownLoad } from './setup.ts';
 import { pageViews } from './signals.ts';
@@ -48,6 +48,10 @@ export interface ExperienceLoad {
   type: string | null;
   script: ScriptServed[];
   choose: ChooseCall[];
+  /** When the page load this page belongs to started (its first page's t). */
+  load: number;
+  /** Reached without a page load: a single-page site moved here. */
+  moved: boolean;
 }
 
 export interface StoredValue {
@@ -190,11 +194,11 @@ const EXPS = /^_?dy_?(att_)?exps$/i;
 export function experiencesReport(log: LogEntry[]): ExperiencesReport {
   const groups = groupByPage(log);
   const api = apiReport(log);
-  const loads: ExperienceLoad[] = groups.map((group, index) => {
+  const loads: ExperienceLoad[] = groups.flatMap((group, index) => pagesOf(group).map((page, pi, pages) => {
     // DY's script reports each impression twice (a /var beacon and a /batch item): count each way
     // apart, and keep the larger count.
     const served = new Map<string, ScriptServed & { counts: { var: number; batch: number } }>();
-    for (const e of group.entries) {
+    for (const e of page.entries) {
       if (e.k !== 'dy') continue;
       for (const { via, ...imp } of impressions(e)) {
         const key = `${imp.campaign}|${[...imp.variations].sort().join(',')}`;
@@ -208,23 +212,27 @@ export function experiencesReport(log: LogEntry[]): ExperiencesReport {
       }
     }
     const choose: ChooseCall[] = (api.loads[index]?.calls ?? [])
-      .filter((c) => c.kind === 'choose')
+      .filter((c) => c.kind === 'choose' && pageIndexAt(pages, c.t) === pi)
       .map((call) => ({
         call,
         served: (call.answer?.choices ?? []).map((choice) => ({ call, choice })),
         missing: call.answer ? null : call.answerCut ? 'Its answer was cut short in this log, so its campaigns can\u2019t be read. Builds from 0.3.0 keep whole answers.' : 'Its answer isn\u2019t in the log.',
       }));
-    const ctx = pageViews(group).find((v) => v.ctx)?.ctx ?? null;
+    const own = new Set(page.entries);
+    const ctx = pageViews(group).filter((v) => own.has(v.e) && v.ctx).at(-1)?.ctx ?? null;
+    const loadT = group.page?.t ?? group.entries[0]?.t ?? 0;
     return {
       index,
-      url: group.page?.url ?? '',
-      t: group.page?.t ?? group.entries[0]?.t ?? 0,
+      url: pi === 0 ? group.page?.url ?? page.url : page.url,
+      t: pi === 0 ? loadT : page.t,
       full: isKnownLoad(group),
       type: ctx?.type ?? null,
       script: [...served.values()].map(({ counts: _counts, ...x }) => x).sort((a, b) => a.t - b.t),
       choose,
+      load: loadT,
+      moved: page.moved,
     };
-  });
+  }));
 
   // DY's experiment selections, as last seen: local storage from the watcher's notes, and any cookie.
   const stored = new Map<string, StoredValue>();

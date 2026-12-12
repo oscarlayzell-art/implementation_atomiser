@@ -413,7 +413,7 @@ try {
   check(apiState('Signs that Choose runs on the customer\u2019s server') === 'unknown' && (signs ?? '').includes('On a first visit (no DY cookies sent), the page response set _dyid_server'), `API calls: the shop's first-visit _dyid_server shows as a sign of Choose on the server (${signs})`);
   const card = await panel.locator('.api-card', { hasText: 'Identity sent' }).first().innerText();
   check(/user\.dyid[\s\S]*Same as _dyid[\s\S]*user\.dyid_server[\s\S]*Same as _dyid_server[\s\S]*session\.dy[\s\S]*Same as _dyjsession/.test(card), 'Choose card: every ID the same as the page\'s cookie');
-  check(/PDP Hero[\s\S]*DECISION[\s\S]*Variation B/.test(card) && /PDP Recs[\s\S]*RECS_DECISION[\s\S]*2 products/.test(card) && /Free delivery bar[\s\S]*NO_DECISION[\s\S]*nothing/.test(card), 'Choose card: the campaigns returned');
+  check(/PDP Hero[\s\S]*custom code[\s\S]*Variation B/.test(card) && /PDP Recs[\s\S]*recs[\s\S]*2 products/.test(card) && /Free delivery bar[\s\S]*NO_DECISION[\s\S]*nothing/.test(card), 'Choose card: the campaigns returned');
   check(/_dyid_server[\s\S]*Set on the page, with its maxAge[\s\S]*_dyjsession[\s\S]*Set on the page, with its maxAge/.test(card), `Choose card: both cookies written back (${(/Cookies returned[\s\S]*/.exec(card) ?? [''])[0].replace(/\s+/g, ' ').slice(0, 200)})`);
   const eng = await panel.locator('.api-card', { hasText: 'Engagement' }).first().innerText();
   check(eng.includes('decisionId matches the Choose response for PDP Hero') && eng.includes('slotId matches the Choose response for PDP Recs, slot 2 (SKU SKU-2)'), 'Engagement: the click and the slot click match Choose');
