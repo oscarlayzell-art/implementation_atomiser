@@ -272,8 +272,8 @@ try {
 
   // Watching: the rail, and the panel opens on the dashboard of the page in view.
   const rail = await panel.locator('nav.rail').innerText().catch(() => '');
-  check(/Home[\s\S]*QA[\s\S]*Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Errors[\s\S]*Re-check[\s\S]*Log/.test(rail) && (await panel.locator('.live-dot').count()) === 1,
-    'rail shows Home, QA, Setup, Context, Events, API, Experiences, Identity, Errors, Re-check and Log, with the live dot');
+  check(/Home[\s\S]*QA[\s\S]*Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Errors[\s\S]*Re-check[\s\S]*Log[\s\S]*Open\s*$/.test(rail) && (await panel.locator('.live-dot').count()) === 1,
+    'rail shows Home, QA, Setup, Context, Events, API, Experiences, Identity, Errors, Re-check, Log and Open, with the live dot');
   let text = await panel.locator('main').innerText();
   const head = (await panel.locator('.dash-head').innerText()).replace(/\s+/g, ' ');
   check((await panel.locator('main h1').innerText()) === 'localhost' && head.includes('/product/socks') && head.includes('section 8765432') && head.includes('data centre US') && head.includes('setup script + API · script first'),
@@ -707,6 +707,21 @@ try {
   await panel.getByRole('button', { name: 'End the journey' }).click();
   await wait(300);
   check((await panel.getByRole('button', { name: 'Start the QA journey' }).count()) === 1 && (await panel.locator('nav.rail .rail-qa').count()) === 0, 'QA: ending the journey');
+
+  // Open: a log saved from this tab replaces the live view (Re-check, which needs the live site,
+  // leaves the rail) until Close brings the tab back.
+  const savedLog = join(out, 'saved-log.json');
+  writeFileSync(savedLog, JSON.stringify({ tool: 'Implementation Atomiser', version: 'smoke', exportedAt: new Date().toISOString(), url: null, entries: await readLog() }));
+  await panel.locator('input[type=file]').setInputFiles(savedLog);
+  await panel.locator('.file-banner').waitFor({ timeout: 10000 });
+  const fileRail = await panel.locator('nav.rail').innerText();
+  check(!fileRail.includes('Re-check') && /Log\s+Open\s*$/.test(fileRail) && (await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0 && (await panel.locator('.file-pill').innerText()).trim() === 'Log',
+    'Open: a saved log replaces the live view, marked Log, without Re-check');
+  check((await panel.locator('.file-banner').innerText()).includes('saved-log.json'), 'Open: the banner names the file');
+  await panel.locator('.file-banner').getByRole('button', { name: 'Close' }).click();
+  await wait(300);
+  check((await panel.locator('nav.rail').innerText()).includes('Re-check') && (await panel.locator('.live-dot').count()) === 1 && (await panel.locator('.file-banner').count()) === 0,
+    'Close: back to the live view, with Re-check and the live dot');
 
   writeFileSync(join(out, 'log.json'), JSON.stringify(log, null, 2));
   if (process.env.SMOKE_HAR) writeFileSync(`${process.env.SMOKE_HAR}.live.json`, JSON.stringify({ shop: `http://localhost:${port}`, log: await readLog() }));

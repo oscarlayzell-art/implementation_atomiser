@@ -8,11 +8,12 @@ import { experiencesReport, type ExperienceLoad, type ExperiencesReport, type St
 import type { LogEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { TypeName } from './api-page.tsx';
-import { Led, PageHeader, Section } from './parts.tsx';
+import { Led, PageHeader, Section, useFile } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
 export function ExperiencesPage({ log, report }: { log: LogEntry[]; report?: ExperiencesReport }) {
   const r = useMemo(() => report ?? experiencesReport(log), [report, log]);
+  const file = useFile();
   const latest = r.loads[0];
   const host = latest?.url ? hostOf(latest.url) : null;
   return (
@@ -41,7 +42,9 @@ export function ExperiencesPage({ log, report }: { log: LogEntry[]; report?: Exp
           <p class="note">
             {r.storedWatched
               ? 'DY stored no experiment selections (dyexps) on this site in the page loads watched.'
-              : 'Reload the page with this build to read what DY stores of its experiment selections (dyexps).'}
+              : file?.summary.kind === 'har'
+                ? 'A HAR doesn’t hold DY’s local storage, where it keeps the experiment selections (dyexps).'
+                : 'Reload the page with this build to read what DY stores of its experiment selections (dyexps).'}
           </p>
         )}
       </Section>

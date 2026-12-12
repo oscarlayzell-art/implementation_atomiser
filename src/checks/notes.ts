@@ -18,6 +18,8 @@ export interface NoteContext {
   page: { url: string; t: number } | null;
   /** The request or moment that shows it, when one does. */
   evidence?: Evidence | null;
+  /** The file it was read from, when it wasn't watched: "checkout.har, a HAR saved by Chrome". */
+  source?: string | null;
 }
 
 export interface NoteFinding {
@@ -64,6 +66,7 @@ export function noteText(f: NoteFinding, ctx: NoteContext): string {
   const ev = ctx.evidence;
   if (ev) lines.push(`Evidence: ${ev.what ? `${ev.what}, ` : ''}${stampOf(ev.t)}, ${noQuery(ev.url)}`);
   if (ctx.page && (!ev || noQuery(ev.url) !== noQuery(ctx.page.url))) lines.push(`Page: ${noQuery(ctx.page.url)}, loaded ${stampOf(ctx.page.t)}`);
+  if (ctx.source) lines.push(`Read from: ${ctx.source}`);
   lines.push(`${ctx.sectionId ? `DY section ${ctx.sectionId} · ` : ''}Implementation Atomiser ${ctx.version}`);
   return lines.join('\n');
 }

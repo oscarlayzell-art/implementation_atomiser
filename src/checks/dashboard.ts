@@ -8,7 +8,7 @@ import type { Region } from '../shared/dy.ts';
 import { lifeLabel } from '../shared/text.ts';
 import type { EventRow, PropRow } from './events.ts';
 import { apiLoadOf, eventGroupOf, experienceLoadOf, leading, type Reports } from './findings.ts';
-import { isKnownLoad } from './setup.ts';
+import { htmlHeadOf, isHarLoad, isKnownLoad } from './setup.ts';
 import { ctxData, ctxText, type Ctx } from './signals.ts';
 import type { Check, CheckStatus } from './types.ts';
 
@@ -53,7 +53,8 @@ export interface DashboardReport {
   /** The setup found, such as "script + API · Choose first". */
   setup: string;
   /** When the context was first set on this load, and how. */
-  context: { at: number | null; status: CheckStatus; text: string } | null;
+  /** at: ms into the page load the page set it; inHtml: read from a HAR, whose HTML sets it (no time known). */
+  context: { at: number | null; inHtml: boolean; status: CheckStatus; text: string } | null;
   /** When the page load started. */
   loadedAt: number | null;
   counts: { events: number; api: number; errors: number };
@@ -331,10 +332,12 @@ export function dashboardReport(r: Reports): DashboardReport {
   ].filter(Boolean);
   const firstError = hereErrors.at(-1);
   const firstFailed = hereFailed.at(-1);
+  // Read from a HAR: no console, so only the requests can say nothing broke.
+  const noConsole = !!current && errs.checks.some((c) => c.id === 'errors.console' && c.status === 'unknown');
   const broken: Answer = {
     id: 'broken',
     question: 'Is anything broken?',
-    answer: !current ? 'Not known yet' : brokenBits.length ? brokenBits.join(', ').replace(/^./, (c) => c.toUpperCase()) : 'Nothing broken seen',
+    answer: !current ? 'Not known yet' : brokenBits.length ? brokenBits.join(', ').replace(/^./, (c) => c.toUpperCase()) : noConsole ? 'No failed DY requests' : 'Nothing broken seen',
     sub: firstError
       ? short(`${firstError.message}${firstError.file ? ` (${firstError.file})` : ''}`, 110)
       : firstFailed
@@ -342,18 +345,21 @@ export function dashboardReport(r: Reports): DashboardReport {
         : csp
           ? short(csp.detail, 110)
           : !current ? 'No page load watched yet'
+            : noConsole ? 'A HAR doesn’t hold the console, so script errors can’t be seen'
             : errs.hidden ? `No DY errors seen. Chrome hid the details of ${plural(errs.hidden, 'error')} from other hosts` : 'No DY errors, failed requests or blocks on this page load',
-    status: !current ? 'unknown' : brokenBits.length ? 'differs' : 'ok',
+    status: !current ? 'unknown' : brokenBits.length ? 'differs' : noConsole ? 'unknown' : 'ok',
     page: 'errors',
   };
 
   // ---- Header ----
   const firstSet = r.context.moments.find((m) => m.source !== 'dy') ?? null;
+  const inHtml = !firstSet && !!current && isHarLoad(current) && htmlHeadOf(current)?.context != null;
   const timing = r.context.timing;
   const timingDiffers = timing.find((c) => c.status === 'differs');
   const context = firstSet || ctx
     ? {
         at: firstSet?.at ?? null,
+        inHtml,
         status: timingDiffers ? 'differs' as const : before?.status === 'ok' ? 'ok' as const : 'unknown' as const,
         text: timingDiffers ? lower(short(timingDiffers.detail, 70)) : before?.status === 'ok' ? `${steady?.status === 'ok' ? 'once, ' : ''}before the scripts` : firstSet ? 'by the page' : 'from DY’s page view',
       }

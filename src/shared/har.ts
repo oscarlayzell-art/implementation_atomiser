@@ -386,6 +386,17 @@ export function logFromHar(file: unknown): FileResult {
     const contentLoad = Number(obj(o?.pageTimings)?.onContentLoad);
     if (typeof o?.id === 'string' && Number.isFinite(start)) pageTimes.set(o.id, { start, contentLoad: Number.isFinite(contentLoad) ? contentLoad : -1 });
   }
+  // When the last request ended. A loop, not a spread: a HAR can hold more requests than a call takes arguments.
+  const harEnd = all.reduce((m, x) => Math.max(m, x.t + (typeof x.e.time === 'number' && x.e.time > 0 ? x.e.time : 0)), all[0].t);
+  // Each tab's page loads, in order. A DOMContentLoaded after the tab's next page load, or after the
+  // HAR ends, is a time the HAR got wrong (Playwright stamps a tab's pages when the tab closes).
+  const docStarts = new Map<string, number[]>();
+  for (const { e, t } of all) {
+    if (!e.pageref || aheadOf(e) || !isPageRequest(e, pageUrls)) continue;
+    const list = docStarts.get(e.pageref);
+    if (list) list.push(t);
+    else docStarts.set(e.pageref, [t]);
+  }
 
   const log: LogEntry[] = [];
   const jar = new CookieJar(log);
@@ -433,7 +444,10 @@ export function logFromHar(file: unknown): FileResult {
         log.push(siteSet(e, t, ahead ? 'prefetch' : 'main_frame', status, dyCookies));
         if (!ahead) jar.set(dyCookies, url, headersAt(e, t));
       }
-      if (!ahead && page) htmlNotes(log, e, t, page, pageTimes, ids);
+      if (!ahead && page) {
+        const readyBy = (e.pageref ? docStarts.get(e.pageref)?.find((s) => s > t) : undefined) ?? harEnd;
+        htmlNotes(log, e, t, page, pageTimes, ids, readyBy);
+      }
       continue;
     }
 
@@ -527,7 +541,7 @@ export function logFromHar(file: unknown): FileResult {
       noCookies: !anyCookie,
       noContent: !anyContent,
       first: all[0].t,
-      last: Math.max(...all.map((x) => x.t + (typeof x.e.time === 'number' && x.e.time > 0 ? x.e.time : 0))),
+      last: harEnd,
     },
   };
 }
@@ -537,7 +551,7 @@ export function logFromHar(file: unknown): FileResult {
  * preconnects as the server sent them, and the head's layout when the HTML was parsed. Marked as
  * the HTML only (html: true), since tags a script adds later aren't in it.
  */
-function htmlNotes(log: LogEntry[], e: HarEntry, t: number, page: PageEntry, pageTimes: Map<string, { start: number; contentLoad: number }>, ids: IdScan): void {
+function htmlNotes(log: LogEntry[], e: HarEntry, t: number, page: PageEntry, pageTimes: Map<string, { start: number; contentLoad: number }>, ids: IdScan, readyBy: number): void {
   const status = e.response?.status ?? 0;
   if (status < 200 || status >= 300 || !/html/i.test(e.response?.content?.mimeType ?? '')) return;
   const html = contentText(e);
@@ -552,7 +566,7 @@ function htmlNotes(log: LogEntry[], e: HarEntry, t: number, page: PageEntry, pag
   }
   for (const l of h.dyLinks) log.push({ k: 'note', t: arrived, url: page.url, kind: 'link', data: { rel: l.rel, href: l.href, inHead: l.inHead } });
   const p = e.pageref ? pageTimes.get(e.pageref) : undefined;
-  const ready = p && p.contentLoad > 0 && Math.abs(p.start - t) < 1000 ? p.start + p.contentLoad : t + Math.max(0, e.time ?? 0);
+  const ready = p && p.contentLoad > 0 && Math.abs(p.start - t) < 1000 && p.start + p.contentLoad <= readyBy ? p.start + p.contentLoad : t + Math.max(0, e.time ?? 0);
   const csp = h.csp.flatMap(keepForDy).slice(0, 4);
   log.push({
     k: 'note', t: Math.max(ready, arrived), url: page.url, kind: 'dom-ready',
@@ -582,7 +596,6 @@ export function logFromExport(file: unknown): FileResult {
   const firstPage = log.find((x): x is PageEntry => x.k === 'page');
   const url = firstPage?.url ?? (typeof f.url === 'string' ? f.url : null);
   const host = url ? hostOf(url) : null;
-  const times = log.map((e) => e.t);
   return {
     ok: true,
     log,
@@ -595,8 +608,9 @@ export function logFromExport(file: unknown): FileResult {
       dyRequests: log.filter((e) => e.k === 'dy').length,
       noCookies: false,
       noContent: false,
-      first: Math.min(...times),
-      last: Math.max(...times),
+      // A loop, not a spread: a long log has more entries than a call can take as arguments.
+      first: log.reduce((m, e) => Math.min(m, e.t), Infinity),
+      last: log.reduce((m, e) => Math.max(m, e.t), -Infinity),
     },
   };
 }

@@ -4,7 +4,7 @@
 import { useState } from 'preact/hooks';
 import { stampOf } from '../checks/notes.ts';
 import { QA_STATUS_WORDS, QA_STEPS, qaNote, type QaReport, type QaStatus, type QaStep, type QaStepId } from '../checks/qa.ts';
-import { Capsule, CheckRow, CopyButton, PageHeader, StatusIcon, useMask } from './parts.tsx';
+import { Capsule, CheckRow, CopyButton, PageHeader, StatusIcon, useFile, useMask } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
 function StepIcon({ status }: { status: QaStatus }) {
@@ -65,6 +65,7 @@ export function QaPage(props: {
 }) {
   const q = props.report;
   const mask = useMask();
+  const file = useFile();
   if (!q) {
     return (
       <>
@@ -97,10 +98,12 @@ export function QaPage(props: {
     <>
       <PageHeader
         title="Go-live QA"
-        where={`Started ${clock(q.since)} · ${q.loads} page ${q.loads === 1 ? 'load' : 'loads'}`}
+        where={file ? `${file.name} · ${q.loads} page ${q.loads === 1 ? 'load' : 'loads'}` : `Started ${clock(q.since)} · ${q.loads} page ${q.loads === 1 ? 'load' : 'loads'}`}
         aside={<Capsule kind={q.steps.some((s) => s.status === 'differs') ? 'differs' : complete ? 'ok' : 'none'}>{q.done} of {q.total}</Capsule>}
       >
-        Browse the journey: home, a category, a product with an Add to Cart, the cart, a test order, and a login. Each step ticks once the tool has seen it pass.
+        {file
+          ? 'The journey in this file, step by step. A step it doesn’t cover says what to do when recording one.'
+          : 'Browse the journey: home, a category, a product with an Add to Cart, the cart, a test order, and a login. Each step ticks once the tool has seen it pass.'}
       </PageHeader>
       <div class="qa-bar qa-bar--big" aria-hidden="true">
         <i style={{ width: `${q.total ? Math.round((q.done / q.total) * 100) : 0}%` }} />
@@ -112,9 +115,11 @@ export function QaPage(props: {
       </ol>
       <div class="actions qa-actions">
         <CopyButton class="btn" label="Copy the checklist" text={() => mask.text(qaNote(q, props.site, stampOf))} title="Copy every step and what differs, for the go-live sign-off" />
-        <button type="button" class="btn" onClick={props.onStop}>
-          End the journey
-        </button>
+        {!file && (
+          <button type="button" class="btn" onClick={props.onStop}>
+            End the journey
+          </button>
+        )}
       </div>
     </>
   );

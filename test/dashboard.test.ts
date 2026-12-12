@@ -28,7 +28,7 @@ test('the home page: five answers, the home body and the identity card', () => {
   assert.equal(d.type, 'HOMEPAGE');
   assert.equal(d.url, 'https://www.example.com/');
   assert.deepEqual(d.counts, { events: 2, api: 0, errors: 0 });
-  assert.deepEqual(d.context, { at: 20, status: 'ok', text: 'once, before the scripts' });
+  assert.deepEqual(d.context, { at: 20, inHtml: false, status: 'ok', text: 'once, before the scripts' });
   const a = byId(d.answers);
   assert.deepEqual([a.installed.answer, a.installed.status], ['Both scripts loaded', 'ok']);
   assert.match(a.installed.sub, /^api_dynamic \d+ ms · api_static \d+ ms · /);

@@ -506,7 +506,7 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
   if (moves.length) {
     const SPA = 'Changes with the URL';
     const { rel } = clockOf(group);
-    const end = Math.max(...group.entries.map((e) => e.t));
+    const end = group.entries.reduce((m, e) => Math.max(m, e.t), -Infinity);
     let inTime = 0;
     const late: Array<{ t: number; path: string; lag: number | null; to: Ctx | null }> = [];
     for (const [i, m] of moves.entries()) {

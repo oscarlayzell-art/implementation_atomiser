@@ -415,7 +415,7 @@ export function identityReport(log: LogEntry[]): IdentityReport {
         : dyid
           ? check('identity.present', PRESENT, 'differs', "_dyid_server isn't set on this site", FIX_SET)
           : har
-            ? check('identity.present', PRESENT, 'unknown', 'No DY cookie was sent or set in this HAR. Chrome saves a HAR without cookies unless “Allow to generate HAR with sensitive data” is on in DevTools’ Network settings.')
+            ? check('identity.present', PRESENT, 'unknown', 'No DY cookie was sent or set in this HAR. Chrome saves a HAR without cookies unless “Allow to generate HAR with sensitive data” is on in DevTools’ settings (Preferences, Network).')
             : check('identity.present', PRESENT, 'unknown', 'Neither _dyid nor _dyid_server is set yet'),
     );
   } else {

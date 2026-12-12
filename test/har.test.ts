@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { apiReport } from '../src/checks/api.ts';
 import { contextReport } from '../src/checks/context.ts';
+import { dashboardReport } from '../src/checks/dashboard.ts';
 import { errorsReport } from '../src/checks/errors.ts';
+import { reportsOf } from '../src/checks/findings.ts';
 import { eventsReport } from '../src/checks/events.ts';
 import { identityReport } from '../src/checks/identity.ts';
 import { currentLoad, isHarLoad, setupReport } from '../src/checks/setup.ts';
@@ -164,6 +166,15 @@ test('the page’s HTML stands in for the watcher: DY’s tags, the head’s lay
   assert.equal(status('setup.objects'), 'unknown');
 });
 
+test('a DOMContentLoaded the HAR puts after the next page load falls back to when the page arrived', () => {
+  const second = homeLoad().map((e) => ({ ...e, startedDateTime: new Date(Date.parse(String(e.startedDateTime)) + 5000).toISOString() }));
+  const ready = (file: unknown) => only(opened(file), 'note').filter((n) => n.kind === 'dom-ready').map((n) => n.t - T0);
+  // One tab's two page loads under one HAR page, which says DOMContentLoaded fired 9 s in (as Playwright saves them).
+  assert.deepEqual(ready(har([...homeLoad(), ...second], [{ id: 'page_1', url: `${SITE}/`, ms: 0, ready: 9000 }])), [120, 5120]);
+  // Chrome's own times are kept.
+  assert.deepEqual(ready(har(homeLoad())), [400]);
+});
+
 test('a HAR without the page’s HTML says so instead of judging the snippet', () => {
   const entries = homeLoad();
   (entries[0].response as { content: Record<string, unknown> }).content = { size: 0, mimeType: 'text/html' };
@@ -217,6 +228,14 @@ test('a failed DY request keeps Chrome’s error', () => {
 });
 
 // ---- Cookies -------------------------------------------------------------------------------------
+
+test('Home from a HAR: no failed DY request rather than nothing broken (no console), and the context set in the HTML', () => {
+  const d = dashboardReport(reportsOf(opened(har(homeLoad({ cookie: `_dyid=${DYID}` })))));
+  const broken = d.answers.find((a) => a.id === 'broken');
+  assert.deepEqual([broken?.answer, broken?.sub, broken?.status], ['No failed DY requests', 'A HAR doesn’t hold the console, so script errors can’t be seen', 'unknown']);
+  // No watcher, so no time: the context tile says the HTML set it.
+  assert.deepEqual([d.context?.at, d.context?.inHtml, d.context?.status], [null, true, 'ok']);
+});
 
 test('a Set-Cookie for _dyid_server is judged as the watcher judges it', () => {
   const sc = `_dyid_server=${DYID}; Max-Age=${YEAR_S}; Domain=.example.com; Path=/; Secure; SameSite=Lax`;
