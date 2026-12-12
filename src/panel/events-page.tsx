@@ -4,7 +4,7 @@
 import { useMemo, useState } from 'preact/hooks';
 import { eventsReport, type EventGroup, type EventRow, type EventsReport, type EventStatus, type PropRow } from '../checks/events.ts';
 import type { LogEntry } from '../shared/log.ts';
-import { CheckRow, CopyNote, PageHeader, StatusIcon, useMask } from './parts.tsx';
+import { CheckRow, CopyNote, PageHeader, StatusIcon, useFile, useMask } from './parts.tsx';
 import { clock, detailText } from './view.ts';
 
 type EventFilter = 'all' | 'dpx' | 'uia' | 'differs';
@@ -22,6 +22,7 @@ function shows(r: EventRow, f: EventFilter): boolean {
 
 export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?: EventsReport; onClear: () => void }) {
   const r = useMemo(() => report ?? eventsReport(log), [report, log]);
+  const file = useFile();
   const [filter, setFilter] = useState<EventFilter>('all');
   const [open, setOpen] = useState<Set<string>>(new Set());
   const counts: Record<EventFilter, number> = { all: r.counts.all, dpx: r.counts.dpx, uia: r.counts.uia, differs: r.counts.differs };
@@ -38,11 +39,13 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
       <PageHeader
         title="Events"
         aside={
-          <button type="button" class="icon-btn" aria-label="Clear the log" title="Clear the log" onClick={onClear}>
-            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />
-            </svg>
-          </button>
+          !file && (
+            <button type="button" class="icon-btn" aria-label="Clear the log" title="Clear the log" onClick={onClear}>
+              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />
+              </svg>
+            </button>
+          )
         }
       >
         Every dpx event and uia page view in this tab, newest first, kept across pages until you clear it.
@@ -72,7 +75,7 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
       {groups.length ? (
         groups.map(({ g, rows }) => <Group key={`${g.t}:${g.path}`} g={g} rows={rows} open={open} onToggle={toggle} />)
       ) : (
-        <p class="empty">{r.counts.all ? 'Nothing for this filter yet.' : 'No DY events or page views in this tab yet.'}</p>
+        <p class="empty">{r.counts.all ? `Nothing for this filter${file ? '' : ' yet'}.` : file ? 'No DY events or page views in this file.' : 'No DY events or page views in this tab yet.'}</p>
       )}
 
       {r.counts.all > 0 && r.since !== null && (

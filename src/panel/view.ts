@@ -1,6 +1,7 @@
 // Small pure helpers for the panel: filters, keys, times and the export. Tested in Node.
 
 import type { RequestKind } from '../shared/dy.ts';
+import type { FileSummary } from '../shared/har.ts';
 import type { LogEntry, NoteEntry, PageEntry, PageGroup } from '../shared/log.ts';
 import type { UserClick } from '../shared/messages.ts';
 import { formatOffset } from '../shared/text.ts';
@@ -121,17 +122,63 @@ export function detailText(e: LogEntry): string {
   return text.length > DETAIL_MAX ? `${text.slice(0, DETAIL_MAX)}\n… cut here; the exported log has all of it` : text;
 }
 
+/** Where a log came from when it wasn't watched: the HAR or saved log it was read from. */
+export interface ExportSource {
+  kind: 'har' | 'log';
+  name: string;
+  savedBy: string;
+}
+
 export interface ExportFile {
   tool: string;
   version: string;
   exportedAt: string;
   url: string | null;
+  /** Only for a log read from a file. */
+  from?: ExportSource;
   entries: LogEntry[];
 }
 
-export function exportText(version: string, url: string | null, entries: LogEntry[], at = new Date()): string {
-  const file: ExportFile = { tool: 'Implementation Atomiser', version, exportedAt: at.toISOString(), url, entries };
+export function exportText(version: string, url: string | null, entries: LogEntry[], at = new Date(), from?: ExportSource): string {
+  const file: ExportFile = { tool: 'Implementation Atomiser', version, exportedAt: at.toISOString(), url, ...(from ? { from } : {}), entries };
   return JSON.stringify(file, null, 2);
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** 11 Dec 2026, 14:02 to 14:09, or across days 11 Dec 2026, 23:58 to 12 Dec 2026, 00:04. */
+export function rangeOf(first: number, last: number): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  const day = (d: Date) => `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  const hm = (d: Date) => `${two(d.getHours())}:${two(d.getMinutes())}`;
+  const a = new Date(first);
+  const b = new Date(last);
+  if (day(a) === day(b)) return hm(a) === hm(b) ? `${day(a)}, ${hm(a)}` : `${day(a)}, ${hm(a)} to ${hm(b)}`;
+  return `${day(a)}, ${hm(a)} to ${day(b)}, ${hm(b)}`;
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
+
+/** The opened file in one line: "HAR saved by Chrome · 11 Dec 2026, 14:02 to 14:09 · 6 page loads · 60 DY requests". */
+export function fileLine(s: FileSummary): string {
+  return [
+    `${s.kind === 'har' ? 'HAR' : 'Log'} saved by ${s.savedBy}`,
+    s.first !== null && s.last !== null ? rangeOf(s.first, s.last) : null,
+    count(s.pages, 'page load'),
+    count(s.dyRequests, 'DY request'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** What the file leaves out that the TAM should know before reading the pages. */
+export function fileWarnings(s: FileSummary): string[] {
+  const out: string[] = [];
+  if (s.kind === 'har' && s.noCookies) out.push('Saved without cookies, so Identity can’t be checked. Ask for Export HAR (with sensitive data).');
+  if (s.kind === 'har' && s.noContent) out.push('Saved without the responses’ content, so the answers to DY’s API calls can’t be read.');
+  if (!s.pages) out.push('No page load in it: start recording before the page opens, so the HAR holds the page itself.');
+  else if (!s.dyRequests) out.push('No DY requests in it. Was DY on these pages when it was recorded?');
+  return out;
 }
 
 /** atomiser-log-example.com-2026-12-10-1403.json */

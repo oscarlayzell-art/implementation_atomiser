@@ -27,7 +27,7 @@ import { decisionHash, findDyIds, type DyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
 import { groupByPage, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
-import { clockOf, isFullLoad, notesOf, scriptFileOf } from './setup.ts';
+import { clockOf, HAR_ONLY, isKnownLoad, notesOf, scriptFileOf } from './setup.ts';
 import { ctxData, ctxMoments } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
@@ -75,6 +75,8 @@ interface Fact {
   /** Seconds since the epoch; null for a session cookie; undefined when not known. */
   exp: number | null | undefined;
   src: 'snapshot' | 'change';
+  /** From a HAR: first seen in a request's Cookie header, so set at some point before t. */
+  seen?: true;
 }
 
 export interface CookieAt {
@@ -97,6 +99,10 @@ function pick(jar: Map<string, CookieInfo>, name: string): CookieInfo | null {
 export class CookieTimeline {
   private facts = new Map<string, Fact[]>();
   private pages: Array<{ t: number; sent: string[] }> = [];
+  /** Built from a HAR: the page's cookies show only when a request carries them. */
+  readonly har: boolean;
+  /** A HAR saved without cookies: nothing about the page's cookies is known. */
+  readonly blind: boolean;
 
   constructor(log: LogEntry[]) {
     const sorted = [...log].sort((a, b) => a.t - b.t);
@@ -105,7 +111,9 @@ export class CookieTimeline {
     const record = (t: number, src: Fact['src'], names: readonly string[]) => {
       for (const name of names) {
         const c = pick(jar, name);
-        const fact: Fact = { t, v: c ? c.value : null, exp: c ? (c.session || !c.expirationDate ? null : c.expirationDate) : undefined, src };
+        // A cookie a HAR only saw in a Cookie header has no expiry on record.
+        const fact: Fact = { t, v: c ? c.value : null, exp: c && !c.unknown ? (c.session || !c.expirationDate ? null : c.expirationDate) : undefined, src };
+        if (c?.unknown && src === 'change') fact.seen = true;
         const list = this.facts.get(name);
         if (list) list.push(fact);
         else this.facts.set(name, [fact]);
@@ -123,10 +131,18 @@ export class CookieTimeline {
         this.pages.push({ t: e.t, sent: e.sentDyCookies ?? [] });
       }
     }
+    this.har = log.some((e) => (e.k === 'page' && e.from === 'har') || (e.k === 'cookie-change' && e.cause === 'har'));
+    this.blind = this.har && !log.some((e) => e.k === 'cookie-change' || e.k === 'site-set-cookie' || (e.k === 'page' && (e.sentDyCookies ?? []).length > 0));
+  }
+
+  /** The first page request after t that carried the cookie. */
+  nextSent(name: string, t: number): number | null {
+    return this.pages.find((p) => p.t > t && p.sent.includes(name))?.t ?? null;
   }
 
   /** The cookie as a request sent at t would have found it. */
   at(name: string, t: number): CookieAt {
+    if (this.blind) return { value: null, known: false };
     const facts = this.facts.get(name) ?? [];
     let before: Fact | null = null;
     for (const f of facts) if (f.t <= t) before = f;
@@ -296,6 +312,29 @@ function idRow(field: string, cookie: IdCookieName, sent: string | null, at: Coo
   return at.value === null
     ? { ...base, status: 'ok', text: `Not sent, and no ${cookie} on the page yet: fine on a first visit` }
     : { ...base, status: 'differs', text: `Not sent, though ${cookie} was on the page` };
+}
+
+/**
+ * An ID row on a HAR. Its cookies show only when a request carries them, so the value the page had
+ * at the last request may have changed before the call (a script changes cookies unseen). A
+ * differing ID counts only when the next page request still carried the earlier value.
+ */
+function harIdRow(row: IdRow, timeline: CookieTimeline, t: number): IdRow {
+  if (timeline.blind) {
+    return { ...row, status: 'unknown', text: row.sent ? `This HAR was saved without cookies, so there is no ${row.cookie} to compare` : `Not sent. This HAR was saved without cookies, so whether the page had ${row.cookie} isn’t known` };
+  }
+  if (row.status === 'differs' && row.sent && row.onPage !== null) {
+    const next = timeline.nextSent(row.cookie, t);
+    const changed = timeline.after(row.cookie, t).some((f) => next === null || f.t <= next);
+    if (next === null || changed) {
+      return { ...row, status: 'unknown', text: `The last request before it carried ${row.cookie} ${idTail(row.onPage)}. A HAR shows cookies only when a request carries them, so the page may have changed it before this call` };
+    }
+    return { ...row, text: `${row.text}, and the next page request still carried that value` };
+  }
+  if (row.status === 'unknown' && row.sent && row.known && row.onPage === null) {
+    return { ...row, text: `No request before this call carried ${row.cookie}, so the HAR doesn’t show it on the page yet` };
+  }
+  return row;
 }
 
 // ---- The setup each page load used ---------------------------------------------------------------
@@ -771,7 +810,11 @@ export function apiReport(log: LogEntry[]): ApiReport {
     const group = load >= 0 ? groups[load] : null;
     const { answer, text, cut, bytes } = kind === 'choose' ? answerOf(answers.get(e)) : { ...answerOf(answers.get(e)), answer: null };
     const idRows = readable
-      ? ID_FIELDS.map((f) => idRow(f.field, f.cookie, ids[f.key], timeline.at(f.cookie, e.t)))
+      ? ID_FIELDS.map((f) => {
+        const at = timeline.at(f.cookie, e.t);
+        const row = idRow(f.field, f.cookie, ids[f.key], at);
+        return timeline.har ? harIdRow(row, timeline, e.t) : row;
+      })
       : ID_FIELDS.map((f) => ({ field: f.field, cookie: f.cookie, sent: null, onPage: null, known: false, status: 'unknown' as const, text: 'The request body was too long to read' }));
     return {
       id: e.id,
@@ -821,7 +864,7 @@ export function apiReport(log: LogEntry[]): ApiReport {
       group,
       url: group.page?.url ?? notesOf(group.entries, 'start')[0]?.url ?? '',
       t: group.page?.t ?? group.entries[0]?.t ?? 0,
-      full: isFullLoad(group),
+      full: isKnownLoad(group),
       calls: mine,
       setup,
       scriptAt: script.at,
@@ -864,7 +907,14 @@ function cookieRow(ck: ReturnedCookie, call: ApiCall, timeline: CookieTimeline):
   const back = call.tEnd ?? call.t;
   const life = ck.maxAge;
   const readings = timeline.after(ck.name, back);
-  if (!readings.length) return { cookie: ck, status: 'unknown', text: 'No reading of the page’s cookies after this answer yet' };
+  if (!readings.length) {
+    const text = timeline.blind
+      ? 'This HAR was saved without cookies'
+      : timeline.har
+        ? `A HAR shows cookies only when a request carries a new value, and none carried a new ${ck.name} after this answer`
+        : 'No reading of the page’s cookies after this answer yet';
+    return { cookie: ck, status: 'unknown', text };
+  }
   const same = readings.find((f) => f.v === ck.value);
   if (!same) {
     const other = readings[0].v;
@@ -898,30 +948,37 @@ function loadChecks(load: ApiLoad, timeline: CookieTimeline, bucket: Bucket | nu
   const isNew = (name: string, ck: ReturnedCookie | null) => !!ck && timeline.at(name, first.t).value !== ck.value;
   if (load.setup === 'api-first' && (isNew('_dyid_server', newServer) || isNew('_dyjsession', returned('_dyjsession')))) {
     const back = first.tEnd ?? first.t;
-    const setAt = (name: string): number | null => {
+    // When each was set. A HAR shows a cookie a script set only in the next request that carried
+    // it: set by then, not then, so it can't show the cookie came too late.
+    const setAt = (name: string): { at: number | null; exact: boolean } => {
       const ck = returned(name);
-      if (!ck) return null;
+      if (!ck) return { at: null, exact: true };
       const f = timeline.after(name, back).find((x) => x.v === ck.value && x.src === 'change');
       const write = notesOf(load.group.entries, 'cookie-write').find((n) => {
         const c = parseSetCookie(String(dataOf(n.data).raw ?? ''));
         return c?.name === name && c.value === ck.value && n.t >= first.t;
       });
       const t = Math.min(f ? f.t : Infinity, write ? write.t : Infinity);
-      return Number.isFinite(t) ? rel(t) : null;
+      if (!Number.isFinite(t)) return { at: null, exact: !timeline.har };
+      return { at: rel(t), exact: !(f?.seen && f.t === t) };
     };
-    const serverAt = setAt('_dyid_server');
-    const sessionAt = setAt('_dyjsession');
+    const serverSet = setAt('_dyid_server');
+    const sessionSet = setAt('_dyjsession');
+    const serverAt = serverSet.at;
+    const sessionAt = sessionSet.at;
     const scriptAt = load.scriptAt;
     const end = load.group.entries.reduce((m, e) => Math.max(m, e.t), load.t);
     const dyidAfter = timeline.at('_dyid', end + 1);
     const kept = newServer && dyidAfter.known && dyidAfter.value !== null ? dyidAfter.value === newServer.value : null;
     const inTime = (x: number | null) => x !== null && scriptAt !== null && x < scriptAt;
+    const setWord = (s: { at: number | null; exact: boolean }) =>
+      s.at === null ? (timeline.har ? ' wasn’t in a later request' : ' was never seen set') : s.exact ? ` was set${at(s.at)}` : ` was first sent${at(s.at)}`;
     const setText = [
-      newServer ? `_dyid_server${serverAt === null ? ' was never seen set' : ` was set${at(serverAt)}`}` : null,
-      returned('_dyjsession') ? `_dyjsession${sessionAt === null ? ' was never seen set' : ` was set${at(sessionAt)}`}` : null,
+      newServer ? `_dyid_server${setWord(serverSet)}` : null,
+      returned('_dyjsession') ? `_dyjsession${setWord(sessionSet)}` : null,
     ].filter(Boolean) as string[];
     const story = `Choose returned new IDs${at(first.tEnd !== null ? rel(first.tEnd) : null)}. ${list(setText)}; ${load.scriptFile ?? 'DY’s script'} ran${at(scriptAt)}.`;
-    const late = (newServer && !inTime(serverAt)) || (returned('_dyjsession') && !inTime(sessionAt));
+    const late = (newServer && !inTime(serverAt) && serverSet.exact) || (returned('_dyjsession') && !inTime(sessionAt) && sessionSet.exact);
     if (kept === false) {
       out.push(check('api.first-cookies', 'API first: the script kept the IDs Choose returned', 'differs', `${story} The script then made a different _dyid (${idTail(dyidAfter.value!)}), so the visitor is split between the API’s ID and the script’s.`, FIX_API_FIRST));
     } else if (kept === true) {
@@ -1023,7 +1080,7 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
     const bad = rows.filter((r) => r.status === 'differs');
     const unknown = rows.filter((r) => r.status === 'unknown');
     if (bad.length) out.push(check('api.cookies-set', label, 'differs', `${bad.length} of the ${plural(rows.length, 'cookie')} Choose returned ${bad.length === 1 ? 'was' : 'were'} not set or refreshed: ${list([...new Set(bad.map((r) => r.cookie.name))])}.`, FIX_COOKIES));
-    else if (unknown.length === rows.length) out.push(check('api.cookies-set', label, 'unknown', 'No reading of the page’s cookies after the answers yet.'));
+    else if (unknown.length === rows.length) out.push(check('api.cookies-set', label, 'unknown', timeline.blind ? 'This HAR was saved without cookies.' : timeline.har ? 'No request after the answers carried a new value of these cookies, and a HAR shows them only then.' : 'No reading of the page’s cookies after the answers yet.'));
     else out.push(check('api.cookies-set', label, 'ok', `Every cookie Choose returned was on the page afterwards, with its maxAge${unknown.length ? ` (${unknown.length} not read yet)` : ''}.`));
   }
 
@@ -1050,7 +1107,10 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
   // Clicks on content Choose picked reach DY as CLICK or SLOT_CLICK.
   const userClicks = log.filter((e) => e.k === 'note' && e.kind === 'user-click').length;
   if (clicks.length) out.push(clicksCheck(clicks, Math.max(0, userClicks - clicks.length)));
-  else if (server.length) {
+  else if (timeline.har) {
+    const har = harClicks(calls, server);
+    if (har) out.push(har);
+  } else if (server.length) {
     const unplaced = unplacedClicks(log, calls, server);
     if (unplaced) out.push(unplaced);
   }
@@ -1120,6 +1180,20 @@ function clicksCheck(clicks: DyClick[], others: number): Check {
     label,
     status: 'unknown',
     detail: `No CLICK or SLOT_CLICK naming it left the browser after ${which} on content Choose picked (${list(named)}${missed.length > 3 ? ' and more' : ''}).${otherText}${placed}${maybe}${why}`,
+    fix: FIX_CLICKS,
+  };
+}
+
+/** On a HAR: no clicks are known, only the CLICK and SLOT_CLICK engagements that left the browser. */
+function harClicks(calls: ApiCall[], server: ServerChoice[]): Check | null {
+  const picked = calls.some((c) => c.kind === 'choose' && (c.answer?.choices.length ?? 0) > 0) || server.length > 0;
+  if (!picked) return null;
+  const reported = calls.filter((c) => c.kind === 'engagement' && c.items.some((item) => CLICK_TYPES.has(item.type))).length;
+  return {
+    id: 'api.clicks',
+    label: 'Clicks on content Choose picked are reported',
+    status: 'unknown',
+    detail: `${HAR_ONLY} So which clicks landed on content Choose picked isn’t known. ${reported ? `${plural(reported, 'Engagement call')} with CLICK or SLOT_CLICK left the browser: open them to see what they name.` : 'No CLICK or SLOT_CLICK left the browser in this HAR.'}`,
     fix: FIX_CLICKS,
   };
 }

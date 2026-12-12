@@ -1,0 +1,206 @@
+// Open-a-file smoke test. With no site open, the panel offers "Or open a HAR or a saved log". A HAR
+// of the stand-in shop opens from Choose a file: the banner names it, every page reads it, the rail
+// keeps Open and leaves out Re-check, and a copied note says which file it came from. Download log
+// saves it as an Atomiser log, which opens again when dropped on the panel and reads the same. A
+// file that isn't a HAR says why, and Close goes back to the tab. Nothing here reaches DY: the
+// panel only reads the file, and DY's hosts lead nowhere in this browser.
+// Usage: npm run build && npm run smoke:file [-- <a HAR>]
+// Without a HAR it first runs the main smoke with SMOKE_HAR to record one (about a minute).
+
+import { execFileSync, execSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, '..', '..');
+const out = join(here, 'out');
+const playwrightDir = process.env.PLAYWRIGHT_DIR ?? execSync('npm root -g').toString().trim();
+const { chromium } = createRequire(join(playwrightDir, 'noop.js'))('playwright');
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const version = JSON.parse(readFileSync(join(root, 'dist', 'manifest.json'), 'utf8')).version;
+
+// ---- The HAR: given, or recorded by the main smoke.
+const scratch = mkdtempSync(join(tmpdir(), 'atomiser-file-'));
+let har = process.argv[2];
+if (!har) {
+  har = join(scratch, 'shop.har');
+  console.log('Recording a HAR of the stand-in shop with the main smoke…');
+  execFileSync(process.execPath, [join(here, 'run.mjs')], { env: { ...process.env, SMOKE_HAR: har }, stdio: ['ignore', 'ignore', 'inherit'] });
+}
+if (!existsSync(har)) throw new Error(`No HAR at ${har}`);
+const harName = basename(har);
+
+const ext = mkdtempSync(join(tmpdir(), 'atomiser-ext-'));
+cpSync(join(root, 'dist'), ext, { recursive: true });
+
+const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'atomiser-profile-')), {
+  executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome',
+  headless: true,
+  deviceScaleFactor: 2,
+  acceptDownloads: true,
+  args: [
+    `--disable-extensions-except=${ext}`,
+    `--load-extension=${ext}`,
+    '--no-first-run',
+    '--no-proxy-server',
+    '--host-rules=MAP *.dynamicyield.com 127.0.0.1:9, MAP *.dy-api.com 127.0.0.1:9, MAP *.dy-api.eu 127.0.0.1:9',
+  ],
+});
+const failures = [];
+const check = (ok, what) => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+  if (!ok) failures.push(what);
+};
+
+try {
+  const sw = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker', { timeout: 15000 }));
+  const extId = new URL(sw.url()).host;
+  await wait(800);
+
+  const panel = await context.newPage();
+  const errors = [];
+  panel.on('pageerror', (e) => errors.push(String(e)));
+  await panel.addInitScript(() => {
+    Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'visible', configurable: true });
+    Object.defineProperty(Document.prototype, 'hidden', { get: () => false, configurable: true });
+    window.copied = [];
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => void window.copied.push(t) }, configurable: true });
+  });
+  await panel.setViewportSize({ width: 440, height: 1100 });
+  // The panel follows the tab it's in: an extension page, so no site is open.
+  await panel.goto(`chrome-extension://${extId}/panel.html`);
+  await wait(800);
+  mkdirSync(out, { recursive: true });
+  const shots = async (name) => {
+    for (const width of [440, 360]) {
+      await panel.setViewportSize({ width, height: 1100 });
+      await panel.evaluate(() => window.scrollTo(0, 0));
+      await wait(200);
+      const overflow = await panel.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      check(overflow <= 0, `${name} fits ${width}px without sideways scrolling${overflow > 0 ? ` (${overflow}px too wide)` : ''}`);
+      await panel.screenshot({ path: join(out, `${name}-${width}.png`), fullPage: true });
+    }
+    await panel.setViewportSize({ width: 440, height: 1100 });
+  };
+  const flat = async (sel) => (await panel.locator(sel).first().innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  const input = panel.locator('input[type=file]');
+
+  // ---- 1. No site open: the open card.
+  let text = await flat('body');
+  // innerText follows the stylesheet, which sets small headings in capitals.
+  check(text.includes('Open a customer site') && text.includes('Or open a HAR or a saved log') && /Recording a HAR/i.test(text) && text.includes('Allow to generate HAR with sensitive data'),
+    'no site: the card to open a HAR or a saved log, with how to record a HAR');
+  check((await panel.getByRole('button', { name: 'Choose a file' }).count()) === 1 && (await input.getAttribute('accept')) === '.har,.json,application/json', 'no site: Choose a file, for .har and .json');
+  await shots('file-open');
+
+  // ---- 2. A file that isn't a HAR says why, and opens nothing.
+  await input.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a HAR') });
+  await panel.locator('.file-notice').waitFor({ timeout: 5000 });
+  text = await flat('.file-notice');
+  check(text.startsWith('Couldn’t open notes.txt.') && text.includes('isn’t JSON') && (await panel.locator('.file-banner').count()) === 0, `a file that isn't JSON says so (${text})`);
+  await input.setInputFiles({ name: 'other.json', mimeType: 'application/json', buffer: Buffer.from('{"hello": 1}') });
+  await wait(300);
+  text = await flat('.file-notice');
+  check(text.includes('neither a HAR nor a log the Atomiser saved'), `JSON that's neither a HAR nor a saved log says so (${text})`);
+  await panel.locator('.file-notice').getByRole('button', { name: 'Dismiss' }).click();
+  check((await panel.locator('.file-notice').count()) === 0, 'the notice closes');
+
+  // ---- 3. The HAR, from Choose a file.
+  const chooser = panel.waitForEvent('filechooser');
+  await panel.getByRole('button', { name: 'Choose a file' }).click();
+  await (await chooser).setFiles(har);
+  await panel.locator('.file-banner').waitFor({ timeout: 20000 });
+  const banner = await flat('.file-banner');
+  check(banner.startsWith(`${harName} Close`) && /HAR saved by Playwright [\d.]+ · \d+ \w+ \d{4}, \d\d:\d\d( to \d\d:\d\d)? · \d+ page loads · \d+ DY requests/.test(banner),
+    `banner: the file's name, who saved it, when, page loads and DY requests (${banner})`);
+  check((await panel.locator('.file-warn').count()) === 0, 'banner: no warning for a HAR saved with cookies and content');
+  const rail = await flat('nav.rail');
+  check(/^Home (QA|\d+\/\d+) Setup Context Events API Experiences Identity Errors Log Open$/.test(rail) && !rail.includes('Re-check'), `rail: the pages, Log and Open, without Re-check (${rail})`);
+  check((await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0, 'rail: the logo carries the file badge, not the live dot');
+  check((await panel.locator('main h1').first().innerText()) === 'localhost' && (await flat('.file-pill')) === 'HAR', 'Home: the site from the HAR, marked HAR');
+  const answers = async () => (await panel.locator('.answers .answer').evaluateAll((els) => els.map((el) => `${el.querySelector('.answer-q')?.textContent}: ${el.querySelector('.dsi-card__answer')?.textContent} (${el.className.replace(/.*answer--/, '')})`)));
+  const harAnswers = await answers();
+  check(harAnswers.length === 5 && harAnswers[0].startsWith('Is DY installed?: Both scripts loaded'), `Home: the five answers read from the HAR (${harAnswers.join(' | ')})`);
+  text = await flat('main');
+  check(/Not in a HAR/i.test(text) && text.includes('Console errors from DY’s scripts') && text.includes('Read from the file in this browser. Nothing leaves it.'), 'Home: what a HAR leaves out, and that nothing leaves the browser');
+  await shots('file-home');
+
+  const openPage = async (name) => {
+    await panel.locator('nav.rail').getByRole('button', { name: new RegExp(`^${name}(,|$)`) }).click();
+    await wait(250);
+    return flat('main');
+  };
+  text = await openPage('QA');
+  check(text.includes(`${harName} ·`) && text.includes('The journey in this file, step by step.') && (await panel.getByRole('button', { name: 'End the journey' }).count()) === 0, 'QA: the journey in the file, with no End button');
+  check(text.includes('A HAR can’t show DY.userActiveConsent'), 'QA: the consent step needs the live site');
+  check(/^\d+\/\d+$/.test(await flat('nav.rail .rail-qa')), `QA: the rail shows the steps passed (${await flat('nav.rail .rail-qa')})`);
+  await shots('file-qa');
+  text = await openPage('Setup');
+  check(text.includes('Setup') && !text.includes('Waiting for the page to load'), 'Setup reads the HAR');
+  text = await openPage('Events');
+  check((await panel.getByRole('button', { name: /^Clear/ }).count()) === 0, 'Events: no Clear button for a file');
+  text = await openPage('API');
+  check(text.includes('in this HAR'), 'API: counts are "in this HAR"');
+  text = await openPage('Experiences');
+  check(text.includes('A HAR doesn’t hold DY’s local storage'), 'Experiences: says the HAR has no local storage');
+  text = await openPage('Identity');
+  check(text.includes('in this HAR') && text.includes('A HAR can’t show active cookie consent') && text.includes('Local and session storage aren’t in a HAR.'), 'Identity: cookies in this HAR, consent and storage not in it');
+  await shots('file-identity');
+  text = await openPage('Errors');
+  const consoleRow = await panel.locator('li.check', { hasText: 'No errors from DY’s code' }).evaluate((el) => `${el.className} ${el.textContent}`).catch(() => '');
+  check(consoleRow.includes('check--unknown') && consoleRow.includes('A HAR file holds the network requests only, not what ran inside the page. The console isn’t in it.'), `Errors: the console isn’t in a HAR (${consoleRow.slice(0, 160)})`);
+  check(text.includes('Blocked by the CSP'), `Errors: the summary agrees with the CSP check (${(await flat('.page-header .capsule'))})`);
+  // A copied note says which file it was read from.
+  await panel.locator('main').getByRole('button', { name: /^Copy note/ }).first().click();
+  await wait(200);
+  const note = await panel.evaluate(() => window.copied.at(-1) ?? '');
+  check(note.includes(`Read from: ${harName}, a HAR saved by Playwright`), `a copied note names the file (${note.split('\n').find((l) => l.startsWith('Read from')) ?? note.slice(0, 120)})`);
+  text = await openPage('Log');
+  check(text.includes(`${harName} · Implementation Atomiser ${version}`) && (await panel.getByRole('button', { name: 'Clear log' }).count()) === 0 && (await panel.getByRole('button', { name: 'Download log' }).count()) === 1,
+    'Log: the file\'s entries, Copy and Download, no Clear');
+  await shots('file-log');
+
+  // ---- 4. Download log: the HAR as an Atomiser log, which opens again when dropped on the panel.
+  const download = panel.waitForEvent('download');
+  await panel.getByRole('button', { name: 'Download log' }).click();
+  const saved = join(scratch, 'shop-log.json');
+  await (await download).saveAs(saved);
+  const exported = JSON.parse(readFileSync(saved, 'utf8'));
+  check(exported.tool === 'Implementation Atomiser' && exported.from?.kind === 'har' && exported.from?.name === harName && exported.entries.length > 0, `Download log: an Atomiser log that says it came from ${harName} (${exported.entries.length} entries)`);
+  const dt = await panel.evaluateHandle((json) => {
+    const d = new DataTransfer();
+    d.items.add(new File([json], 'shop-log.json', { type: 'application/json' }));
+    return d;
+  }, readFileSync(saved, 'utf8'));
+  await panel.dispatchEvent('main', 'dragenter', { dataTransfer: dt });
+  await wait(150);
+  check((await panel.locator('.drop-overlay').count()) === 1 && (await flat('.drop-overlay')).includes('Drop to open'), 'dragging a file over the panel shows where to drop it');
+  await panel.screenshot({ path: join(out, 'file-drop-440.png') });
+  await panel.dispatchEvent('main', 'drop', { dataTransfer: dt });
+  await panel.locator('.file-banner .file-name', { hasText: 'shop-log.json' }).waitFor({ timeout: 10000 });
+  check((await panel.locator('.drop-overlay').count()) === 0, 'the overlay goes once the file is dropped');
+  check((await flat('.file-banner')).includes(`Log saved by Implementation Atomiser ${version}`), `banner: a saved log, by the Atomiser (${await flat('.file-line')})`);
+  await openPage('Home');
+  check((await flat('.file-pill')) === 'Log' && !(await flat('main')).includes('Not in a HAR'), 'Home: marked Log, with no HAR gaps');
+  const logAnswers = await answers();
+  check(logAnswers.join(' | ') === harAnswers.join(' | '), `the saved log reads the same as the HAR it came from${logAnswers.join(' | ') === harAnswers.join(' | ') ? '' : ` (${logAnswers.join(' | ')})`}`);
+
+  // ---- 5. Close: back to the tab.
+  await panel.locator('.file-banner').getByRole('button', { name: 'Close' }).click();
+  await wait(300);
+  text = await flat('body');
+  check((await panel.locator('.file-banner').count()) === 0 && text.includes('Open a customer site') && text.includes('Or open a HAR or a saved log'), 'Close: back to the tab, with nothing open');
+
+  writeFileSync(join(out, 'file-answers.txt'), `${harAnswers.join('\n')}\n`);
+  check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);
+} finally {
+  await context.close();
+  rmSync(ext, { recursive: true, force: true });
+  rmSync(scratch, { recursive: true, force: true });
+}
+
+console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll open-file checks passed');
+process.exit(failures.length ? 1 : 0);

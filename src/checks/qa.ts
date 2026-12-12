@@ -6,7 +6,7 @@ import { groupByPage, type LogEntry, type PageGroup } from '../shared/log.ts';
 import { contextReport, formatChecks } from './context.ts';
 import type { EventRow } from './events.ts';
 import { reportsOf, rowFindings, type Reports } from './findings.ts';
-import { isFullLoad } from './setup.ts';
+import { isKnownLoad } from './setup.ts';
 import { ctxMoments, ctxText, pageViews, type Ctx } from './signals.ts';
 import type { Check } from './types.ts';
 
@@ -73,7 +73,7 @@ function step(id: QaStepId, status: QaStatus, text: string, checks: Check[] = []
 }
 
 function homeStep(log: LogEntry[], loads: Load[], r: Reports): QaStep {
-  const homes = loads.filter((l) => isFullLoad(l.group) && l.ctxs[0]?.type === 'HOMEPAGE');
+  const homes = loads.filter((l) => isKnownLoad(l.group) && l.ctxs[0]?.type === 'HOMEPAGE');
   if (!homes.length) return step('home', 'todo', 'Open the home page.');
   let worst: QaStep | null = null;
   for (const l of [...homes].reverse()) {
@@ -170,13 +170,13 @@ function identityStep(loads: Load[], r: Reports): QaStep {
     ...IDENTITY_IDS.map((id) => r.identity.checks.find((c) => c.id === id)).filter((c): c is Check => !!c),
     ...r.api.loads.flatMap((l) => l.checks).filter((c) => c.id === 'api.first-cookies'),
   ];
-  const first = loads.find((l) => isFullLoad(l.group))?.group.page ?? null;
+  const first = loads.find((l) => isKnownLoad(l.group))?.group.page ?? null;
   const returning = !!first?.sentDyCookies?.includes('_dyid');
   const fresh = returning ? ' The journey started with DY’s cookies already set: clear this site’s cookies before Home to test a first visit.' : '';
-  if (!loads.some((l) => isFullLoad(l.group))) return step('identity', 'todo', 'Clear this site’s cookies, then open the home page.', checks);
+  if (!loads.some((l) => isKnownLoad(l.group))) return step('identity', 'todo', 'Clear this site’s cookies, then open the home page.', checks);
   if (differing(checks).length) return step('identity', 'differs', `${differing(checks).map((c) => c.label).join('; ')}.${fresh}`, checks, pageOf(first ? loads[0].group : null));
   const ok = IDENTITY_NEEDED.every((id) => checks.find((c) => c.id === id)?.status === 'ok');
-  const fullLoads = loads.filter((l) => isFullLoad(l.group)).length;
+  const fullLoads = loads.filter((l) => isKnownLoad(l.group)).length;
   if (ok && fullLoads >= 2) return step('identity', 'ok', `Set by the server on every page load, Secure, matching _dyid, with ${checks.find((c) => c.id === 'identity.expiry')?.detail ?? 'about a year'} to run.${fresh}`, checks);
   const open = checks.find((c) => c.status === 'unknown');
   const waiting = open ? `${open.label}: ${open.detail}` : !ok ? 'Waiting for the site’s server to set _dyid_server.' : '';
@@ -187,6 +187,7 @@ function consentStep(r: Reports): QaStep {
   const consent = r.identity.consent;
   const opt = r.identity.checks.find((c) => c.id === 'identity.opt-out');
   const checks = [...consent.checks, ...(opt ? [opt] : [])];
+  if (r.identity.har) return step('consent', 'todo', 'A HAR can’t show DY.userActiveConsent, so this step needs the live site.', checks);
   if (!consent.used) return step('consent', 'todo', 'DY.userActiveConsent hasn’t been set on a page in this journey. If the site doesn’t use it, skip this step.', checks);
   if (differing(checks).length) return step('consent', 'differs', differing(checks).map((c) => c.label).join('; '), checks);
   const timing = consent.checks.find((c) => c.id === 'consent.timing');
@@ -212,7 +213,7 @@ export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = [
     consentStep(r),
   ].map((s) => (skipped.includes(s.id) && s.status !== 'ok' ? { ...s, status: 'na' as const, skipped: true, text: 'Skipped: doesn’t apply to this site.' } : s));
   const applies = steps.filter((s) => s.status !== 'na');
-  return { since, steps, done: applies.filter((s) => s.status === 'ok').length, total: applies.length, loads: loads.filter((l) => isFullLoad(l.group)).length };
+  return { since, steps, done: applies.filter((s) => s.status === 'ok').length, total: applies.length, loads: loads.filter((l) => isKnownLoad(l.group)).length };
 }
 
 const MARK: Record<QaStatus, string> = { ok: '✓', differs: '✕', todo: '○', na: '–' };

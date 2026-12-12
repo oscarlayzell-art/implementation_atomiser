@@ -6,8 +6,9 @@
 
 import { fromPageClock, groupByPage, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatGap, formatMs, formatOffset } from '../shared/text.ts';
-import { clockOf, currentLoad, isFullLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
+import { clockOf, currentLoad, HAR_NO_HTML, HAR_ONLY, htmlHeadOf, isFullLoad, isHarLoad, notesOf, scriptFileOf, scriptRanAt, setByPage, unwatchedText } from './setup.ts';
 import {
+  BURST_MS,
   burstsOf,
   ctxData,
   ctxMoments,
@@ -224,9 +225,48 @@ export function otherAfterClear(group: PageGroup): Array<{ cleared: number; view
   return out;
 }
 
+/**
+ * A page read from a HAR: what its HTML did with the context, and the page views DY got. A HAR
+ * shows no clicks and nothing the page's scripts did, so a burst of page views can't be judged.
+ */
+function harTimingChecks(group: PageGroup): Check[] {
+  const head = htmlHeadOf(group);
+  const first = head ? head.dy.filter((x) => scriptFileOf(x.src)).map((x) => x.index).sort((a, b) => a - b)[0] ?? null : null;
+  const views = pageViews(group);
+  const out: Check[] = [];
+  out.push(
+    !head
+      ? check('context.before', 'Set before the scripts run', 'unknown', HAR_NO_HTML)
+      : head.context !== null && first !== null && head.context < first
+        ? check('context.before', 'Set before the scripts run', 'ok', `An inline script sets it in the page's HTML, at tag ${head.context + 1} of the head, above DY's scripts at tag ${first + 1}.`)
+        : check('context.before', 'Set before the scripts run', 'unknown', `${head.context !== null ? `The page's HTML sets it at tag ${head.context + 1} of the head, below DY's scripts` : "The page's HTML doesn't set it above DY's scripts"}, and a HAR can't show whether another script set it sooner.`),
+  );
+  const OWN = 'Set by the page, not OTHER from DY';
+  const other = views.find((v) => v.ctx?.type === 'OTHER');
+  out.push(
+    !views.length
+      ? check('context.own', OWN, 'unknown', 'DY got no page view on this page load in the HAR.')
+      : other
+        ? check('context.own', OWN, 'unknown', `The page view at ${formatOffset(other.at)} carried OTHER: the page may have set it, or DY used it because it found no context. A HAR can't tell which.`)
+        : check('context.own', OWN, 'ok', `${views.length === 1 ? 'The page view' : `All ${views.length} page views`} carried ${list([...new Set(views.map((v) => ctxText(v.ctx)))])}, never OTHER.`),
+  );
+  const STEADY = "Doesn't switch while the page loads, or several times at once";
+  const close = views.findIndex((v, i) => i > 0 && v.e.t - views[i - 1].e.t <= BURST_MS);
+  const story = views.map((v) => `${ctxText(v.ctx)} at ${formatOffset(v.at)}`).join(', then ');
+  out.push(
+    views.length <= 1
+      ? check('context.steady', STEADY, views.length ? 'ok' : 'unknown', views.length ? 'One page view on this page load.' : 'DY got no page view on this page load in the HAR.')
+      : close > 0
+        ? check('context.steady', STEADY, 'unknown', `DY got ${views.length} page views: ${story}. Two came within ${formatGap(views[close].e.t - views[close - 1].e.t)}, and a HAR doesn't show whether a click came between.`)
+        : check('context.steady', STEADY, 'ok', `${story}: DY counts each change as a page view.`),
+  );
+  return out;
+}
+
 function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
   const watched = notesOf(group.entries, 'start').length > 0;
-  if (!watched) return [check('context.before', 'Set before the scripts run', 'unknown', "The watcher wasn't running when this page loaded.")];
+  if (!watched && isHarLoad(group)) return harTimingChecks(group);
+  if (!watched) return [check('context.before', 'Set before the scripts run', 'unknown', unwatchedText(group))];
   const dynamic = scriptRanAt(group, 'api_dynamic.js');
   const ran = dynamic ?? scriptRanAt(group, 'api_static.js');
   const file = dynamic !== null ? 'api_dynamic.js' : 'api_static.js';
@@ -327,7 +367,9 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
 
   // Each page view should carry a context the page set: anything else came from somewhere else.
   const set = moments.filter((m) => m.source !== 'dy');
-  if (set.length && views.length && notesOf(group.entries, 'start').length) {
+  if (isHarLoad(group) && views.length && !notesOf(group.entries, 'start').length) {
+    out.push(check('context.received', 'DY received the context the page set', 'unknown', `DY received ${list([...new Set(views.map((v) => ctxText(v.ctx)))])}. ${HAR_ONLY} So what the page set isn't known.`));
+  } else if (set.length && views.length && notesOf(group.entries, 'start').length) {
     const RECEIVED = 'DY received the context the page set';
     const { rel } = clockOf(group);
     const odd = views.filter((x) => x.ctx && !set.some((m) => sameCtx(m.ctx, x.ctx)));
@@ -464,7 +506,7 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
   if (moves.length) {
     const SPA = 'Changes with the URL';
     const { rel } = clockOf(group);
-    const end = Math.max(...group.entries.map((e) => e.t));
+    const end = group.entries.reduce((m, e) => Math.max(m, e.t), -Infinity);
     let inTime = 0;
     const late: Array<{ t: number; path: string; lag: number | null; to: Ctx | null }> = [];
     for (const [i, m] of moves.entries()) {

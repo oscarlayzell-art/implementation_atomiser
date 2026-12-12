@@ -75,7 +75,7 @@ export interface SetupReport {
   checks: Check[];
 }
 
-interface HeadMap {
+export interface HeadMap {
   count: number;
   dy: Array<{ src: string; index: number }>;
   links: Array<{ rel: string; href: string; index: number }>;
@@ -167,6 +167,38 @@ export function clockOf(group: PageGroup): { t0: number; rel: (t: number) => num
 /** A page load the watcher saw start: not one Chrome replaced before the page arrived. */
 export function isFullLoad(group: PageGroup): boolean {
   return !!group.page && notesOf(group.entries, 'start').length > 0;
+}
+
+/** A page load read from a HAR file: every request it made is known, nothing that ran inside the page. */
+export function isHarLoad(group: PageGroup | null | undefined): boolean {
+  return group?.page?.from === 'har' && !group.page.speculative;
+}
+
+/** A page load whose requests are all in the log: one the watcher saw start, or one from a HAR file. */
+export function isKnownLoad(group: PageGroup): boolean {
+  return isFullLoad(group) || isHarLoad(group);
+}
+
+/** The log was built from a HAR file: its pages are known from their requests only. */
+export function isHarLog(log: LogEntry[]): boolean {
+  return log.some((e) => (e.k === 'page' && e.from === 'har') || (e.k === 'cookie-change' && e.cause === 'har'));
+}
+
+/** Said wherever a check needs what ran inside the page, on a load read from a HAR file. */
+export const HAR_ONLY = 'A HAR file holds the network requests only, not what ran inside the page.';
+/** Said when a HAR was saved without the page's HTML, which the snippet checks read instead. */
+export const HAR_NO_HTML = 'This HAR has no copy of the page’s HTML, which these checks read instead of the page.';
+
+/** Why a check that needs the page watched can't tell on this load. */
+export function unwatchedText(group: PageGroup | null | undefined): string {
+  return isHarLoad(group) ? HAR_ONLY : "The watcher wasn't running when this page loaded.";
+}
+
+/** The head of a HAR load's page as its HTML had it, when the HAR kept the HTML. */
+export function htmlHeadOf(group: PageGroup): HeadMap | null {
+  if (!isHarLoad(group)) return null;
+  const n = notesOf(group.entries, 'dom-ready').find((x) => dataOf(x.data).html === true);
+  return n ? (dataOf(n.data).head as HeadMap) : null;
 }
 
 /** The page load to show: the newest one the watcher saw start, else the newest of all. */
@@ -283,6 +315,9 @@ export function setupReport(group: PageGroup): SetupReport {
   const entries = group.entries;
   const start = notesOf(entries, 'start')[0];
   const watched = !!start;
+  // A page read from a HAR: its requests are all known, and its HTML when the HAR kept it.
+  const har = isHarLoad(group);
+  const html = har ? htmlHeadOf(group) : null;
   const { rel, timeOrigin } = clockOf(group);
   const pageUrl = group.page?.url ?? start?.url ?? '';
 
@@ -334,6 +369,16 @@ export function setupReport(group: PageGroup): SetupReport {
       ran: ranNote ? rel(ranNote.t) : null,
       runs: notesOf(entries, 'script-load').filter((n) => of(n, 'src')).length,
     });
+  }
+  // A script the page requested though its HTML had no tag for it: another script added the tag.
+  if (html) {
+    for (const s of scripts) {
+      if (s.addedBy !== undefined) continue;
+      const by: Adder = { label: 'by another script', inline: false, manager: null };
+      s.addedBy = by;
+      s.copies = [by];
+      s.runsAsync = true;
+    }
   }
   const dynamic = scripts.find((s) => s.file === 'api_dynamic.js') ?? null;
   const firstRun = scripts.map((s) => s.ran ?? s.end).filter((n): n is number => n !== null).sort((a, b) => a - b)[0] ?? null;
@@ -389,10 +434,12 @@ export function setupReport(group: PageGroup): SetupReport {
   const missing = SCRIPT_FILES.filter((f) => !found.includes(f));
   const loadNote = notesOf(entries, 'load').at(-1);
   const FOUND = 'Both DY scripts are on the page';
-  if (!watched && !scripts.length) {
+  if (har && !scripts.length) {
+    checks.push(check('setup.found', FOUND, 'differs', "The page didn't ask for api_dynamic.js or api_static.js in this HAR.", FIX_MISSING));
+  } else if (!watched && !scripts.length) {
     checks.push(check('setup.found', FOUND, 'unknown', "The watcher wasn't running when this page loaded. Reload the page."));
   } else if (missing.length) {
-    const done = !!loadNote || scripts.length > 0;
+    const done = !!loadNote || scripts.length > 0 || har;
     checks.push(done
       ? check('setup.found', FOUND, 'differs', `${list(missing)} ${missing.length > 1 ? "weren't" : "wasn't"} on this page.`, FIX_MISSING)
       : check('setup.found', FOUND, 'unknown', 'Not seen yet. The page is still loading.'));
@@ -422,15 +469,15 @@ export function setupReport(group: PageGroup): SetupReport {
       inBody.length
         ? check('setup.head', HEAD, 'differs', `${list(inBody.map((s) => s.file))} ${inBody.length > 1 ? 'are' : 'is'} in the body.`, FIX_ORDER)
         : scripts.some((s) => s.inHead === null)
-          ? check('setup.head', HEAD, 'unknown', "The watcher didn't see the tags on this page.")
+          ? check('setup.head', HEAD, 'unknown', !har ? "The watcher didn't see the tags on this page." : html ? "Another script added the tags, and a HAR doesn't show where it put them." : HAR_NO_HTML)
           : check('setup.head', HEAD, 'ok', position ? (position.count ? `${position.label}: tag ${position.index} of ${position.count}.` : `${position.label}.`) : 'Both are in the head.'),
     );
 
     const PLAIN = 'Plain script tags, not async or defer';
     const loose = scripts.filter((s) => s.attrs.length || s.runsAsync);
     checks.push(
-      scripts.every((s) => s.inHead === null)
-        ? check('setup.plain', PLAIN, 'unknown', "The watcher didn't see the tags on this page.")
+      scripts.every((s) => s.inHead === null && !s.runsAsync)
+        ? check('setup.plain', PLAIN, 'unknown', har ? HAR_NO_HTML : "The watcher didn't see the tags on this page.")
         : loose.length
           ? check('setup.plain', PLAIN, 'differs', looseText(loose), 'Load them as plain script tags')
           : check('setup.plain', PLAIN, 'ok', scripts.length > 1 ? 'Both are plain script tags.' : 'A plain script tag.'),
@@ -446,7 +493,7 @@ export function setupReport(group: PageGroup): SetupReport {
       outside.length
         ? check('setup.own-code', OWN, 'differs', `${addedText(outside)}.`, "Move the snippet into the site's <head>")
         : scripts.some((s) => s.addedBy === undefined)
-          ? check('setup.own-code', OWN, 'unknown', "This log doesn't record who added the tags. Builds from 0.1.0 do.")
+          ? check('setup.own-code', OWN, 'unknown', har ? HAR_NO_HTML : "This log doesn't record who added the tags. Builds from 0.1.0 do.")
           : inlineAdder
             ? check('setup.own-code', OWN, 'ok', `${scripts.length > 1 ? 'Both tags were' : 'The tag was'} added ${inlineAdder.label}, in the page's HTML.`)
             : check('setup.own-code', OWN, 'ok', scripts.length > 1 ? "Both tags are in the page's HTML." : "The tag is in the page's HTML."),
@@ -482,8 +529,8 @@ export function setupReport(group: PageGroup): SetupReport {
       ? head.links.filter((l) => l.rel.includes('preconnect') && l.index > firstScriptIndex).map((l) => hostText(l.href))
       : [];
     checks.push(
-      !watched
-        ? check('setup.preconnect', PRE, 'unknown', "The watcher wasn't running when this page loaded.")
+      !watched && !html
+        ? check('setup.preconnect', PRE, 'unknown', har ? HAR_NO_HTML : "The watcher wasn't running when this page loaded.")
         : absent.length
           ? check('setup.preconnect', PRE, 'differs', `No preconnect for ${list(absent)}, so the first connection to DY starts later.`,
             `Add preconnects for cdn, st and rcom${region === 'EU' ? ', with the -eu hosts for an EU section' : ''}`)
@@ -493,7 +540,19 @@ export function setupReport(group: PageGroup): SetupReport {
     );
   }
 
-  if (dynamic) {
+  if (dynamic && har) {
+    // From the HTML alone: an inline script that sets the context, above DY's script tags.
+    const CTX = 'Context set before the scripts run';
+    const first = html && mainTags.length ? Math.min(...mainTags.map((x) => x.index)) : null;
+    const at = html?.context ?? null;
+    checks.push(
+      !html
+        ? check('setup.context-first', CTX, 'unknown', HAR_NO_HTML)
+        : at !== null && first !== null && at < first
+          ? check('setup.context-first', CTX, 'ok', `An inline script sets it in the page's HTML, at tag ${at + 1} of the head, above DY's scripts at tag ${first + 1}.`)
+          : check('setup.context-first', CTX, 'unknown', `${at !== null ? `The page's HTML sets it at tag ${at + 1} of the head, below DY's scripts` : "The page's HTML doesn't set it above DY's scripts"}, and a HAR can't show whether another script set it sooner.`),
+    );
+  } else if (dynamic) {
     const CTX = 'Context set before the scripts run';
     const ranAt = dynamic.ran ?? firstRun;
     const ctxAt = context ? rel(context.t) : null;
@@ -514,7 +573,9 @@ export function setupReport(group: PageGroup): SetupReport {
   // again a second after each script ran. A tag manager can add the scripts after the load event, so
   // a look at load can come before they could exist.
   const looks = [...notesOf(entries, 'load'), ...notesOf(entries, 'objects')].sort((a, b) => a.t - b.t);
-  if (looks.length) {
+  if (har && scripts.length) {
+    checks.push(check('setup.objects', 'DY and DYO are on the page', 'unknown', HAR_ONLY));
+  } else if (looks.length) {
     const OBJ = 'DY and DYO are on the page';
     const runs = scripts.map((s) => s.ran).filter((n): n is number => n !== null);
     const lastRun = runs.length ? Math.max(...runs) : null;
@@ -538,7 +599,7 @@ export function setupReport(group: PageGroup): SetupReport {
   }
 
   const installed: SetupReport['installed'] = !watched && !scripts.length
-    ? 'unknown'
+    ? har ? 'no' : 'unknown'
     : scripts.length === 2 && scripts.every((s) => s.loaded)
       ? 'yes'
       : scripts.some((s) => s.loaded)

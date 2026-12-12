@@ -7,7 +7,7 @@
 import { groupByPage, sentFromUrl, type DyRequestEntry, type LogEntry, type PageGroup } from '../shared/log.ts';
 import { formatGap, formatOffset } from '../shared/text.ts';
 import { formatChecks } from './context.ts';
-import { clockOf, isFullLoad, notesOf } from './setup.ts';
+import { clockOf, isFullLoad, isHarLoad, notesOf } from './setup.ts';
 import { BURST_MS, burstsOf, clickedBetween, ctxData, ctxList, FIX_BURST, ctxMoments, ctxShort, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type EventOrder, type PageView } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
@@ -350,10 +350,14 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   // The last page view of the page load before, to spot a page that loaded itself again at once.
   let before: { view: PageView; group: PageGroup } | null = null;
 
+  // A HAR's last page load: the file may end before its page view was sent.
+  const lastHar = groups.filter(isHarLoad).at(-1) ?? null;
   for (const group of groups) {
     const dpx = group.entries.filter(isDpx);
     const uia = group.entries.filter(isUia);
     if (!group.page && !dpx.length && !uia.length) continue;
+    // Read from a HAR: requests only, so clicks between page views aren't known.
+    const har = isHarLoad(group);
     const { rel } = clockOf(group);
     const moments = ctxMoments(group);
     const views = pageViews(group);
@@ -388,8 +392,11 @@ export function eventsReport(log: LogEntry[]): EventsReport {
       }
       if (burst) {
         const span = burst.run.at(-1)!.e.t - burst.run[0].e.t;
-        checks.push(check('event.burst', 'One page view at a time', 'differs',
-          `Sent ${formatGap(v.e.t - burst.prev.e.t)} after the page view before it (${ctxShort(burst.prev.ctx)}), with no click between: one of ${burst.run.length} page views in ${formatGap(span)}. DY counts each one.`, FIX_BURST));
+        checks.push(har
+          ? check('event.burst', 'One page view at a time', 'unknown',
+            `Sent ${formatGap(v.e.t - burst.prev.e.t)} after the page view before it (${ctxShort(burst.prev.ctx)}): one of ${burst.run.length} page views in ${formatGap(span)}. A HAR doesn’t show clicks, so whether the visitor clicked between them isn’t known. With no click between, DY counts each one.`, FIX_BURST)
+          : check('event.burst', 'One page view at a time', 'differs',
+            `Sent ${formatGap(v.e.t - burst.prev.e.t)} after the page view before it (${ctxShort(burst.prev.ctx)}), with no click between: one of ${burst.run.length} page views in ${formatGap(span)}. DY counts each one.`, FIX_BURST));
       }
       const props = ctx ? keyRows(ctx.raw) : [];
       if (ctx) {
@@ -478,9 +485,11 @@ export function eventsReport(log: LogEntry[]): EventsReport {
     // Page views on this load: one per context the load had, as DY counts a page view per change.
     const loadChecks: Check[] = [];
     const watched = isFullLoad(group);
-    const ranDy = uia.length > 0 || notesOf(group.entries, 'script-load').some((n) => /\/api_(dynamic|static)\.js/.test(String(dataOf(n.data).src ?? '')));
+    // A HAR has no script-load notes: its successful request for DY's script stands in.
+    const ranDy = uia.length > 0 || notesOf(group.entries, 'script-load').some((n) => /\/api_(dynamic|static)\.js/.test(String(dataOf(n.data).src ?? ''))) ||
+      (har && group.entries.some((e) => e.k === 'dy' && /\/api_(dynamic|static)\.js/.test(e.path) && !e.error && (e.status === undefined || e.status < 400)));
     // A page request Chrome replaced before it loaded has no page views of its own.
-    if (group.page && ranDy && (watched || uia.length)) {
+    if (group.page && ranDy && (watched || har || uia.length)) {
       const VIEWS = 'One page view per page load and context change, never several at once';
       const expected = Math.max(1, moments.length);
       const odd = views.filter((x) => x.ctx && moments.length && !moments.some((m) => sameCtx(m.ctx, x.ctx)));
@@ -501,8 +510,12 @@ export function eventsReport(log: LogEntry[]): EventsReport {
           : burstText,
       ].filter(Boolean);
       const fixes = [reload ? FIX_RELOAD : '', tooMany ? FIX_VIEWS : burst ? FIX_BURST : ''].filter(Boolean);
-      loadChecks.push(!uia.length
+      loadChecks.push(!uia.length && har && group === lastHar
+        ? check('event.views', VIEWS, 'unknown', 'No uia page view on this page load, but it’s the last in the HAR, which may end before DY sent one.')
+        : !uia.length
         ? check('event.views', VIEWS, 'differs', 'No uia page view on this page load.', FIX_VIEWS)
+        : har && burst && !reload && !tooMany
+          ? check('event.views', VIEWS, 'unknown', `${burstText.replace(', with no click between them', '')} A HAR doesn’t show clicks, so whether the visitor clicked between them isn’t known.`, FIX_BURST)
         : parts.length
           ? check('event.views', VIEWS, 'differs', parts.join(' '), fixes.join('. '))
           : check('event.views', VIEWS, 'ok', watched ? `${plural(uia.length, 'page view')}, ${uia.length === 1 ? 'for one context' : `one for each of ${expected} contexts`}.` : `${plural(uia.length, 'page view')}.`));

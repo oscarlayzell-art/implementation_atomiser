@@ -6,7 +6,8 @@ import type { Answer, Body, DashboardReport } from '../checks/dashboard.ts';
 import type { CheckStatus } from '../checks/types.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { formatMs } from '../shared/text.ts';
-import { ExternalIcon, Led, MaskButton, StatusIcon, useMask, type LedKind, type PageId } from './parts.tsx';
+import { stampOf } from '../checks/notes.ts';
+import { ExternalIcon, FileIcon, Led, MaskButton, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
 import { pathOf } from './view.ts';
 
 const LED: Record<CheckStatus, LedKind> = { ok: 'ok', differs: 'differs', unknown: 'none', na: 'none' };
@@ -89,6 +90,7 @@ export function DashboardPage(props: {
 }) {
   const { d, now } = props;
   const mask = useMask();
+  const file = useFile();
   const path = d.url ? pathOf(d.url) : null;
   return (
     <>
@@ -101,7 +103,14 @@ export function DashboardPage(props: {
             <h1>{props.site ?? 'This tab'}</h1>
             {path && <span title={path}>{mask.text(path)}</span>}
           </div>
-          <span class="dsi-live">Live</span>
+          {file ? (
+            <span class="file-pill" title={file.name}>
+              <FileIcon size={12} />
+              {file.summary.kind === 'har' ? 'HAR' : 'Log'}
+            </span>
+          ) : (
+            <span class="dsi-live">Live</span>
+          )}
           <MaskButton on={props.masked} onToggle={props.onMask} />
         </div>
         <div class="facts">
@@ -122,7 +131,7 @@ export function DashboardPage(props: {
           )}
           {d.loadedAt !== null && (
             <span class="dsi-fact">
-              loaded <b>{ago(now - d.loadedAt)}</b>
+              loaded <b>{file ? stampOf(d.loadedAt) : ago(now - d.loadedAt)}</b>
             </span>
           )}
           <span class="dsi-fact">
@@ -139,7 +148,7 @@ export function DashboardPage(props: {
             {d.context ? (
               <>
                 <span class="tile-value dsi-mono tile-line">
-                  {d.context.at !== null ? formatMs(d.context.at) : 'by DY'}
+                  {d.context.at !== null ? formatMs(d.context.at) : d.context.inHtml ? 'in the HTML' : 'by DY'}
                   {d.context.status !== 'unknown' && <StatusIcon status={d.context.status} size={14} />}
                 </span>
                 <span class="tile-sub">{d.context.text}</span>
@@ -160,7 +169,8 @@ export function DashboardPage(props: {
           </div>
           <div class="tile">
             <span class="count-value dsi-mono">{d.counts.errors}</span>
-            <span class="tile-sub">DY {d.counts.errors === 1 ? 'error' : 'errors'}</span>
+            {/* A HAR has no console: its count is of failed requests only. */}
+            <span class="tile-sub">{file?.summary.kind === 'har' ? `failed ${d.counts.errors === 1 ? 'request' : 'requests'}` : `DY ${d.counts.errors === 1 ? 'error' : 'errors'}`}</span>
           </div>
         </div>
       </header>
@@ -203,7 +213,26 @@ export function DashboardPage(props: {
         </button>
       )}
 
-      <p class="note dash-foot">Watching only. Nothing leaves this browser.</p>
+      {file?.summary.kind === 'har' && (
+        <section class="block" aria-label="Not in a HAR">
+          <div class="block-head">
+            <h2>Not in a HAR</h2>
+            <span class="block-aside">shown as not known</span>
+          </div>
+          <div class="card har-gaps">
+            <p>A HAR holds the network requests only. These checks need what ran inside the page:</p>
+            <ul>
+              <li>Console errors from DY’s scripts</li>
+              <li>DY.userActiveConsent and when it was set</li>
+              <li>The context the page set, where DY received another</li>
+              <li>Which click led to each event</li>
+              <li>DY’s local storage{file.summary.noCookies ? ', and cookies: this file was saved without them' : ''}</li>
+            </ul>
+          </div>
+        </section>
+      )}
+
+      <p class="note dash-foot">{file ? 'Read from the file in this browser. Nothing leaves it.' : 'Watching only. Nothing leaves this browser.'}</p>
     </>
   );
 }

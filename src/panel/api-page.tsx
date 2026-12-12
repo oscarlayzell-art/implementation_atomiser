@@ -7,7 +7,7 @@ import { apiReport, idTail, returnedText, type ApiCall, type ApiLoad, type ApiRe
 import type { LogEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { lifeLabel, sizeLabel } from '../shared/text.ts';
-import { CheckRow, PageHeader, StatusIcon, useMask, type PageId } from './parts.tsx';
+import { CheckRow, loadsWord, PageHeader, StatusIcon, useFile, useMask, type PageId } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
 const SETUP_SHORT: Record<ApiLoad['setup'], string> = {
@@ -23,10 +23,11 @@ export function ApiPage({ log, report, onNavigate }: { log: LogEntry[]; report?:
   const latest = r.loads.at(-1);
   const host = latest?.url ? hostOf(latest.url) : null;
   const watched = r.loads.filter((l) => l.full).length;
+  const file = useFile();
   const loads = r.loads.filter((l) => l.calls.length || l.checks.length || l.server.length || l.clicks.length).reverse();
   return (
     <>
-      <PageHeader title="API calls" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} watched` : null}>
+      <PageHeader title="API calls" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} ${loadsWord(file)}` : null}>
         Experience API calls made from the browser, with what was sent and what came back.
       </PageHeader>
 
@@ -76,7 +77,7 @@ export function ApiPage({ log, report, onNavigate }: { log: LogEntry[]; report?:
       {loads.length ? (
         loads.map((l) => <LoadCalls key={l.index} load={l} />)
       ) : (
-        <p class="empty">No Experience API call from the browser in this tab yet.</p>
+        <p class="empty">{file ? 'No Experience API call from the browser in this file.' : 'No Experience API call from the browser in this tab yet.'}</p>
       )}
     </>
   );

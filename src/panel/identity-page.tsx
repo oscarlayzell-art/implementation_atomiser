@@ -11,20 +11,21 @@ export function IdentityPage(props: { log: LogEntry[]; report?: IdentityReport; 
   const { masked } = props;
   const show = (v: string) => (masked ? maskId(v) : v);
   const story = consentStory(r.consent.steps);
+  const before = r.har ? 'set before the HAR began' : 'set before watching began';
   return (
     <>
       <PageHeader
         title="Identity"
-        where={r.site ? `${r.site} · ${r.loads} page load${r.loads === 1 ? '' : 's'} watched` : null}
+        where={r.site ? `${r.site} · ${r.loads} page load${r.loads === 1 ? '' : 's'} ${r.har ? 'in this HAR' : 'watched'}` : null}
         aside={<MaskButton on={masked} onToggle={props.onMask} withText />}
       >
         How DY recognises this visitor, and whether the site's server keeps that ID alive.
       </PageHeader>
 
       <section class="block ids" aria-label="The two IDs">
-        <IdCard name="_dyid" who={r.dyidBy ?? (r.dyid ? 'set before watching began' : null)} cookie={r.dyid} local={r.local._dyid} now={r.now} show={show} />
+        <IdCard name="_dyid" who={r.dyidBy ?? (r.dyid ? before : null)} cookie={r.dyid} local={r.local._dyid} now={r.now} show={show} />
         <Connector r={r} />
-        <IdCard name="_dyid_server" who={r.dyidServerBy ?? (r.dyidServer ? 'set before watching began' : null)} cookie={r.dyidServer} local={r.local._dyid_server} now={r.now} show={show} maxAge={lastMaxAge(r)} />
+        <IdCard name="_dyid_server" who={r.dyidServerBy ?? (r.dyidServer ? before : null)} cookie={r.dyidServer} local={r.local._dyid_server} now={r.now} show={show} maxAge={lastMaxAge(r)} />
       </section>
 
       <Section title="_dyid_server checks">
@@ -52,9 +53,17 @@ export function IdentityPage(props: { log: LogEntry[]; report?: IdentityReport; 
         <div class="card consent">
           <div class="consent-head">
             <Led kind={!r.consent.used ? 'none' : r.consent.checks.some((c) => c.status === 'differs') ? 'differs' : 'ok'} />
-            <span>{r.consent.used ? 'Active cookie consent is in use' : "Active cookie consent isn't used on this site"}</span>
+            <span>{r.har ? 'A HAR can’t show active cookie consent' : r.consent.used ? 'Active cookie consent is in use' : "Active cookie consent isn't used on this site"}</span>
           </div>
-          {r.consent.used ? (
+          {r.har ? (
+            <ul class="consent-checks">
+              {r.consent.checks.map((c) => (
+                <li key={c.id}>
+                  <CheckResult c={c} />
+                </li>
+              ))}
+            </ul>
+          ) : r.consent.used ? (
             <>
               <span class="dsi-mono code-line">
                 DY.userActiveConsent = {jsLike(r.consent.value)}
@@ -98,8 +107,9 @@ export function IdentityPage(props: { log: LogEntry[]; report?: IdentityReport; 
             </tbody>
           </table>
         ) : (
-          <p class="note">None seen yet.</p>
+          <p class="note">{r.har ? 'No other DY cookies in this HAR.' : 'None seen yet.'}</p>
         )}
+        {r.har && <p class="note">Local and session storage aren’t in a HAR.</p>}
       </Section>
     </>
   );
@@ -139,7 +149,7 @@ function IdCard(props: { name: string; who: string | null; cookie: IdCookie | nu
       </div>
     );
   }
-  const left = cookie.expires === null ? 'Session cookie' : `${lifeLabel(cookie.expires - props.now)} left`;
+  const left = cookie.unknown ? 'Expiry not in the HAR' : cookie.expires === null ? 'Session cookie' : `${lifeLabel(cookie.expires - props.now)} left`;
   return (
     <div class="card id-card">
       <div class="id-head">

@@ -106,19 +106,32 @@ export function rowFindings(row: EventRow): Check[] {
 export function findingsOf(r: Reports): Finding[] {
   const out: Finding[] = [];
   const seen = new Set<string>();
+  for (const f of checksOf(r, (c) => c.status === 'differs')) {
+    if (seen.has(f.key)) continue;
+    seen.add(f.key);
+    out.push(f);
+  }
+  return out;
+}
+
+/**
+ * Every check the pages show, with the page it is on and its finding key. Event rows add their
+ * properties as checks, but only those that differ (the rest aren't checks of their own).
+ */
+export function checksOf(r: Reports, keep: (c: Check) => boolean = () => true): Finding[] {
+  const out: Finding[] = [];
   const add = (page: FindingPage, key: string, c: Check) => {
-    if (c.status !== 'differs') return;
-    const k = `${page}:${key}`;
-    if (seen.has(k)) return;
-    seen.add(k);
-    out.push({ page, key: k, check: c });
+    if (keep(c)) out.push({ page, key: `${page}:${key}`, check: c });
   };
   for (const c of r.setup?.checks ?? []) add('setup', c.id, c);
   for (const c of [...r.context.timing, ...r.context.format, ...r.context.signals]) add('context', c.id, c);
   for (const c of r.events.checks) add('events', c.id, c);
   for (const g of r.events.groups) {
     for (const c of g.checks) add('events', c.id, c);
-    for (const row of g.rows) for (const c of rowFindings(row)) add('events', `${c.label}:${c.detail.replace(/^Sent .*?: /, '')}`, c);
+    for (const row of g.rows) {
+      for (const c of rowFindings(row)) add('events', `${c.label}:${c.detail.replace(/^Sent .*?: /, '')}`, c);
+      for (const c of row.checks) if (c.status !== 'differs') add('events', `${row.label ?? row.name}: ${c.label}`, { ...c, label: `${row.label ?? row.name}: ${c.label}` });
+    }
   }
   for (const c of r.api.checks) add('api', c.id, c);
   for (const l of r.api.loads) for (const c of l.checks) add('api', c.id, c);

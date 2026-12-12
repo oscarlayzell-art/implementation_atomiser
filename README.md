@@ -2,7 +2,10 @@
 
 A Chrome side panel for Dynamic Yield TAMs that shows how DY runs on a customer site.
 
-This is milestone 5: **Re-check**, which records your browsing on a site, replays it later in a
+This is 0.6.0, the first of phase 2: **Open** a customer's HAR (or a log the Atomiser saved) in
+the panel, so every page reads a site you can't browse yourself; see
+[Opening a HAR or a saved log](#opening-a-har-or-a-saved-log). It comes on top of milestone 5:
+**Re-check**, which records your browsing on a site, replays it later in a
 window of its own (a quick check of pages, or a full check with Add to Cart and the site's test
 login) and shows only what changed since the good run; with **New visitor**, which clears the
 site's cookies and storage. It comes on top of the **Home** dashboard, the go-live **QA** journey,
@@ -28,8 +31,8 @@ To update, replace the folder's files and click the reload arrow on the extensio
 
 ## The pages
 
-The rail on the left appears once the panel is watching a page. A green dot on the logo means it
-is watching. A violet dot on a page's icon counts the checks there that differ and that you
+The rail on the left appears once the panel is watching a page, or reading a file. A green dot on
+the logo means it is watching; a file badge, that it is reading a file. A violet dot on a page's icon counts the checks there that differ and that you
 haven't opened yet; the toolbar icon shows their total for the tab. A dot says where to look, not
 how bad it is: it clears when you open the page, and comes back for a new finding (a new error,
 say), not for the same one again. The eye at the foot of the rail masks IDs (below).
@@ -330,6 +333,44 @@ with the page's clock as it leaves, the background compares that with its own on
 panel puts each page document's notes on the browser's clock with one shift per document (so the
 gaps between its own notes stay exact). Exported logs keep the notes as stored, with that reading.
 
+## Opening a HAR or a saved log
+
+For a site you can't browse yourself (a customer's staging site behind their VPN, say), ask for a
+HAR. **Open**, at the foot of the rail, reads one; so does dropping the file anywhere on the panel,
+and, before any site is open, **Choose a file** on the panel's first card. The file then stands in
+for the tab on every page, under a banner with its name, who saved it, when, its page loads and
+DY requests, until **Close** brings the tab back. Re-check leaves the rail while a file is open: it
+needs the live site.
+
+Recording a HAR in Chrome:
+
+1. Open DevTools on the **Network** tab before loading the site, and tick **Preserve log**.
+2. Walk the journey: home, a category, a product, add to cart.
+3. Click **Export HAR**. Chrome leaves cookies out of a HAR unless **Allow to generate HAR with
+   sensitive data** is on (DevTools settings, Preferences, Network), and then **Export HAR (with
+   sensitive data)** saves them. The Identity checks need them. That file holds the visitor's
+   cookies, so ask for one from a test account or an incognito window.
+
+What a HAR can and can't show. A HAR holds the network requests only, so checks that need what ran
+inside the page say **not known** for a file, and never contradict what watching the same browsing
+shows (`test/smoke/har-compare.mjs` checks that on the stand-in shop, with and without cookies):
+
+- Read from the HAR: the page's HTML (DY's script tags, the head's layout, an inline
+  `DY.recommendationContext` and its place above the scripts, a Content Security Policy in a
+  `<meta>` tag), DY's requests and their bodies, the answers to API calls (when the HAR kept
+  content), `Set-Cookie` and `Cookie` headers, response headers such as the CSP, and DY IDs the
+  server wrote into the page or the site's own JSON answers.
+- Not known from a HAR: console errors, `DY.userActiveConsent`, a context set by a script (only
+  what DY received), which click led to an event (so page views close together aren't called a
+  burst), DY's local and session storage (`dyexps`), and anything about a cookie a request only
+  sent (its expiry, scope and flags come with a `Set-Cookie`).
+- Home says so in a **Not in a HAR** card, and a copied note names the file it came from.
+
+A log the Atomiser saved (**Download log**) opens the same way and reads as it did when watched.
+**Download log** on a file's Log page saves it in the Atomiser's own format (with the file it came
+from), which is smaller than the HAR and easier to hand to other tools. Files up to 200 MB open;
+the file stays in the panel only, never stored, and closing the panel drops it.
+
 ## What it reads, and where that goes
 
 - **Requests to DY's hosts:** URL, query, body, status, timing and any `Set-Cookie`, from Chrome's
@@ -384,7 +425,8 @@ recording (page addresses without sign-in, session or tracking parameters; click
 selector, tag, label and naming attributes), the site's test login, and the last six runs with
 the good runs (shapes and check results, never the log). None of it is synced or exported.
 
-It never calls DY or any other API itself. The log lives in Chrome's session storage for that tab,
+It never calls DY or any other API itself. An opened HAR or log is read in the panel and kept
+nowhere else. The log lives in Chrome's session storage for that tab,
 and is cleared when the tab closes or Chrome quits. **Copy log** and **Download log** write JSON
 on your own machine only. The export holds DY cookie values and event data from your browsing, so
 treat it like a HAR file.
@@ -424,6 +466,7 @@ npm test           # node --test, no browser needed
 npm run check      # all three
 npm run smoke      # the build in Chrome against a stand-in shop (see below)
 npm run smoke:recheck  # Re-check end to end on another stand-in shop
+npm run smoke:file     # opening a HAR and a saved log in the panel
 ```
 
 - `src/background/` service worker: watches requests and cookies, keeps each tab's log.
@@ -444,6 +487,10 @@ npm run smoke:recheck  # Re-check end to end on another stand-in shop
   bot checks and sold-out wording, in the page), `src/panel/runner.ts` (the run, driven from the
   panel), `src/panel/reset.ts` (New visitor) and `src/panel/recheck-page.tsx`.
   `src/shared/recheck.ts` holds the types and the address helpers.
+- Opening a file: `src/shared/har.ts` turns a HAR (or a saved log) into the same log the watcher
+  builds, with `src/shared/html-head.ts` reading the page's HTML in place of the watcher; the
+  checks say what a HAR can't show (`isHarLoad` and `HAR_ONLY` in `src/checks/setup.ts`). The
+  panel's file view is `FileView` in `main.tsx`.
 - `src/shared/dy.ts` holds everything known about DY's hosts and paths, so a change on DY's side
   is a one-file fix. `src/shared/api.ts` reads Experience API requests and answers, and works out
   the control bucket; `hash.ts` is the request fingerprint.
@@ -453,6 +500,12 @@ npm run smoke:recheck  # Re-check end to end on another stand-in shop
   `test/smoke/out/`. It answers DY's hosts itself, so nothing is sent to DY. It needs Playwright
   (`PLAYWRIGHT_DIR`, default the global npm folder) and a Chrome that accepts `--load-extension`
   (`CHROME_PATH`, default `/usr/bin/google-chrome`).
+- `test/smoke/open-file.mjs` opens a HAR of the stand-in shop in the panel (recorded by `run.mjs`
+  with `SMOKE_HAR=<path>` first, unless you pass one), checks the banner, the rail and every page,
+  saves it as an Atomiser log, drops that on the panel, and closes it. `test/smoke/har-compare.mjs
+  <HAR> [--sanitize]` compares the checks read from that HAR with those the watched tab showed
+  (`<HAR>.live.json`, saved beside it); `--sanitize` drops the cookies first, as Chrome's default
+  export does.
 - `test/smoke/recheck.mjs` browses another stand-in shop as a TAM would (cookie banner, a size then
   Add to bag, a search, the cart, a test order, a sign-in), then runs a full check (the good run),
   plants a change and moves the button (only the change is reported; the run pauses and learns

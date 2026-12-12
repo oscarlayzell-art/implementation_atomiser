@@ -6,7 +6,7 @@
 import type { Choice } from '../shared/api.ts';
 import { groupByPage, type DyRequestEntry, type LogEntry } from '../shared/log.ts';
 import { apiReport, type ApiCall, type Bucket } from './api.ts';
-import { isFullLoad } from './setup.ts';
+import { isKnownLoad } from './setup.ts';
 import { pageViews } from './signals.ts';
 import { dataOf } from './types.ts';
 
@@ -219,7 +219,7 @@ export function experiencesReport(log: LogEntry[]): ExperiencesReport {
       index,
       url: group.page?.url ?? '',
       t: group.page?.t ?? group.entries[0]?.t ?? 0,
-      full: isFullLoad(group),
+      full: isKnownLoad(group),
       type: ctx?.type ?? null,
       script: [...served.values()].map(({ counts: _counts, ...x }) => x).sort((a, b) => a.t - b.t),
       choose,

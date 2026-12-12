@@ -51,6 +51,11 @@ export function ErrorsPage({ r }: { r: ErrorsReport }) {
   const earlierErrors = r.errors.filter((x) => !here(x));
   const earlierFailed = r.failed.filter((x) => !here(x));
   const count = errors.filter((x) => x.level === 'error').length + failed.length;
+  // The capsule agrees with the checks: a CSP that blocks DY is broken before a request fails, and
+  // "Nothing broken" needs the console, which a HAR doesn't hold.
+  const cspBlocks = r.checks.some((c) => c.id === 'errors.csp' && c.status === 'differs');
+  const consoleUnknown = r.checks.some((c) => c.id === 'errors.console' && c.status === 'unknown');
+  const summary = r.current === null ? 'Not known yet' : count ? `${count} on this page` : cspBlocks ? 'Blocked by the CSP' : consoleUnknown ? 'No failed requests' : 'Nothing broken';
   const speed = r.speed.find((s) => s.load === r.current) ?? null;
   const url = r.current !== null ? r.loads[r.current]?.url ?? null : null;
   return (
@@ -58,7 +63,7 @@ export function ErrorsPage({ r }: { r: ErrorsReport }) {
       <PageHeader
         title="Errors and speed"
         where={url ? pathOf(url) : null}
-        aside={<Capsule kind={r.current === null ? 'none' : count ? 'differs' : 'ok'}>{r.current === null ? 'Not known yet' : count ? `${count} on this page` : 'Nothing broken'}</Capsule>}
+        aside={<Capsule kind={r.current === null ? 'none' : count || cspBlocks ? 'differs' : 'ok'}>{summary}</Capsule>}
       >
         Errors from DY’s code, DY requests that failed or were blocked, and how long DY took on this page load.
       </PageHeader>

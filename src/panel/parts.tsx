@@ -5,6 +5,8 @@ import { createContext, type ComponentChildren } from 'preact';
 import { useContext, useEffect, useState } from 'preact/hooks';
 import { noteText, type Evidence, type NoteContext } from '../checks/notes.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
+import type { FileSummary } from '../shared/har.ts';
+import type { LogEntry } from '../shared/log.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
 
 export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'recheck' | 'log';
@@ -15,6 +17,42 @@ export const useMask = (): Masker => useContext(MaskContext);
 
 /** What every copied note says about where it came from: the section, the build and the page load. */
 export const NoteBase = createContext<NoteContext>({ sectionId: null, version: '', page: null });
+
+/** A HAR or a saved log the TAM opened: every page reads it instead of the tab. */
+export interface OpenedFile {
+  name: string;
+  bytes: number;
+  summary: FileSummary;
+  /** As read from the file (a saved log as it was exported). */
+  log: LogEntry[];
+}
+
+/** The file open in the panel, or null while it follows the tab. */
+export const FileContext = createContext<OpenedFile | null>(null);
+export const useFile = (): OpenedFile | null => useContext(FileContext);
+
+/** Where the pages' counts come from, in a few words: "watched", or "in this HAR". */
+export function loadsWord(file: OpenedFile | null): string {
+  return !file ? 'watched' : file.summary.kind === 'har' ? 'in this HAR' : 'in this log';
+}
+
+export function FileIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5z" />
+      <path d="M14 3v5h5" />
+    </svg>
+  );
+}
+
+export function OpenIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1" />
+      <path d="M3 7v11a2 2 0 0 0 2 2h13.5a2 2 0 0 0 1.9-1.4L22 12H7.5a2 2 0 0 0-1.9 1.4L3.5 19" />
+    </svg>
+  );
+}
 
 const ICONS: Record<PageId, preact.JSX.Element> = {
   home: (

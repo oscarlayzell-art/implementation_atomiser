@@ -7,7 +7,7 @@ import { classifyDyUrl, type RequestKind } from '../shared/dy.ts';
 import { groupByPage, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { fileOf } from '../shared/text.ts';
 import { blockedBy, dyCspVerdict, missText } from './csp.ts';
-import { clockOf, currentLoad, isFullLoad, scriptFileOf, setupReport } from './setup.ts';
+import { clockOf, currentLoad, HAR_ONLY, isHarLoad, isKnownLoad, scriptFileOf, setupReport } from './setup.ts';
 import { check, dataOf, type Check } from './types.ts';
 
 export const FIX_CONSOLE = 'Open the campaign named in the stack trace';
@@ -287,8 +287,10 @@ function short(text: string, max = 90): string {
 
 export function errorsReport(log: LogEntry[]): ErrorsReport {
   const groups = groupByPage(log);
-  const full = groups.filter(isFullLoad);
+  const full = groups.filter(isKnownLoad);
   const shown = currentLoad(groups);
+  // A page read from a HAR: its requests are known, but not the console or the page's storage.
+  const har = isHarLoad(shown);
   const current = shown ? full.indexOf(shown) : -1;
   const errors: DyError[] = [];
   let failed: FailedRequest[] = [];
@@ -345,6 +347,7 @@ export function errorsReport(log: LogEntry[]): ErrorsReport {
   const hiddenText = hidden ? ` Chrome hid the details of ${plural(hidden, 'error')} from scripts on other hosts, so they can’t be told apart from DY’s.` : '';
   const CONSOLE = 'No errors from DY’s code';
   if (current < 0) checks.push(check('errors.console', CONSOLE, 'unknown', 'No page load watched yet.'));
+  else if (har) checks.push(check('errors.console', CONSOLE, 'unknown', `${HAR_ONLY} The console isn’t in it.`));
   else if (!hereErrors.length) checks.push(check('errors.console', CONSOLE, 'ok', `None on this page load.${hiddenText}`));
   else {
     const first = hereErrors.at(-1)!;
@@ -361,15 +364,23 @@ export function errorsReport(log: LogEntry[]): ErrorsReport {
   }
   const hereFailed = failed.filter(here);
   const FAILED = 'Every DY request went through';
+  // The page's security policy against what DY's docs list (its check comes last).
+  const policies = shown ? policiesOf(shown) : null;
+  const usesApi = log.some((e) => (e.k === 'dy' && isApiUrl(e.url)) || (e.k === 'note' && /^(fetch|xhr)(-error)?$/.test(e.kind) && isApiUrl(String(dataOf(e.data).url ?? ''))));
+  const verdict = shown && policies?.length ? dyCspVerdict(policies, shown.page?.url ?? '', setupReport(shown).region, usesApi) : null;
   if (current < 0) checks.push(check('errors.failed', FAILED, 'unknown', 'No page load watched yet.'));
-  else if (!hereFailed.length) checks.push(check('errors.failed', FAILED, 'ok', 'None failed or was blocked on this page load.'));
+  else if (!hereFailed.length && har && verdict?.misses.length) {
+    // A request the browser blocks before sending it can be left out of a HAR.
+    checks.push(check('errors.failed', FAILED, 'unknown', 'None of DY’s requests in this HAR failed. But the page’s Content Security Policy blocks some of what DY needs (see below), and a HAR can leave out a request the browser blocked before sending it.'));
+  } else if (!hereFailed.length) checks.push(check('errors.failed', FAILED, 'ok', har ? 'None of DY’s requests on this page load failed in this HAR.' : 'None failed or was blocked on this page load.'));
   else {
     const first = hereFailed.at(-1)!;
     const more = hereFailed.length > 1 ? `, and ${plural(hereFailed.length - 1, 'more')}` : '';
     checks.push(check('errors.failed', FAILED, 'differs', `${first.what}: ${first.reason.charAt(0).toLowerCase()}${first.reason.slice(1)}${more}.`, FIX_FAILED_REQUEST));
   }
   const RETRY = 'No engagements waiting to be sent again';
-  if (current < 0 || !lastLook) checks.push(check('errors.retry', RETRY, 'unknown', 'DY’s storage hasn’t been read on this page load yet.'));
+  if (har) checks.push(check('errors.retry', RETRY, 'unknown', `${HAR_ONLY} DY’s local storage isn’t in it.`));
+  else if (current < 0 || !lastLook) checks.push(check('errors.retry', RETRY, 'unknown', 'DY’s storage hasn’t been read on this page load yet.'));
   else if (!retryWatched) checks.push(check('errors.retry', RETRY, 'unknown', 'This log is from a build before 0.4.0, which didn’t read it.'));
   else {
     const waiting = retry.filter((r) => r.items === null ? r.bytes > 2 : r.items > 0);
@@ -388,13 +399,12 @@ export function errorsReport(log: LogEntry[]): ErrorsReport {
 
   // The page's security policy against what DY's docs list.
   const CSP = 'The page’s Content Security Policy allows what DY needs';
-  const policies = shown ? policiesOf(shown) : null;
   if (current < 0 || !shown) checks.push(check('errors.csp', CSP, 'unknown', 'No page load watched yet.'));
   else if (policies === null) checks.push(check('errors.csp', CSP, 'unknown', 'This log is from a build before 0.4.0, which didn’t read the policy.'));
   else if (!policies.length) checks.push(check('errors.csp', CSP, 'ok', 'The page sets no Content Security Policy.'));
   else {
-    const api = log.some((e) => (e.k === 'dy' && isApiUrl(e.url)) || (e.k === 'note' && /^(fetch|xhr)(-error)?$/.test(e.kind) && isApiUrl(String(dataOf(e.data).url ?? ''))));
-    const v = dyCspVerdict(policies, shown.page?.url ?? '', setupReport(shown).region, api);
+    const api = usesApi;
+    const v = verdict!;
     const open = v.open.length ? ` Not judged: ${v.open.join('; ')}.` : '';
     if (v.misses.length) checks.push(check('errors.csp', CSP, 'differs', `${missText(v.misses)}.${open}`, `${FIX_CSP}${api ? FIX_CSP_API : ''}`));
     else if (v.open.length) checks.push(check('errors.csp', CSP, 'unknown', `${v.open.join('; ')}.`, `${FIX_CSP}${api ? FIX_CSP_API : ''}`));

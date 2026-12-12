@@ -1,16 +1,18 @@
 // The side panel. Before watching: allow the site and reload, so the watcher starts before DY's
 // script. While watching: a rail with Home, QA and the check pages (read from the tab's log), then
 // Re-check (replay the TAM's browsing and compare with the good run) and the Log (every DY request,
-// cookie and page note, and the scripted click test).
+// cookie and page note, and the scripted click test). Open, at the foot of the rail (or a file
+// dropped anywhere on the panel), reads a HAR or a saved log instead of the tab, until Close.
 
 import { render, type ComponentChildren } from 'preact';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { dashboardReport } from '../checks/dashboard.ts';
 import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } from '../checks/findings.ts';
 import type { NoteContext } from '../checks/notes.ts';
 import { qaReport, type QaStepId } from '../checks/qa.ts';
 import { goodRun, liveDifferences } from '../checks/recheck.ts';
 import { adminUrl } from '../shared/dy.ts';
+import { MAX_FILE_BYTES, openFile } from '../shared/har.ts';
 import { alignNotes, logKey, qaKey, seenKey, type LogEntry, type PageGroup, type QaState } from '../shared/log.ts';
 import { masker, secretsOf } from '../shared/mask.ts';
 import { runsKey, type SiteRuns } from '../shared/recheck.ts';
@@ -23,7 +25,7 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { MaskButton, MaskContext, NoteBase, PageHeader, RailIcon, useMask, useRemembered, type PageId } from './parts.tsx';
+import { FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, useMask, useRemembered, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { RecheckPage, useStored } from './recheck-page.tsx';
 import { clearSite } from './reset.ts';
@@ -37,6 +39,8 @@ import {
   eventsAfter,
   exportFileName,
   exportText,
+  fileLine,
+  fileWarnings,
   formatOffset,
   groupKey,
   lastUserClick,
@@ -585,7 +589,18 @@ function LogList(props: LogViewProps) {
   );
 }
 
-function Footer(props: { status: string; hasLog: boolean; allowed: boolean | null; site: string | null; onCopy: () => void; onDownload: () => void; onClear: () => void; onRemove: () => void }) {
+function Footer(props: {
+  status: string;
+  hasLog: boolean;
+  allowed: boolean | null;
+  site: string | null;
+  onCopy: () => void;
+  onDownload: () => void;
+  /** Left out for a file: the file isn't the tab's log. */
+  onClear?: () => void;
+  onRemove?: () => void;
+  note?: string;
+}) {
   return (
     <footer class="foot">
       <p class="note status" role="status">
@@ -599,14 +614,16 @@ function Footer(props: { status: string; hasLog: boolean; allowed: boolean | nul
           <button type="button" class="btn" onClick={props.onDownload}>
             Download log
           </button>
-          <button type="button" class="btn" onClick={props.onClear}>
-            Clear log
-          </button>
+          {props.onClear && (
+            <button type="button" class="btn" onClick={props.onClear}>
+              Clear log
+            </button>
+          )}
         </div>
       )}
       <p class="note">
-        Watches only. The log stays in this browser and is cleared when the tab closes.
-        {props.allowed && props.site && (
+        {props.note ?? 'Watches only. The log stays in this browser and is cleared when the tab closes.'}
+        {props.allowed && props.site && props.onRemove && (
           <>
             {' '}
             <button type="button" class="link" onClick={props.onRemove}>
@@ -616,6 +633,441 @@ function Footer(props: { status: string; hasLog: boolean; allowed: boolean | nul
         )}
       </p>
     </footer>
+  );
+}
+
+/** The pages, then Re-check (only for the live site), the Log, and Open at the foot. */
+function Rail(props: {
+  page: PageId;
+  onPage: (p: PageId) => void;
+  unseen: Record<FindingPage, number>;
+  qa: { done: number; total: number } | null;
+  /** The opened file: the logo carries a file badge, and Re-check, which needs the live site, is left out. */
+  file: OpenedFile | null;
+  site: string | null;
+  onOpen: () => void;
+  masked: boolean;
+  onMask: (on: boolean) => void;
+}) {
+  const { page, unseen, qa, file } = props;
+  const watching = `Watching ${props.site ?? 'this tab'}`;
+  return (
+    <nav class="dsi-rail rail" aria-label="Atomiser pages">
+      <div class="rail-inner">
+        <div class="rail-logo">
+          <Logo />
+          {file ? (
+            <span class="logo-file" role="img" aria-label={`Reading ${file.name}`} title={`Reading ${file.name}`}>
+              <FileIcon size={11} />
+            </span>
+          ) : (
+            <span class="live-dot" role="img" aria-label={watching} title={watching} />
+          )}
+        </div>
+        {PAGES.map((p) => {
+          const n = isFindingPage(p.id) ? unseen[p.id] : 0;
+          const qaMark = p.id === 'qa' && qa ? `${qa.done}/${qa.total}` : null;
+          return (
+            <button
+              type="button"
+              key={p.id}
+              class="dsi-rail-item"
+              aria-current={page === p.id ? 'page' : undefined}
+              aria-label={n ? `${p.label}, ${n} new ${n === 1 ? 'finding' : 'findings'}` : qaMark ? `${p.label}, ${qa!.done} of ${qa!.total} steps` : undefined}
+              onClick={() => props.onPage(p.id)}
+            >
+              <span class="rail-icon">
+                <RailIcon id={p.id} />
+                {n > 0 && <span class="rail-dot" aria-hidden="true" />}
+              </span>
+              {qaMark ? <span class="rail-qa dsi-mono">{qaMark}</span> : p.label}
+            </button>
+          );
+        })}
+        <span class="rail-rule" aria-hidden="true" />
+        {!file && (
+          <button
+            type="button"
+            class="dsi-rail-item"
+            aria-current={page === 'recheck' ? 'page' : undefined}
+            aria-label={unseen.recheck ? `Re-check, ${unseen.recheck} new ${unseen.recheck === 1 ? 'difference' : 'differences'} from the good run` : undefined}
+            onClick={() => props.onPage('recheck')}
+          >
+            <span class="rail-icon">
+              <RailIcon id="recheck" />
+              {unseen.recheck > 0 && <span class="rail-dot" aria-hidden="true" />}
+            </span>
+            Re-check
+          </button>
+        )}
+        <button type="button" class="dsi-rail-item" aria-current={page === 'log' ? 'page' : undefined} onClick={() => props.onPage('log')}>
+          <span class="rail-icon">
+            <RailIcon id="log" />
+          </span>
+          Log
+        </button>
+        <button
+          type="button"
+          class="dsi-rail-item rail-open"
+          title={file ? 'Open another HAR or saved log' : 'Open a HAR or a saved log'}
+          aria-label={file ? 'Open another HAR or saved log' : 'Open a HAR or a saved log'}
+          onClick={props.onOpen}
+        >
+          <span class="rail-icon">
+            <OpenIcon />
+          </span>
+          Open
+        </button>
+        <MaskButton on={props.masked} onToggle={props.onMask} class="icon-btn mask-btn rail-mask" />
+      </div>
+    </nav>
+  );
+}
+
+// ---- Opening a file ---------------------------------------------------------------------------
+
+function UploadIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 15V4M7.5 8.5L12 4l4.5 4.5" />
+      <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+function CloseIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}
+
+/** 42 MB, 1.5 MB, 320 KB */
+function sizeOf(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 10) return `${Math.round(mb)} MB`;
+  if (mb >= 1) return `${mb.toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+interface FileProblem {
+  name: string;
+  text: string;
+}
+
+/** Which file every page reads, what it holds and what it leaves out, with Close. */
+function FileBanner({ file, onClose }: { file: OpenedFile; onClose: () => void }) {
+  return (
+    <section class="file-banner" aria-label="Opened file">
+      <div class="file-banner-top">
+        <FileIcon size={16} />
+        <span class="file-name" title={file.name}>
+          {file.name}
+        </span>
+        <button type="button" class="btn file-close" onClick={onClose}>
+          <CloseIcon />
+          Close
+        </button>
+      </div>
+      <span class="file-line">{fileLine(file.summary)}</span>
+      {fileWarnings(file.summary).map((w) => (
+        <span key={w} class="file-warn">
+          {w}
+        </span>
+      ))}
+    </section>
+  );
+}
+
+/** A file that couldn't be opened. */
+function FileNotice({ problem, onDismiss }: { problem: FileProblem; onDismiss: () => void }) {
+  return (
+    <div class="file-notice" role="alert">
+      <p>
+        <b>Couldn’t open {problem.name}.</b> {problem.text}
+      </p>
+      <button type="button" class="icon-btn" aria-label="Dismiss" title="Dismiss" onClick={onDismiss}>
+        <CloseIcon />
+      </button>
+    </div>
+  );
+}
+
+/** While a file is dragged over the panel: it opens wherever it's dropped. */
+function DropOverlay() {
+  return (
+    <div class="drop-overlay" aria-hidden="true">
+      <div class="drop-card">
+        <span class="drop-icon">
+          <UploadIcon size={22} />
+        </span>
+        <b>Drop to open</b>
+        <span>A .har from Chrome, or a log the Atomiser saved</span>
+      </div>
+    </div>
+  );
+}
+
+/** While the file is read and turned into a log (a large HAR takes a few seconds). */
+function ReadingCard({ name, bytes }: { name: string; bytes: number }) {
+  return (
+    <div class="drop-overlay drop-overlay--reading" role="status">
+      <div class="reading-card">
+        <span class="reading-icon">
+          <FileIcon size={16} />
+        </span>
+        <span class="reading-text">
+          <span class="file-name">{name}</span>
+          <span class="muted">Reading {sizeOf(bytes)}…</span>
+          <span class="reading-bar" aria-hidden="true">
+            <i />
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Before any site is open: open a HAR or a saved log instead, and how to record a HAR. */
+function OpenCard({ onChoose, short }: { onChoose: () => void; short?: boolean }) {
+  const choose = (
+    <button type="button" class="btn btn--primary" onClick={onChoose}>
+      <OpenIcon size={16} />
+      Choose a file
+    </button>
+  );
+  return (
+    <section class="state open-card" aria-label="Open a HAR or a saved log">
+      <h2>Or open a HAR or a saved log</h2>
+      <p>For a site you can’t browse yourself. Every page then reads the file instead of a tab.</p>
+      {short ? (
+        <div>{choose}</div>
+      ) : (
+        <>
+          <div class="drop-zone">
+            <span class="drop-icon">
+              <UploadIcon />
+            </span>
+            <b>Drop a file here</b>
+            <span class="muted">A .har from Chrome, or a log the Atomiser saved (.json)</span>
+            {choose}
+          </div>
+          <div class="open-steps">
+            <h3>Recording a HAR</h3>
+            <ol>
+              <li>
+                Open Chrome DevTools on the <b>Network</b> tab before loading the site, and tick <b>Preserve log</b>.
+              </li>
+              <li>Walk the journey: home, a category, a product, add to cart.</li>
+              <li>
+                Click <b>Export HAR</b>. For the Identity checks, first turn on <b>Allow to generate HAR with sensitive data</b> in DevTools’ settings
+                (Preferences, Network), then use <b>Export HAR (with sensitive data)</b>. That file holds the visitor’s cookies: ask for one from a test account or an incognito window.
+              </li>
+            </ol>
+          </div>
+        </>
+      )}
+      <p class="note">The file is read in this browser. Nothing is uploaded.</p>
+    </section>
+  );
+}
+
+/** Files dragged over the panel: true while one is over it. A file dropped anywhere on the panel opens. */
+function useFileDrop(onFiles: (files: File[]) => void): boolean {
+  const [over, setOver] = useState(false);
+  const handler = useRef(onFiles);
+  handler.current = onFiles;
+  useEffect(() => {
+    let depth = 0;
+    const carriesFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+    const enter = (e: DragEvent) => {
+      if (!carriesFiles(e)) return;
+      e.preventDefault();
+      depth++;
+      setOver(true);
+    };
+    const move = (e: DragEvent) => {
+      if (!carriesFiles(e)) return;
+      // Without this, Chrome opens a dropped file in the panel in place of the Atomiser.
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = 'copy';
+    };
+    const leave = (e: DragEvent) => {
+      if (!carriesFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (!depth) setOver(false);
+    };
+    const drop = (e: DragEvent) => {
+      if (!carriesFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setOver(false);
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length) handler.current(files);
+    };
+    window.addEventListener('dragenter', enter);
+    window.addEventListener('dragover', move);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragenter', enter);
+      window.removeEventListener('dragover', move);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('drop', drop);
+    };
+  }, []);
+  return over;
+}
+
+/** Every page, read from an opened HAR or saved log instead of the tab, under a banner with Close. */
+function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => void; notice: ComponentChildren }) {
+  const { file } = props;
+  // A saved log was exported as stored, so its notes are aligned like the tab's. A HAR's are already on one clock.
+  const log = useMemo(() => alignNotes(file.log), [file]);
+  const [page, setPage] = useState<PageId>('home');
+  const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
+  const [filter, setFilter] = useState<Filter>('events');
+  const [openRows, setOpenRows] = useState<Set<string>>(new Set());
+  const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
+  const [status, setStatus] = useState('');
+  const [skipped, setSkipped] = useState<QaStepId[]>([]);
+  // Findings opened, for the dots: kept only while the file is open.
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
+
+  const reports = useMemo(() => reportsOf(log), [log]);
+  const { groups, current } = reports;
+  const latest = groups.length ? groups[groups.length - 1] : null;
+  const dash = useMemo(() => dashboardReport(reports), [reports]);
+  const findings = useMemo(() => findingsOf(reports), [reports]);
+  const unseen = useMemo(() => unseenByPage(findings, seen), [findings, seen]);
+  const secrets = useMemo(() => secretsOf(log), [log]);
+  const mask = useMemo(() => masker(masked, secrets), [masked, secrets]);
+  const site = file.summary.site;
+  const kindWord = file.summary.kind === 'har' ? 'a HAR' : 'a log';
+  const noteBase = useMemo<NoteContext>(
+    () => ({
+      sectionId: dash.sectionId,
+      version: VERSION,
+      page: current?.page ? { url: current.page.url, t: current.page.t } : null,
+      source: `${file.name}, ${kindWord} saved by ${file.summary.savedBy}`,
+    }),
+    [dash.sectionId, current, file, kindWord],
+  );
+  // The whole file is the journey, so the QA steps read it from its first entry.
+  const first = useMemo(() => log.reduce((m, e) => Math.min(m, e.t), Infinity), [log]);
+  const qaRun = useMemo(() => qaReport(log, Number.isFinite(first) ? first : 0, skipped), [log, first, skipped]);
+  // "How long ago" reads from the end of the file, not from today.
+  const now = file.summary.last ?? Date.now();
+
+  useEffect(() => {
+    if (!isFindingPage(page)) return;
+    const fresh = findings.filter((f) => f.page === page && !seen.has(f.key)).map((f) => f.key);
+    if (fresh.length) setSeen(new Set([...seen, ...fresh]));
+  }, [page, findings, seen]);
+
+  useEffect(() => {
+    if (!status) return;
+    const t = setTimeout(() => setStatus(''), 6000);
+    return () => clearTimeout(t);
+  }, [status]);
+
+  const url = current?.page?.url ?? groups.find((g) => g.page)?.page?.url ?? null;
+  const exported = () => exportText(VERSION, url, file.log, new Date(), { kind: file.summary.kind, name: file.name, savedBy: file.summary.savedBy });
+
+  async function copy(): Promise<void> {
+    const ok = await copyText(exported());
+    setStatus(ok ? `Copied ${log.length} entries as JSON.` : 'Copy failed. Use Download instead.');
+  }
+
+  function download(): void {
+    downloadText(exported(), exportFileName(site));
+    setStatus(file.summary.kind === 'har' ? 'Saved the HAR as an Atomiser log in your Downloads folder.' : 'Saved the log to your Downloads folder.');
+  }
+
+  const logView: LogViewProps = {
+    log,
+    groups,
+    filter,
+    onFilter: setFilter,
+    openRows,
+    onToggleRow: (key) =>
+      setOpenRows((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      }),
+    pageOpen,
+    onTogglePage: (key, open) => setPageOpen((prev) => new Map(prev).set(key, open)),
+  };
+  const empty = <p class="empty">No page load in this file.</p>;
+
+  return (
+    <FileContext.Provider value={file}>
+    <MaskContext.Provider value={mask}>
+    <NoteBase.Provider value={noteBase}>
+    <div class="shell">
+      <Rail
+        page={page}
+        onPage={setPage}
+        unseen={unseen}
+        qa={{ done: qaRun.done, total: qaRun.total }}
+        file={file}
+        site={site}
+        onOpen={props.onOpen}
+        masked={masked}
+        onMask={setMasked}
+      />
+      <main class="main">
+        {props.notice}
+        <FileBanner file={file} onClose={props.onClose} />
+        {page === 'home' && (
+          <DashboardPage d={dash} site={site} now={now} masked={masked} onMask={setMasked} onNavigate={setPage} qa={{ done: qaRun.done, total: qaRun.total }} />
+        )}
+        {page === 'qa' && (
+          <QaPage
+            report={qaRun}
+            site={site}
+            onStart={() => undefined}
+            onStop={() => undefined}
+            onSkip={(id, skip) => setSkipped((prev) => (skip ? [...new Set([...prev, id])] : prev.filter((x) => x !== id)))}
+          />
+        )}
+        {page === 'setup' && (current ? <SetupPage group={current} report={reports.setup} /> : empty)}
+        {page === 'context' && <ContextPage log={log} report={reports.context} />}
+        {page === 'events' && <EventsPage log={log} report={reports.events} onClear={() => undefined} />}
+        {page === 'api' && <ApiPage log={log} report={reports.api} onNavigate={setPage} />}
+        {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} />}
+        {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
+        {page === 'errors' && <ErrorsPage r={reports.errors} />}
+        {page === 'log' && (
+          <>
+            <PageHeader title="Log" where={`${file.name} · ${NAME} ${VERSION}`}>
+              Everything DY did on each page load in this file, newest first.
+            </PageHeader>
+            {latest && <Facts group={latest} />}
+            {log.length > 0 ? <LogList {...logView} /> : empty}
+            <Footer
+              status={status}
+              hasLog={log.length > 0}
+              allowed={null}
+              site={site}
+              onCopy={() => void copy()}
+              onDownload={download}
+              note={
+                file.summary.kind === 'har'
+                  ? 'Read from the file in this browser. Nothing leaves it. Download log saves it in the Atomiser’s own format.'
+                  : 'Read from the file in this browser. Nothing leaves it.'
+              }
+            />
+          </>
+        )}
+      </main>
+    </div>
+    </NoteBase.Provider>
+    </MaskContext.Provider>
+    </FileContext.Provider>
   );
 }
 
@@ -632,6 +1084,12 @@ async function waitForUrl(tabId: number, ok: (url: string) => boolean, ms: numbe
 }
 
 function App() {
+  // A HAR or a saved log the TAM opened: while one is open, every page reads it instead of the tab.
+  const [file, setFile] = useState<OpenedFile | null>(null);
+  const [reading, setReading] = useState<{ name: string; bytes: number } | null>(null);
+  const [problem, setProblem] = useState<FileProblem | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const dragging = useFileDrop((files) => void openFiles(files));
   const windowId = useWindowId();
   const followed = useActiveTab(windowId);
   // While "New visitor" takes the tab through a blank page, the panel stays on the site.
@@ -681,10 +1139,11 @@ function App() {
   const unseen = useMemo(() => unseenByPage(findings, seen), [findings, seen]);
   const visible = useVisible();
   useEffect(() => {
-    if (!visible || !seenLoaded || !isFindingPage(page)) return;
+    // While a file is open, the tab's findings aren't on screen.
+    if (file || !visible || !seenLoaded || !isFindingPage(page)) return;
     const fresh = findings.filter((f) => f.page === page && !seen.has(f.key)).map((f) => f.key);
     if (fresh.length) setSeenList([...(seenList ?? []), ...fresh].slice(-500));
-  }, [visible, seenLoaded, page, findings, seen]);
+  }, [file, visible, seenLoaded, page, findings, seen]);
 
   // The go-live QA journey, if one is running in this tab.
   const [qa, setQa] = useTabValue<QaState>(tabId === null ? null : qaKey(tabId));
@@ -724,6 +1183,32 @@ function App() {
       return false;
     }
   }
+
+  /** Open the first of the files picked or dropped: a HAR, or a log the Atomiser saved. */
+  async function openFiles(files: File[]): Promise<void> {
+    const f = files[0];
+    if (!f || reading) return;
+    setProblem(null);
+    if (f.size > MAX_FILE_BYTES) {
+      setProblem({ name: f.name, text: `It’s ${sizeOf(f.size)}, and the panel reads up to ${sizeOf(MAX_FILE_BYTES)}. Record a shorter journey.` });
+      return;
+    }
+    setReading({ name: f.name, bytes: f.size });
+    try {
+      const text = await f.text();
+      // Let the reading card show before the file is parsed, which holds the panel up for a moment.
+      await new Promise((r) => setTimeout(r, 30));
+      const result = openFile(text);
+      if (result.ok) setFile({ name: f.name, bytes: f.size, summary: result.summary, log: result.log });
+      else setProblem({ name: f.name, text: result.error });
+    } catch {
+      setProblem({ name: f.name, text: 'The browser couldn’t read it.' });
+    } finally {
+      setReading(null);
+    }
+  }
+
+  const chooseFile = () => picker.current?.click();
 
   function toggleRow(key: string): void {
     setOpenRows((prev) => {
@@ -798,62 +1283,64 @@ function App() {
     />
   );
 
+  const notice = problem && <FileNotice problem={problem} onDismiss={() => setProblem(null)} />;
+  const extras = (
+    <>
+      <input
+        ref={picker}
+        type="file"
+        accept=".har,.json,application/json"
+        hidden
+        onChange={(e) => {
+          const input = e.currentTarget;
+          const files = Array.from(input.files ?? []);
+          // Cleared, so picking the same file again opens it again.
+          input.value = '';
+          void openFiles(files);
+        }}
+      />
+      {dragging && !reading && <DropOverlay />}
+      {reading && <ReadingCard name={reading.name} bytes={reading.bytes} />}
+    </>
+  );
+
+  // A file is open: every page reads it, until Close.
+  if (file) {
+    return (
+      <>
+        <FileView
+          file={file}
+          notice={notice}
+          onOpen={chooseFile}
+          onClose={() => {
+            setFile(null);
+            setProblem(null);
+          }}
+        />
+        {extras}
+      </>
+    );
+  }
+
   // Watching: the rail and its pages.
   if (state === 'watching' && tab) {
     return (
       <MaskContext.Provider value={mask}>
       <NoteBase.Provider value={noteBase}>
       <div class="shell">
-        <nav class="dsi-rail rail" aria-label="Atomiser pages">
-          <div class="rail-inner">
-            <div class="rail-logo">
-              <Logo />
-              <span class="live-dot" role="img" aria-label={`Watching ${site ?? 'this tab'}`} title={`Watching ${site ?? 'this tab'}`} />
-            </div>
-            {PAGES.map((p) => {
-              const n = isFindingPage(p.id) ? unseen[p.id] : 0;
-              const qaMark = p.id === 'qa' && qaRun ? `${qaRun.done}/${qaRun.total}` : null;
-              return (
-                <button
-                  type="button"
-                  key={p.id}
-                  class="dsi-rail-item"
-                  aria-current={page === p.id ? 'page' : undefined}
-                  aria-label={n ? `${p.label}, ${n} new ${n === 1 ? 'finding' : 'findings'}` : qaMark ? `${p.label}, ${qaRun!.done} of ${qaRun!.total} steps` : undefined}
-                  onClick={() => setPage(p.id)}
-                >
-                  <span class="rail-icon">
-                    <RailIcon id={p.id} />
-                    {n > 0 && <span class="rail-dot" aria-hidden="true" />}
-                  </span>
-                  {qaMark ? <span class="rail-qa dsi-mono">{qaMark}</span> : p.label}
-                </button>
-              );
-            })}
-            <span class="rail-rule" aria-hidden="true" />
-            <button
-              type="button"
-              class="dsi-rail-item"
-              aria-current={page === 'recheck' ? 'page' : undefined}
-              aria-label={unseen.recheck ? `Re-check, ${unseen.recheck} new ${unseen.recheck === 1 ? 'difference' : 'differences'} from the good run` : undefined}
-              onClick={() => setPage('recheck')}
-            >
-              <span class="rail-icon">
-                <RailIcon id="recheck" />
-                {unseen.recheck > 0 && <span class="rail-dot" aria-hidden="true" />}
-              </span>
-              Re-check
-            </button>
-            <button type="button" class="dsi-rail-item" aria-current={page === 'log' ? 'page' : undefined} onClick={() => setPage('log')}>
-              <span class="rail-icon">
-                <RailIcon id="log" />
-              </span>
-              Log
-            </button>
-            <MaskButton on={masked} onToggle={setMasked} class="icon-btn mask-btn rail-mask" />
-          </div>
-        </nav>
+        <Rail
+          page={page}
+          onPage={setPage}
+          unseen={unseen}
+          qa={qaRun ? { done: qaRun.done, total: qaRun.total } : null}
+          file={null}
+          site={site}
+          onOpen={chooseFile}
+          masked={masked}
+          onMask={setMasked}
+        />
         <main class="main">
+          {notice}
           {page === 'home' && (
             <DashboardPage
               d={dash}
@@ -910,6 +1397,7 @@ function App() {
           )}
         </main>
       </div>
+      {extras}
       </NoteBase.Provider>
       </MaskContext.Provider>
     );
@@ -925,12 +1413,16 @@ function App() {
           <span>{site ? `${NAME} · ${VERSION}` : VERSION}</span>
         </div>
       </header>
+      {notice}
 
       {state === 'no-site' && (
-        <StateCard
-          title="Open a customer site"
-          text={`Go to the site you want to inspect and click the ${NAME} icon in the toolbar. The panel follows the tab you're on.`}
-        />
+        <>
+          <StateCard
+            title="Open a customer site"
+            text={`Go to the site you want to inspect and click the ${NAME} icon in the toolbar. The panel follows the tab you're on.`}
+          />
+          <OpenCard onChoose={chooseFile} />
+        </>
       )}
 
       {state === 'ask' && site && (
@@ -955,8 +1447,11 @@ function App() {
         </StateCard>
       )}
 
+      {(state === 'ask' || state === 'reload') && <OpenCard onChoose={chooseFile} short />}
+
       {log.length > 0 && <LogList {...logView} />}
       {footer}
+      {extras}
     </div>
   );
 }
