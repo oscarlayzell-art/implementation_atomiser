@@ -7,7 +7,7 @@ import { classifyDyUrl, type RequestKind } from '../shared/dy.ts';
 import { groupByPage, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { fileOf } from '../shared/text.ts';
 import { blockedBy, dyCspVerdict, missText } from './csp.ts';
-import { clockOf, currentLoad, isFullLoad, scriptFileOf, setupReport } from './setup.ts';
+import { clockOf, currentLoad, HAR_ONLY, isHarLoad, isKnownLoad, scriptFileOf, setupReport } from './setup.ts';
 import { check, dataOf, type Check } from './types.ts';
 
 export const FIX_CONSOLE = 'Open the campaign named in the stack trace';
@@ -287,8 +287,10 @@ function short(text: string, max = 90): string {
 
 export function errorsReport(log: LogEntry[]): ErrorsReport {
   const groups = groupByPage(log);
-  const full = groups.filter(isFullLoad);
+  const full = groups.filter(isKnownLoad);
   const shown = currentLoad(groups);
+  // A page read from a HAR: its requests are known, but not the console or the page's storage.
+  const har = isHarLoad(shown);
   const current = shown ? full.indexOf(shown) : -1;
   const errors: DyError[] = [];
   let failed: FailedRequest[] = [];
@@ -345,6 +347,7 @@ export function errorsReport(log: LogEntry[]): ErrorsReport {
   const hiddenText = hidden ? ` Chrome hid the details of ${plural(hidden, 'error')} from scripts on other hosts, so they can’t be told apart from DY’s.` : '';
   const CONSOLE = 'No errors from DY’s code';
   if (current < 0) checks.push(check('errors.console', CONSOLE, 'unknown', 'No page load watched yet.'));
+  else if (har) checks.push(check('errors.console', CONSOLE, 'unknown', `${HAR_ONLY} The console isn’t in it.`));
   else if (!hereErrors.length) checks.push(check('errors.console', CONSOLE, 'ok', `None on this page load.${hiddenText}`));
   else {
     const first = hereErrors.at(-1)!;
@@ -369,7 +372,8 @@ export function errorsReport(log: LogEntry[]): ErrorsReport {
     checks.push(check('errors.failed', FAILED, 'differs', `${first.what}: ${first.reason.charAt(0).toLowerCase()}${first.reason.slice(1)}${more}.`, FIX_FAILED_REQUEST));
   }
   const RETRY = 'No engagements waiting to be sent again';
-  if (current < 0 || !lastLook) checks.push(check('errors.retry', RETRY, 'unknown', 'DY’s storage hasn’t been read on this page load yet.'));
+  if (har) checks.push(check('errors.retry', RETRY, 'unknown', `${HAR_ONLY} DY’s local storage isn’t in it.`));
+  else if (current < 0 || !lastLook) checks.push(check('errors.retry', RETRY, 'unknown', 'DY’s storage hasn’t been read on this page load yet.'));
   else if (!retryWatched) checks.push(check('errors.retry', RETRY, 'unknown', 'This log is from a build before 0.4.0, which didn’t read it.'));
   else {
     const waiting = retry.filter((r) => r.items === null ? r.bytes > 2 : r.items > 0);

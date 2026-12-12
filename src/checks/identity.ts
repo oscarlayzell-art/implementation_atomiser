@@ -8,7 +8,7 @@ import { isDyHost, isDyName } from '../shared/dy.ts';
 import { fromPageClock, groupByPage, type CookieInfo, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { isIpOrLocal, siteOf } from '../shared/site.ts';
 import { callerLabel, formatMs, hostText, lifeLabel } from '../shared/text.ts';
-import { clockOf, isFullLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
+import { clockOf, HAR_ONLY, htmlHeadOf, isHarLog, isKnownLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
 import { check, dataOf, type Check } from './types.ts';
 
 const DAY = 86_400_000;
@@ -34,7 +34,13 @@ export interface IdCookie {
   httpOnly: boolean;
   /** Milliseconds since the epoch, or null for a session cookie. */
   expires: number | null;
+  /** Only its name and value are known: a HAR showed it in a request's Cookie header, which has
+   * nothing else (no expiry, domain, path, Secure or SameSite). */
+  unknown?: boolean;
 }
+
+/** Said of a cookie a HAR showed only in a request's Cookie header. */
+const ONLY_SENT = 'Only seen in a request’s Cookie header, which doesn’t carry its';
 
 export type SetHow = 'server' | 'script' | 'unknown';
 
@@ -43,7 +49,7 @@ export interface SetEvent {
   name: string;
   t: number;
   how: SetHow;
-  /** Index of the page load it happened in (full loads only), or -1 before the first one. */
+  /** Index of the page load it happened in (full or HAR loads), or -1 before the first one. */
   load: number;
   /** Milliseconds from that load's start. */
   at: number | null;
@@ -114,8 +120,10 @@ export interface IdentityReport {
   dyidBy: string | null;
   dyidServerBy: string | null;
   match: boolean | null;
-  /** Full page loads in the log. */
+  /** Full page loads in the log (or page loads in the HAR). */
   loads: number;
+  /** The log was built from a HAR file. */
+  har: boolean;
   /** Every time _dyid_server was set or removed. */
   serverSets: SetEvent[];
   /** _dyid_server checks, in the order of the Identity page's table. */
@@ -161,6 +169,7 @@ function toIdCookie(c: CookieInfo): IdCookie {
     secure: c.secure,
     httpOnly: c.httpOnly,
     expires: c.session || !c.expirationDate ? null : Math.round(c.expirationDate * 1000),
+    ...(c.unknown ? { unknown: true } : {}),
   };
 }
 
@@ -180,7 +189,7 @@ export function cookieEvents(groups: PageGroup[]): SetEvent[] {
   const changes: Array<{ e: Extract<LogEntry, { k: 'cookie-change' }>; load: number; at: number | null }> = [];
   let loadIndex = -1;
   for (const group of groups) {
-    const full = isFullLoad(group);
+    const full = isKnownLoad(group);
     if (full) loadIndex++;
     const load = full ? loadIndex : -1;
     const { rel } = clockOf(group);
@@ -220,7 +229,7 @@ export function cookieEvents(groups: PageGroup[]): SetEvent[] {
     if (seen) continue;
     events.push({
       name: c.name, t: e.t, how: 'unknown', load, at, by: '', byDy: false, value: c.value, deleted,
-      lifeMs: deleted ? undefined : c.session || !c.expirationDate ? null : Math.round(c.expirationDate * 1000 - e.t),
+      lifeMs: deleted || c.unknown ? undefined : c.session || !c.expirationDate ? null : Math.round(c.expirationDate * 1000 - e.t),
     });
   }
   return events.sort((a, b) => a.t - b.t);
@@ -228,19 +237,20 @@ export function cookieEvents(groups: PageGroup[]): SetEvent[] {
 
 /** The life a cookie was set with, from the browser's own record of the change when it can. */
 function lifeSetWith(name: string, value: string, log: LogEntry[], events: SetEvent[]): number | null | undefined {
-  const changes = log.filter((e): e is Extract<LogEntry, { k: 'cookie-change' }> => e.k === 'cookie-change' && !e.removed && e.cookie.name === name && e.cookie.value === value);
+  // A cookie a HAR only saw in a Cookie header has no life on record.
+  const changes = log.filter((e): e is Extract<LogEntry, { k: 'cookie-change' }> => e.k === 'cookie-change' && !e.removed && !e.cookie.unknown && e.cookie.name === name && e.cookie.value === value);
   const last = changes.at(-1);
   if (last) return last.cookie.session || !last.cookie.expirationDate ? null : Math.round(last.cookie.expirationDate * 1000 - last.t);
   const set = events.filter((x) => x.name === name && !x.deleted && x.value === value).at(-1);
   return set?.lifeMs;
 }
 
-function whoSet(events: SetEvent[], name: string): string | null {
+function whoSet(events: SetEvent[], name: string, har: boolean): string | null {
   const last = events.filter((x) => x.name === name && !x.deleted).at(-1);
   if (!last) return null;
   if (last.how === 'server') return "set by the site's server";
   if (last.how === 'script') return last.byDy ? "set by DY's script" : `written ${last.by}`;
-  return 'set by something the log didn\'t see';
+  return har ? 'first seen in a request’s Cookie header' : 'set by something the log didn\'t see';
 }
 
 function accepted(v: unknown): boolean | null {
@@ -359,7 +369,10 @@ function arrivalsWithout(log: LogEntry[], loads: Load[], site: string | null): A
 export function identityReport(log: LogEntry[]): IdentityReport {
   const groups = groupByPage(log);
   const loads: Load[] = [];
-  for (const group of groups) if (isFullLoad(group)) loads.push({ group, index: loads.length });
+  for (const group of groups) if (isKnownLoad(group)) loads.push({ group, index: loads.length });
+  // Read from a HAR: requests only, so no script writes, consent or storage, and cookies seen only
+  // in a Cookie header have nothing but their value.
+  const har = isHarLog(log);
   const now = log.reduce((m, e) => Math.max(m, e.t), 0);
   const lastPage = [...log].reverse().find((e) => (e.k === 'page' && !e.speculative) || e.k === 'note');
   const pageUrl = lastPage && 'url' in lastPage ? lastPage.url : '';
@@ -401,7 +414,9 @@ export function identityReport(log: LogEntry[]): IdentityReport {
         ? check('identity.present', PRESENT, 'na', 'Removed after the visitor opted out')
         : dyid
           ? check('identity.present', PRESENT, 'differs', "_dyid_server isn't set on this site", FIX_SET)
-          : check('identity.present', PRESENT, 'unknown', 'Neither _dyid nor _dyid_server is set yet'),
+          : har
+            ? check('identity.present', PRESENT, 'unknown', 'No DY cookie was sent or set in this HAR. Chrome saves a HAR without cookies unless “Allow to generate HAR with sensitive data” is on in DevTools’ Network settings.')
+            : check('identity.present', PRESENT, 'unknown', 'Neither _dyid nor _dyid_server is set yet'),
     );
   } else {
     checks.push(
@@ -427,6 +442,8 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     } else if (scripted.length) {
       const s = scripted.at(-1)!;
       checks.push(check('identity.server', BY, 'differs', `Written ${s.by}${at(s.at)}, not by a Set-Cookie header`, "Set it in the server's Set-Cookie header"));
+    } else if (sets.length && har) {
+      checks.push(check('identity.server', BY, 'unknown', 'Seen in a request’s Cookie header, but no Set-Cookie for it is in this HAR. A script set it (a HAR doesn’t show those), or it was set before the HAR began.'));
     } else if (sets.length) {
       checks.push(check('identity.server', BY, 'unknown', 'It changed, but no Set-Cookie header or script write was seen'));
     } else {
@@ -436,7 +453,9 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     const EXP = 'Expiry about 1 year';
     const life = lifeSetWith('_dyid_server', dyidServer.value, log, serverSets);
     const left = dyidServer.expires === null ? null : dyidServer.expires - now;
-    if (dyidServer.expires === null || life === null) {
+    if (dyidServer.unknown && life === undefined) {
+      checks.push(check('identity.expiry', EXP, 'unknown', `${ONLY_SENT} expiry.`));
+    } else if (dyidServer.expires === null || life === null) {
       checks.push(check('identity.expiry', EXP, 'differs', 'A session cookie, so it goes when the browser closes', 'Use a max-age of about 1 year'));
     } else if (life !== undefined) {
       checks.push(life >= YEAR_MIN_MS
@@ -455,7 +474,9 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     const local = !!site && isIpOrLocal(site);
     const copies = cookies.filter((c) => c.name === '_dyid_server').map((c) => c.domain);
     const where = `${hostOnly ? `${domain} only` : domain}, path ${dyidServer.path}`;
-    if (!local && site && (hostOnly || bare !== site)) {
+    if (dyidServer.unknown) {
+      checks.push(check('identity.scope', SCOPE, 'unknown', `${ONLY_SENT} domain or path.`));
+    } else if (!local && site && (hostOnly || bare !== site)) {
       checks.push(check('identity.scope', SCOPE, 'differs',
         `${where}, so other subdomains${hostOnly ? '' : ` of ${site}`} can't read it${copies.length > 1 ? `. Two copies: ${list(copies)}` : ''}`,
         'Set Domain to the root domain, such as .example.com, and Path to /'));
@@ -465,14 +486,16 @@ export function identityReport(log: LogEntry[]): IdentityReport {
       checks.push(check('identity.scope', SCOPE, site ? 'ok' : 'unknown', where));
     }
 
-    checks.push(dyidServer.secure
-      ? check('identity.secure', 'Secure', 'ok', 'Yes')
-      : check('identity.secure', 'Secure', 'differs', 'No', 'Add Secure to the Set-Cookie header'));
+    checks.push(dyidServer.unknown
+      ? check('identity.secure', 'Secure', 'unknown', `${ONLY_SENT} Secure flag.`)
+      : dyidServer.secure
+        ? check('identity.secure', 'Secure', 'ok', 'Yes')
+        : check('identity.secure', 'Secure', 'differs', 'No', 'Add Secure to the Set-Cookie header'));
 
     // A page request that a link on another site started leaves out SameSite=Strict cookies, so
     // a server reading _dyid_server for Choose can't on those landings, nor renew it.
     const SAME = 'Sent when visitors arrive from other sites';
-    const mode = sameSiteText(serverRaw!.sameSite ?? '');
+    const mode = dyidServer.unknown ? null : sameSiteText(serverRaw!.sameSite ?? '');
     const dyMode = dyidRaw ? sameSiteText(dyidRaw.sameSite ?? '') : null;
     if (mode === 'Strict') {
       const without = arrivalsWithout(log, loads, site);
@@ -484,7 +507,7 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     } else if (mode) {
       checks.push(check('identity.same-site', SAME, 'ok', mode.startsWith('not set') ? `SameSite ${mode}` : `SameSite=${mode}`));
     } else {
-      checks.push(check('identity.same-site', SAME, 'unknown', 'The log didn’t record its SameSite.'));
+      checks.push(check('identity.same-site', SAME, 'unknown', dyidServer.unknown ? `${ONLY_SENT} SameSite.` : 'The log didn’t record its SameSite.'));
     }
 
     // Every load where there was an ID to copy: the page request sent one, or one was set.
@@ -493,10 +516,15 @@ export function identityReport(log: LogEntry[]): IdentityReport {
       const sent = l.group.page?.sentDyCookies ?? [];
       return sent.includes('_dyid') || sent.includes('_dyid_server') || sets.some((x) => x.load === l.index);
     });
-    const setOn = eligible.filter((l) => sets.some((x) => x.load === l.index));
+    // A HAR shows Set-Cookie headers but not a script writing the cookie, so only the server's
+    // sets count there, and a load without one may still have been renewed by a script.
+    const setOn = eligible.filter((l) => sets.some((x) => x.load === l.index && (!har || x.how === 'server')));
     checks.push(
       !eligible.length
-        ? check('identity.every-load', EVERY, 'unknown', 'No full page load seen yet')
+        ? check('identity.every-load', EVERY, 'unknown', har ? 'No page load in this HAR sent or set an ID.' : 'No full page load seen yet')
+        : har && setOn.length < eligible.length
+          ? check('identity.every-load', EVERY, 'unknown',
+            `A Set-Cookie for it on ${setOn.length} of ${plural(eligible.length, 'load')}${renewText(eligible.filter((l) => !setOn.includes(l)), setOn.length)}. A HAR doesn’t show a script writing it, which may have renewed it on the others.`)
         : setOn.length === eligible.length
           ? check('identity.every-load', EVERY, 'ok', `${setOn.length} of ${plural(eligible.length, 'load')}`)
           : check('identity.every-load', EVERY, 'differs', `${setOn.length} of ${plural(eligible.length, 'load')}${renewText(eligible.filter((l) => !setOn.includes(l)), setOn.length)}`,
@@ -506,7 +534,9 @@ export function identityReport(log: LogEntry[]): IdentityReport {
 
   // ---- Removed on opt-out ---------------------------------------------------------------------
   const OPT = 'Removed on opt-out';
-  if (withdrawnAt === null || (!dyidServer && !removedAfterOptOut)) {
+  if (har) {
+    checks.push(check('identity.opt-out', OPT, 'unknown', `${HAR_ONLY} So it can’t show the visitor opting out.`));
+  } else if (withdrawnAt === null || (!dyidServer && !removedAfterOptOut)) {
     checks.push(check('identity.opt-out', OPT, 'unknown', 'Not tested yet'));
   } else if (removedAfterOptOut) {
     const r = removedAfterOptOut;
@@ -523,7 +553,13 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   const used = allSteps.length > 0;
   const consentChecks: Check[] = [];
   const latest = allSteps.at(-1);
-  if (used) {
+  if (har) {
+    // The page's HTML may show an inline script setting it, but not its value or when it ran.
+    const heads = loads.map((l) => htmlHeadOf(l.group)).filter((h): h is NonNullable<typeof h> => !!h);
+    const inHtml = heads.some((h) => h.consent !== null);
+    consentChecks.push(check('consent.value', 'Has a true or false value', 'unknown',
+      `${HAR_ONLY} So DY.userActiveConsent can’t be read.${inHtml ? ' The page’s HTML sets it in an inline script.' : ''}`));
+  } else if (used) {
     const value = latest!.value;
     const VALUE = 'Has a true or false value';
     consentChecks.push(accepted(value) === null
@@ -619,7 +655,7 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   const storage: StorageRow[] = [];
   for (const c of cookies) {
     if (c.name === '_dyid' || c.name === '_dyid_server') continue;
-    storage.push({ name: c.name, where: 'cookie', expires: c.session || !c.expirationDate ? 'session' : lifeLabel(c.expirationDate * 1000 - now) });
+    storage.push({ name: c.name, where: 'cookie', expires: c.unknown ? 'not in the HAR' : c.session || !c.expirationDate ? 'session' : lifeLabel(c.expirationDate * 1000 - now) });
   }
   // The latest look at the page's storage: at each load, and again two seconds later.
   const lastLook = log.filter((e): e is NoteEntry => e.k === 'note' && (e.kind === 'load' || e.kind === 'storage') && !!dataOf(e.data).storage).sort((a, b) => a.t - b.t).at(-1);
@@ -648,10 +684,11 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     site,
     dyid,
     dyidServer,
-    dyidBy: whoSet(events, '_dyid'),
-    dyidServerBy: whoSet(events, '_dyid_server'),
+    dyidBy: whoSet(events, '_dyid', har),
+    dyidServerBy: whoSet(events, '_dyid_server', har),
     match,
     loads: loads.length,
+    har,
     serverSets,
     checks,
     consent: {

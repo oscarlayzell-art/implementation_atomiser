@@ -32,6 +32,11 @@ export interface PageEntry {
    * from 0.4.0 whenever the response arrived, empty when the page sent none.
    */
   csp?: PageCsp;
+  /**
+   * Built from a HAR file, not watched in a tab: the page's network requests are all there is, so
+   * nothing that happened inside the page (the watcher's notes) can be known.
+   */
+  from?: 'har';
 }
 
 /** A request to a DY host, seen by Chrome's webRequest API. */
@@ -82,6 +87,11 @@ export interface CookieInfo {
   session: boolean;
   /** Seconds since the epoch. */
   expirationDate?: number;
+  /**
+   * Only its name and value are known: read from a request's Cookie header in a HAR file, which
+   * says nothing of its domain, expiry, Secure or SameSite. The other fields are placeholders.
+   */
+  unknown?: boolean;
 }
 
 /** The DY cookies on the page, read once the page has loaded. */

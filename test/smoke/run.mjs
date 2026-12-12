@@ -163,7 +163,10 @@ const chooseAnswer = {
   cookies: [{ name: '_dyid_server', value: DYID, maxAge: 31536000 }, { name: '_dyjsession', value: JSESSION, maxAge: 1800 }],
 };
 
+// SMOKE_HAR=<path>: also save the browsing as a HAR, and the tab's log beside it (<path>.live.json),
+// so test/smoke/har-compare.mjs can check a HAR reads the same as the watched tab.
 const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'atomiser-profile-')), {
+  ...(process.env.SMOKE_HAR ? { recordHar: { path: process.env.SMOKE_HAR, content: 'embed' } } : {}),
   executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome',
   headless: true,
   deviceScaleFactor: 2,
@@ -706,6 +709,7 @@ try {
   check((await panel.getByRole('button', { name: 'Start the QA journey' }).count()) === 1 && (await panel.locator('nav.rail .rail-qa').count()) === 0, 'QA: ending the journey');
 
   writeFileSync(join(out, 'log.json'), JSON.stringify(log, null, 2));
+  if (process.env.SMOKE_HAR) writeFileSync(`${process.env.SMOKE_HAR}.live.json`, JSON.stringify({ shop: `http://localhost:${port}`, log: await readLog() }));
   check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);
 } finally {
   // Leave every page while DY's hosts are still answered here, so beacons sent on the way out
