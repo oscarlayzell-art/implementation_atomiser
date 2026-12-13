@@ -37,6 +37,7 @@ export interface QaRunStep {
   title: string;
   status: QaStatus;
   text: string;
+  optional?: boolean;
 }
 
 export type RunEnd = 'button' | 'tab-closed' | 'left-site' | 'restart';
@@ -64,7 +65,7 @@ export interface QaRun {
 }
 
 export const MAX_RUNS = 10;
-export const runsKey = (site: string): string => `qaRuns:${site}`;
+export const qaRunsKey = (site: string): string => `qaRuns:${site}`;
 export const triageKey = (site: string): string => `triage:${site}`;
 
 /** Stable across runs: the catalogue fix's ID, or a check's ID and label. */
@@ -116,7 +117,7 @@ export function snapshotRun(o: {
     loads: o.report.loads,
     done: o.report.done,
     total: o.report.total,
-    steps: o.report.steps.map((s) => ({ id: s.id, title: s.title, status: s.status, text: s.text })),
+    steps: o.report.steps.map((s) => ({ id: s.id, title: s.title, status: s.status, text: s.text, ...(s.optional ? { optional: true } : {}) })),
     fixes: o.fixes,
     coverage: o.coverage,
     firstSeen,
@@ -269,4 +270,47 @@ export function reviewOf(list: FixList, o: { triage: Triage; comparison?: Compar
     summary: summaryText(list.installed, outcomes, fixes.length, list.questions.length),
     review: { against: c ? { since: c.against.since, until: c.against.until } : null, fixed, left },
   };
+}
+
+// ---- The Fixes tab -----------------------------------------------------------------------------------
+
+export interface TriageRow {
+  key: string;
+  fix: FixItem;
+  priority: Priority | null;
+  state: 'open' | 'excluded' | 'done';
+  done: TriageEntry['done'] | null;
+  /** Against the last run, when there is one. */
+  retest: RetestState | null;
+  how: string | null;
+}
+
+/**
+ * Every fix the Fixes tab lists: this run's, the last run's that this one fixed or hasn't re-tested,
+ * and the account manager's choice on each. Open ones come in the order Share sends them.
+ */
+export function triageRows(list: FixList, o: { triage: Triage; comparison?: Comparison | null }): TriageRow[] {
+  const c = o.comparison ?? null;
+  const state = new Map(c?.items.map((i) => [i.key, i]) ?? []);
+  const fixes = [...list.fixes, ...(c?.items.filter((i) => i.state === 'untested' || i.state === 'fixed').map((i) => i.fix) ?? [])];
+  const rows = fixes.map((fix, i): TriageRow & { i: number } => {
+    const key = fixKey(fix);
+    const t = o.triage[key] ?? {};
+    const s = state.get(key) ?? null;
+    // A fix this run confirmed, or one marked done that this run hasn't seen again.
+    const done = s?.state === 'fixed' || (!!t.done && s?.state !== 'still' && s?.state !== 'new');
+    return {
+      i,
+      key,
+      fix,
+      priority: t.priority ?? null,
+      state: t.excluded ? 'excluded' : done ? 'done' : 'open',
+      done: t.done ?? (s?.state === 'fixed' ? { t: list.to ?? 0, by: 'retest' } : null),
+      retest: s?.state ?? null,
+      how: s?.how ?? null,
+    };
+  });
+  const order = (r: TriageRow) => (r.state === 'open' ? 0 : r.state === 'excluded' ? 1 : 2);
+  const prank = (r: TriageRow) => (r.priority ? RANK[r.priority] : 3);
+  return rows.sort((a, b) => order(a) - order(b) || prank(a) - prank(b) || a.i - b.i).map(({ i: _i, ...r }) => r);
 }

@@ -1,10 +1,16 @@
 // The go-live QA journey: a checklist that fills itself as the TAM browses a test journey. Each
-// step ticks once the tool has seen it pass. From src/checks/qa.ts.
+// step ticks once the tool has seen it pass. Ending a run keeps it for the site, so it can be
+// shared later and the next run can say what the site's team fixed. The Fixes tab lists what Share
+// sends, with the account manager's priority, done and leave-out choices. From src/checks/qa.ts
+// and src/checks/qa-runs.ts.
 
 import { useState } from 'preact/hooks';
 import { stampOf } from '../checks/notes.ts';
 import { QA_STATUS_WORDS, QA_STEPS, qaNote, type QaReport, type QaStatus, type QaStep, type QaStepId } from '../checks/qa.ts';
 import type { FixList } from '../checks/fixes.ts';
+import {
+  PRIORITIES, PRIORITY_WORDS, triageRows, type Comparison, type QaRun, type QaRunStep, type Triage, type TriageEntry, type TriageRow,
+} from '../checks/qa-runs.ts';
 import { Capsule, CheckRow, PageHeader, ShareContext, StatusIcon, useFile, useMask } from './parts.tsx';
 import { ShareMenu } from './share-menu.tsx';
 import { clock, pathOf } from './view.ts';
@@ -16,7 +22,13 @@ function StepIcon({ status }: { status: QaStatus }) {
   return <span class="qa-todo" role="img" aria-label="Not seen yet" />;
 }
 
-function Step({ s, onSkip }: { s: QaStep; onSkip: (skip: boolean) => void }) {
+/** "Seen pass, was Differs" when the last run saw it differently; "Optional" for an optional step not tried. */
+function stepWord(status: QaStatus, was: QaStatus | undefined, optional = false): string {
+  if (optional && status === 'todo') return 'Optional';
+  return was && was !== status && was !== 'todo' ? `${QA_STATUS_WORDS[status]}, was ${QA_STATUS_WORDS[was]}` : QA_STATUS_WORDS[status];
+}
+
+function Step({ s, was, onSkip }: { s: QaStep; was?: QaStatus; onSkip: (skip: boolean) => void }) {
   const [open, setOpen] = useState(s.status === 'differs' || s.status === 'missed');
   const mask = useMask();
   return (
@@ -26,7 +38,7 @@ function Step({ s, onSkip }: { s: QaStep; onSkip: (skip: boolean) => void }) {
         <span class="qa-step-body">
           <span class="qa-step-title">
             {s.title}
-            <span class="qa-step-word">{QA_STATUS_WORDS[s.status]}</span>
+            <span class="qa-step-word">{stepWord(s.status, was, s.optional)}</span>
           </span>
           <span class="qa-step-text">{mask.text(s.text)}</span>
         </span>
@@ -59,19 +71,257 @@ function Step({ s, onSkip }: { s: QaStep; onSkip: (skip: boolean) => void }) {
   );
 }
 
-export function QaPage(props: {
+/** A saved run's step: what it saw, without the checks behind it. */
+function SavedStep({ s, was }: { s: QaRunStep; was?: QaStatus }) {
+  const mask = useMask();
+  return (
+    <li class={`qa-step qa-step--${s.status}`}>
+      <div class="qa-step-head qa-step-head--still">
+        <StepIcon status={s.status} />
+        <span class="qa-step-body">
+          <span class="qa-step-title">
+            {s.title}
+            <span class="qa-step-word">{stepWord(s.status, was, s.optional)}</span>
+          </span>
+          <span class="qa-step-text">{mask.text(s.text)}</span>
+        </span>
+      </div>
+    </li>
+  );
+}
+
+/** "11:57" today, "12 Dec, 16:20" another day. */
+function when(t: number, now = Date.now()): string {
+  const d = new Date(t);
+  const hm = clock(t).slice(0, 5);
+  return d.toDateString() === new Date(now).toDateString() ? `Today, ${hm}` : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${hm}`;
+}
+
+const RETEST_GROUPS: Array<{ state: TriageRow['retest']; title: string }> = [
+  { state: 'still', title: 'Still there' },
+  { state: 'new', title: 'New in this run' },
+  { state: 'untested', title: 'Not re-tested yet' },
+];
+
+const PAGE_WORD: Record<string, string> = { setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls', identity: 'Identity', errors: 'Errors', recheck: 'Re-check' };
+
+function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: string, e: TriageEntry) => void) | null; triage: Triage }) {
+  const { row, n, onTriage } = props;
+  const mask = useMask();
+  const f = row.fix;
+  const entry = props.triage[row.key] ?? {};
+  const set = (e: TriageEntry) => onTriage?.(row.key, e);
+  const who = f.business.who.replace(/^Fixed by your /, '');
+  const meta = [PAGE_WORD[f.page] ?? f.page, who.charAt(0).toUpperCase() + who.slice(1), row.retest === 'untested' ? null : f.business.seen].filter(Boolean).join(' · ');
+  if (row.state === 'done') {
+    const retest = row.done?.by === 'retest' || row.retest === 'fixed';
+    return (
+      <li class="fix-row fix-row--done">
+        <div class="fix-row-head">
+          <StatusIcon status="ok" size={14} />
+          <span class="fix-row-body">
+            <span class="fix-row-title">{mask.text(retest ? f.business.fixed ?? f.business.title : f.business.title)}</span>
+            <span class="fix-row-meta">{retest ? `Fixed: ${mask.text(row.how ?? 'seen as DY expects.')}` : `Marked done ${row.done ? when(row.done.t) : ''}. The next run confirms it.`}</span>
+          </span>
+        </div>
+        {onTriage && (
+          <div class="fix-row-actions">
+            <button type="button" class="btn btn--small" onClick={() => set({ ...entry, done: undefined })}>
+              Open again
+            </button>
+          </div>
+        )}
+      </li>
+    );
+  }
+  if (row.state === 'excluded') {
+    return (
+      <li class="fix-row fix-row--out">
+        <div class="fix-row-head">
+          <span class="fix-row-n" aria-hidden="true">–</span>
+          <span class="fix-row-body">
+            <span class="fix-row-title">{mask.text(f.business.title)}</span>
+            <span class="fix-row-meta">{meta}</span>
+          </span>
+        </div>
+        <div class="fix-row-actions">
+          <span class="fix-row-note">Left out of what you share</span>
+          {onTriage && (
+            <button type="button" class="btn btn--small" onClick={() => set({ ...entry, excluded: undefined })}>
+              Include again
+            </button>
+          )}
+        </div>
+      </li>
+    );
+  }
+  return (
+    <li class="fix-row">
+      <div class="fix-row-head">
+        <span class="fix-row-n" aria-hidden="true">{n}</span>
+        <span class="fix-row-body">
+          <span class="fix-row-title">{mask.text(f.business.title)}</span>
+          <span class="fix-row-meta">{meta}</span>
+          {row.retest === 'still' && <span class="fix-row-how fix-row-how--still">Seen again in this run.</span>}
+          {row.retest === 'untested' && row.how && <span class="fix-row-how fix-row-how--untested">{mask.text(row.how)}</span>}
+        </span>
+      </div>
+      {onTriage && (
+        <div class="fix-row-actions">
+          <span class="prio" role="group" aria-label={`Priority of fix ${n}`}>
+            {PRIORITIES.map((p) => (
+              <button key={p} type="button" aria-pressed={row.priority === p} onClick={() => set({ ...entry, priority: row.priority === p ? undefined : p })}>
+                {PRIORITY_WORDS[p]}
+              </button>
+            ))}
+          </span>
+          <button type="button" class="btn btn--small" onClick={() => set({ ...entry, done: { t: Date.now(), by: 'manual' } })}>
+            Done
+          </button>
+          <button type="button" class="btn btn--small" onClick={() => set({ ...entry, excluded: true })}>
+            Leave out
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function FixesTab(props: { list: FixList; triage: Triage; comparison: Comparison | null; onTriage: ((key: string, e: TriageEntry) => void) | null }) {
+  const { list, triage, comparison } = props;
+  const rows = triageRows(list, { triage, comparison });
+  const open = rows.filter((r) => r.state === 'open');
+  const out = rows.filter((r) => r.state === 'excluded');
+  const done = rows.filter((r) => r.state === 'done');
+  const number = new Map(open.map((r, i) => [r.key, i + 1]));
+  const row = (r: TriageRow) => <FixRow key={r.key} row={r} n={number.get(r.key) ?? null} triage={triage} onTriage={props.onTriage} />;
+  const byPriority = PRIORITIES.map((p) => [p, open.filter((r) => r.priority === p).length] as const).filter(([, n]) => n);
+  const none = open.filter((r) => !r.priority).length;
+  const q = list.questions.length;
+  if (!rows.length) return <p class="empty">Nothing to fix in this run{q ? `, and ${q === 1 ? 'one question' : `${q} questions`} for the site’s team` : ''}.</p>;
+  return (
+    <div class="fixes-tab">
+      <p class="lead">What Share sends, in the order it sends it. Set a priority, mark a fix done, or leave it out. Your choices are kept for this site and carry over to the next run.</p>
+      {comparison ? (
+        RETEST_GROUPS.map((g) => {
+          const items = open.filter((r) => (r.retest ?? 'new') === g.state);
+          return items.length ? (
+            <section key={g.state ?? 'none'} class="fix-group" aria-label={g.title}>
+              <h2 class="fix-group-title">
+                {g.title} ({items.length})
+              </h2>
+              <ol class="fix-rows">{items.map(row)}</ol>
+            </section>
+          ) : null;
+        })
+      ) : open.length ? (
+        <ol class="fix-rows">{open.map(row)}</ol>
+      ) : null}
+      {out.length > 0 && (
+        <section class="fix-group" aria-label="Left out">
+          <h2 class="fix-group-title">Left out ({out.length})</h2>
+          <ul class="fix-rows">{out.map(row)}</ul>
+        </section>
+      )}
+      <section class="fix-group" aria-label={comparison ? 'Fixed or done' : 'Done'}>
+        <h2 class="fix-group-title">
+          {comparison ? 'Fixed or done' : 'Done'} ({done.length})
+        </h2>
+        {done.length ? <ul class="fix-rows">{done.map(row)}</ul> : <p class="fix-empty">Fixes you mark done land here. The next run confirms them, or brings them back if DY still sees the problem.</p>}
+      </section>
+      <section class="card fixes-sum">
+        <span class="fixes-sum-title">
+          Share sends {open.length} {open.length === 1 ? 'fix' : 'fixes'}
+          {q ? ` and ${q} ${q === 1 ? 'question' : 'questions'}` : ''}
+        </span>
+        <span class="fixes-sum-text">
+          {[...byPriority.map(([p, n]) => `${n} ${PRIORITY_WORDS[p]}`), none && byPriority.length ? `${none} with no priority` : null, out.length ? `${out.length} left out` : null, done.length ? `${done.length} done` : null]
+            .filter(Boolean)
+            .join(', ') || 'No priorities set yet.'}
+        </span>
+      </section>
+    </div>
+  );
+}
+
+function CompareCard({ c }: { c: Comparison }) {
+  const stat = (n: number, word: string, kind: string) => (
+    <span class={`cmp-stat cmp-stat--${kind}`}>
+      <b>{n}</b>
+      {word}
+    </span>
+  );
+  return (
+    <section class="cmp" aria-label="Since the last run">
+      <span class="cmp-head">
+        <span>Since the last run</span>
+        <span class="cmp-when">{when(c.against.since)}</span>
+      </span>
+      <span class="cmp-stats">
+        {stat(c.counts.fixed, 'Fixed', 'ok')}
+        {stat(c.counts.still, 'Still there', 'differs')}
+        {stat(c.counts.untested, 'Not re-tested', 'none')}
+        {stat(c.counts.new, 'New', 'none')}
+      </span>
+    </section>
+  );
+}
+
+function RunsList({ runs, shown, onOpen }: { runs: QaRun[]; shown: string | null; onOpen: (id: string) => void }) {
+  return (
+    <section class="runs" aria-label="Runs on this site">
+      <h2 class="fix-group-title">Runs on this site</h2>
+      <ul class="runs-list">
+        {runs.map((r) => (
+          <li key={r.id}>
+            <button type="button" class="runs-item" aria-current={r.id === shown ? 'true' : undefined} onClick={() => onOpen(r.id)}>
+              <span class="runs-when">
+                {when(r.since)} to {clock(r.until).slice(0, 5)}
+              </span>
+              <span class="runs-what">
+                {r.loads} page {r.loads === 1 ? 'load' : 'loads'} · {r.fixes.fixes.length} {r.fixes.fixes.length === 1 ? 'fix' : 'fixes'}
+                {r.fixes.questions.length ? `, ${r.fixes.questions.length} ${r.fixes.questions.length === 1 ? 'question' : 'questions'}` : ''}
+              </span>
+              {r.id === shown && <span class="runs-shown">Shown</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p class="note">The last 10 runs per site, kept in this browser.</p>
+    </section>
+  );
+}
+
+export interface QaPageProps {
+  /** The run going on now, or a file's journey. Null when none is going. */
   report: QaReport | null;
+  /** A saved run on screen while none is going. */
+  saved: QaRun | null;
+  /** This site's saved runs, newest first. */
+  runs: QaRun[];
+  /** Against the last run, when there is one. */
+  comparison: Comparison | null;
+  /** This run's fixes, before the account manager's choices, for the Fixes tab. Built on demand. */
+  fixes: (() => FixList) | null;
+  triage: Triage;
+  onTriage: ((key: string, e: TriageEntry) => void) | null;
   site: string | null;
   onStart: () => void;
   onStop: () => void;
   onSkip: (id: QaStepId, skip: boolean) => void;
-  /** The fix list for this journey only, for Share and each finding's Copy as ticket. */
+  onOpenRun: (id: string) => void;
+  /** The fix list Share sends, for Share and each finding's Copy as ticket. */
   share: (() => FixList) | null;
-}) {
+}
+
+export function QaPage(props: QaPageProps) {
   const q = props.report;
+  const saved = q ? null : props.saved;
   const mask = useMask();
   const file = useFile();
-  if (!q) {
+  const [tab, setTab] = useState<'steps' | 'fixes'>('steps');
+  const c = props.comparison;
+  if (!q && !saved) {
     return (
       <>
         <PageHeader title="Go-live QA">A checklist that fills itself as you browse a test journey. Each step ticks once the tool has seen it pass.</PageHeader>
@@ -88,7 +338,10 @@ export function QaPage(props: {
               <div class="qa-step-head">
                 <StepIcon status="todo" />
                 <span class="qa-step-body">
-                  <span class="qa-step-title">{s.title}</span>
+                  <span class="qa-step-title">
+                    {s.title}
+                    {s.optional && <span class="qa-step-word">Optional</span>}
+                  </span>
                   <span class="qa-step-text">{s.wants}</span>
                 </span>
               </div>
@@ -98,39 +351,96 @@ export function QaPage(props: {
       </>
     );
   }
-  const complete = q.total > 0 && q.done === q.total;
-  const checklist = () => mask.text(qaNote(q, props.site, stampOf));
+  const done = q ? q.done : saved!.done;
+  const total = q ? q.total : saved!.total;
+  const loads = q ? q.loads : saved!.loads;
+  const statuses = q ? q.steps.map((s) => s.status) : saved!.steps.map((s) => s.status);
+  const complete = total > 0 && done === total;
+  const checklist = () => (q ? mask.text(qaNote(q, props.site, stampOf)) : mask.text(savedNote(saved!, props.site)));
+  const loadsText = `${loads} page ${loads === 1 ? 'load' : 'loads'}`;
+  const where = file ? `${file.name} · ${loadsText}` : q ? `Started ${clock(q.since)} · ${loadsText}` : `Ended ${when(saved!.until).replace(/^Today, /, '')} · ${loadsText}`;
+  const list = tab === 'fixes' && props.fixes ? props.fixes() : null;
+  const latest = props.runs[0]?.id ?? null;
   return (
     <ShareContext.Provider value={props.share}>
       <PageHeader
         title="Go-live QA"
-        where={file ? `${file.name} · ${q.loads} page ${q.loads === 1 ? 'load' : 'loads'}` : `Started ${clock(q.since)} · ${q.loads} page ${q.loads === 1 ? 'load' : 'loads'}`}
+        where={where}
         aside={
           <span class="title-aside">
-            <Capsule kind={q.steps.some((s) => s.status === 'differs' || s.status === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{q.done} of {q.total}</Capsule>
+            <Capsule kind={statuses.some((s) => s === 'differs' || s === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{done} of {total}</Capsule>
             {props.share && <ShareMenu list={props.share} plainText={checklist} plainLabel="Copy the checklist as plain text" />}
           </span>
         }
       >
         {file
           ? 'The journey in this file, step by step. A step it doesn’t cover says what to do when recording one.'
-          : 'Browse the journey: home, a category, a product with an Add to Cart, the cart, a test order, and a login. Each step ticks once the tool has seen it pass.'}
+          : q
+            ? 'Browse the journey: home, a category, a product with an Add to Cart, the cart, a test order, and a login. Each step ticks once the tool has seen it pass.'
+            : null}
       </PageHeader>
-      <div class="qa-bar qa-bar--big" aria-hidden="true">
-        <i style={{ width: `${q.total ? Math.round((q.done / q.total) * 100) : 0}%` }} />
-      </div>
-      <ol class="qa-steps">
-        {q.steps.map((s) => (
-          <Step key={s.id} s={s} onSkip={(skip) => props.onSkip(s.id, skip)} />
-        ))}
-      </ol>
-      {!file && (
+      {saved && (
+        <section class="card qa-saved">
+          <span class="qa-saved-title">{saved.id === latest ? 'Run saved' : `A run from ${when(saved.since)}`}</span>
+          <span class="qa-saved-text">
+            {saved.id === latest
+              ? `You ended it at ${clock(saved.until).slice(0, 5)}. It stays here, and under Runs on this site, after you close the tab or start the next run. Share works on it as before.`
+              : `It ran from ${clock(saved.since).slice(0, 5)} to ${clock(saved.until).slice(0, 5)}. Share sends this run’s fixes.`}
+          </span>
+          <span class="qa-actions">
+            <button type="button" class="btn btn--primary" onClick={props.onStart}>
+              Start the next run
+            </button>
+            {saved.id !== latest && latest && (
+              <button type="button" class="btn" onClick={() => props.onOpenRun(latest)}>
+                Show the latest run
+              </button>
+            )}
+          </span>
+          {saved.id === latest && <span class="note">The next run is compared with this one as you browse, so you see what the site’s team fixed.</span>}
+        </section>
+      )}
+      {c && <CompareCard c={c} />}
+      {q && (
+        <div class="qa-bar qa-bar--big" aria-hidden="true">
+          <i style={{ width: `${total ? Math.round((done / total) * 100) : 0}%` }} />
+        </div>
+      )}
+      {props.fixes && (
+        <div class="qa-tabs" role="tablist" aria-label="Go-live QA views">
+          <button type="button" role="tab" aria-selected={tab === 'steps'} onClick={() => setTab('steps')}>
+            Steps
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'fixes'} onClick={() => setTab('fixes')}>
+            Fixes
+          </button>
+        </div>
+      )}
+      {tab === 'fixes' && list ? (
+        <FixesTab list={list} triage={props.triage} comparison={c} onTriage={props.onTriage} />
+      ) : (
+        <ol class="qa-steps">
+          {q
+            ? q.steps.map((s) => <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={(skip) => props.onSkip(s.id, skip)} />)
+            : saved!.steps.map((s) => <SavedStep key={s.id} s={s} was={c?.steps[s.id]} />)}
+        </ol>
+      )}
+      {q && !file && (
         <div class="actions qa-actions">
           <button type="button" class="btn" onClick={props.onStop}>
             End the journey
           </button>
         </div>
       )}
+      {!q && props.runs.length > 0 && <RunsList runs={props.runs} shown={saved?.id ?? null} onOpen={props.onOpenRun} />}
     </ShareContext.Provider>
   );
+}
+
+/** A saved run's checklist as plain text, like qaNote for a run going on now. */
+function savedNote(r: QaRun, site: string | null): string {
+  const lines = [`Go-live QA${site ? ` on ${site}` : ''}: ${r.done} of ${r.total} steps seen pass (${new Date(r.since).toLocaleString('en-GB')} to ${clock(r.until)}, ${r.loads} page loads)`, ''];
+  for (const s of r.steps) lines.push(`${s.status === 'ok' ? '✓' : s.status === 'na' ? '–' : s.status === 'todo' ? '○' : '✕'} ${s.title}: ${QA_STATUS_WORDS[s.status]}. ${s.text}`);
+  lines.push('', `${r.version ? `Implementation Atomiser ${r.version}` : 'Implementation Atomiser'}`);
+  return lines.join('\n');
 }

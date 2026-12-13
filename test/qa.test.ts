@@ -12,9 +12,12 @@ test('the whole journey: every step but consent withdrawal seen pass', () => {
   const q = qaReport(journey(), T0 - 1);
   assert.deepEqual(q.steps.map((s) => s.title), QA_STEPS.map((s) => s.title));
   assert.deepEqual(Object.fromEntries(q.steps.map((s) => [s.id, s.status])), {
-    home: 'ok', category: 'ok', product: 'ok', cart: 'ok', confirmation: 'ok', login: 'ok', identity: 'ok', consent: 'todo',
+    home: 'ok', category: 'ok', product: 'ok', cart: 'ok', confirmation: 'ok', login: 'ok', identity: 'ok', consent: 'todo', engagement: 'todo',
   });
+  // The API engagement step is optional: not tried, it stays out of the count.
   assert.deepEqual([q.done, q.total, q.loads], [7, 8, 6]);
+  assert.equal(q.steps.find((s) => s.id === 'engagement')?.optional, true);
+  assert.match(q.steps.find((s) => s.id === 'engagement')!.text, /^No Choose call has picked content on this journey yet\. .* it’s optional\.$/);
   const step = (id: string) => q.steps.find((s) => s.id === id)!;
   assert.equal(step('home').text, 'HOMEPAGE set at +20 ms, 70 ms before api_dynamic.js ran, and one page view.');
   assert.equal(step('category').text, 'CATEGORY · Women › Dresses, added to the category map.');
@@ -27,7 +30,7 @@ test('the whole journey: every step but consent withdrawal seen pass', () => {
 test('only what happens after the start counts', () => {
   // Started on the product page, before its Add to Cart: the add counts, the page load before it doesn't.
   assert.deepEqual(states(journey(), T0 + 2 * MINUTE + 1), {
-    home: 'todo', category: 'todo', product: 'ok', cart: 'ok', confirmation: 'ok', login: 'ok', identity: 'ok', consent: 'todo',
+    home: 'todo', category: 'todo', product: 'ok', cart: 'ok', confirmation: 'ok', login: 'ok', identity: 'ok', consent: 'todo', engagement: 'todo',
   });
   const q = qaReport(journey(), T0 + 10 * MINUTE);
   assert.deepEqual([q.done, q.total, q.loads], [0, 8, 0]);

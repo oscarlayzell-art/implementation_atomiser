@@ -12,7 +12,7 @@ import { dataOf } from './types.ts';
 import { ctxMoments, ctxText, pageViews, type Ctx } from './signals.ts';
 import type { Check } from './types.ts';
 
-export type QaStepId = 'home' | 'category' | 'product' | 'cart' | 'confirmation' | 'login' | 'identity' | 'consent';
+export type QaStepId = 'home' | 'category' | 'product' | 'cart' | 'confirmation' | 'login' | 'identity' | 'consent' | 'engagement';
 
 /**
  * todo: not seen pass yet. ok: seen pass. differs: seen, and something differs. missed: the TAM
@@ -34,6 +34,8 @@ export interface QaStep {
   page: { url: string; t: number } | null;
   /** The TAM skipped it, as it doesn't apply to this site. */
   skipped: boolean;
+  /** Counts only once it's tried: until then it's left out of "N of M". */
+  optional: boolean;
 }
 
 export interface QaReport {
@@ -46,7 +48,7 @@ export interface QaReport {
   loads: number;
 }
 
-export const QA_STEPS: Array<{ id: QaStepId; title: string; wants: string }> = [
+export const QA_STEPS: Array<{ id: QaStepId; title: string; wants: string; optional?: boolean }> = [
   { id: 'home', title: 'Home', wants: 'HOMEPAGE context set before the scripts, and one uia page view' },
   { id: 'category', title: 'Category', wants: 'A CATEGORY path in DY’s format, added to the category map' },
   { id: 'product', title: 'Product', wants: 'PRODUCT context with one SKU, then an Add to Cart with the same productId and a numeric value' },
@@ -55,6 +57,12 @@ export const QA_STEPS: Array<{ id: QaStepId; title: string; wants: string }> = [
   { id: 'login', title: 'Login or signup', wants: 'A Login or Signup event with a CUID' },
   { id: 'identity', title: 'Identity', wants: '_dyid_server set by the server on every page load, Secure, with _dyid’s value and about a year to run' },
   { id: 'consent', title: 'Consent', wants: 'DY.userActiveConsent set before api_static.js, and _dyid_server removed after consent is withdrawn' },
+  {
+    id: 'engagement',
+    title: 'API engagement',
+    wants: 'A click on content a Choose call picked, then a CLICK or SLOT_CLICK Engagement call naming it, within 10 s',
+    optional: true,
+  },
 ];
 
 const differing = (checks: Check[]) => checks.filter((c) => c.status === 'differs');
@@ -153,7 +161,7 @@ const clickLabel = (n: NoteEntry): string => {
 function step(id: QaStepId, status: QaStatus, text: string, checks: Check[] = [], page: QaStep['page'] = null): QaStep {
   const def = QA_STEPS.find((s) => s.id === id)!;
   const ordered = [...differing(checks), ...checks.filter((c) => c.status !== 'differs')];
-  return { id, title: def.title, wants: def.wants, status, text, checks: ordered, page, skipped: false };
+  return { id, title: def.title, wants: def.wants, status, text, checks: ordered, page, skipped: false, optional: !!def.optional };
 }
 
 function homeStep(log: LogEntry[], loads: Load[], r: Reports): QaStep {
@@ -383,6 +391,43 @@ function loginTried(j: Journey): QaStep | null {
   return page ? step('login', 'todo', 'Login page opened. Log in or sign up with a test account to finish this step.', [], pageOf(page.group)) : null;
 }
 
+/**
+ * Optional: a click on content Choose picked (in the browser or on the site's server) should be
+ * reported to DY with a CLICK or SLOT_CLICK Engagement call. From the API page's own checks.
+ */
+function engagementStep(j: Journey, r: Reports): QaStep {
+  const a = r.api;
+  const clicks = a.checks.find((c) => c.id === 'api.clicks') ?? null;
+  const ids = a.checks.find((c) => c.id === 'api.engagement-ids') ?? null;
+  const checks = [clicks, ids].filter((c): c is Check => !!c);
+  const picked = a.calls.some((c) => c.kind === 'choose' && (c.answer?.choices.length ?? 0) > 0) || a.server.length > 0;
+  if (!picked) return step('engagement', 'todo', 'No Choose call has picked content on this journey yet. Open a page with an API campaign, or leave this step out: it’s optional.', checks);
+  const pageAt = (t: number) => pageOf(loadOf(j, t)?.group);
+  if (ids?.status === 'differs') return step('engagement', 'differs', ids.detail, checks, pageAt(a.calls.find((c) => c.kind === 'engagement')?.t ?? j.now));
+  // Wait 10 s after the last click: the Engagement call often leaves from the next page.
+  const waiting = a.clicks.filter((c) => !c.reported && j.now - c.t < ATTEMPT_WAIT_MS);
+  const missed = a.clicks.filter((c) => !c.reported && j.now - c.t >= ATTEMPT_WAIT_MS);
+  const name = (c: (typeof a.clicks)[number]) => (c.opened ? `the product ${c.opened}` : `“${c.text.replace(/\s+/g, ' ').trim().slice(0, 40) || c.where}”`);
+  if (missed.length) {
+    const c = missed.at(-1)!;
+    const server = missed.some((x) => x.server);
+    return step(
+      'engagement',
+      'missed',
+      `No CLICK or SLOT_CLICK left the browser within 10 s of your click on ${name(c)}${missed.length > 1 ? ` (and ${missed.length - 1} more)` : ''}. ${server ? 'A Choose on the site’s server picked it, so the server may report the click: check' : 'If the site’s server reports clicks, check'} DY’s API logs for this visitor’s dyid.`,
+      checks,
+      pageAt(c.t),
+    );
+  }
+  if (waiting.length) return step('engagement', 'todo', `Waiting up to 10 s for the Engagement call after your click on ${name(waiting.at(-1)!)}.`, checks, pageAt(waiting.at(-1)!.t));
+  if (a.clicks.length && clicks?.status === 'ok') {
+    const types = [...new Set(a.clicks.map((c) => c.reported!.type))];
+    const c = a.clicks.at(-1)!;
+    return step('engagement', 'ok', `${a.clicks.length === 1 ? `Your click on ${name(c)} was` : `All ${a.clicks.length} clicks on content Choose picked were`} followed by ${types.join(' and ')} naming it.`, checks, pageAt(c.t));
+  }
+  return step('engagement', 'todo', 'Click a product or banner that a Choose call picked (the API page lists them). It ticks when a CLICK or SLOT_CLICK naming it reaches DY.', checks);
+}
+
 /** The journey from `since`, with the steps the TAM skipped. */
 export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = []): QaReport {
   const journey = log.filter((e) => e.t >= since);
@@ -400,8 +445,10 @@ export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = [
     eventStep('login', loads, r, ['login-v1', 'signup-v1'], 'Login', 'Log in or sign up with a test account.', () => loginTried(j)),
     identityStep(loads, r),
     consentStep(j, r),
+    engagementStep(j, r),
   ].map((s) => (skipped.includes(s.id) && s.status !== 'ok' ? { ...s, status: 'na' as const, skipped: true, text: 'Skipped: doesn’t apply to this site.' } : s));
-  const applies = steps.filter((s) => s.status !== 'na');
+  // An optional step counts once it's tried.
+  const applies = steps.filter((s) => s.status !== 'na' && !(s.optional && s.status === 'todo'));
   return { since, steps, done: applies.filter((s) => s.status === 'ok').length, total: applies.length, loads: loads.filter((l) => isKnownLoad(l.group)).length };
 }
 

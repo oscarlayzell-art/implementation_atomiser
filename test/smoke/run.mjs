@@ -661,13 +661,14 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
 
   // The go-live QA journey counts only what happens after it starts: here, from the hat page on.
   await openPage('QA');
-  const preview = await panel.locator('.qa-steps--preview .qa-step-title').allInnerTexts();
-  check(preview.join(' | ') === 'Home | Category | Product | Cart | Confirmation | Login or signup | Identity | Consent', `QA: the journey's steps before it starts (${preview.join(' | ')})`);
+  const preview = await panel.locator('.qa-steps--preview .qa-step-title').evaluateAll((els) => els.map((el) => el.firstChild?.textContent));
+  check(preview.join(' | ') === 'Home | Category | Product | Cart | Confirmation | Login or signup | Identity | Consent | API engagement', `QA: the journey's steps before it starts (${preview.join(' | ')})`);
   await panel.getByRole('button', { name: 'Start the QA journey' }).click();
   await wait(400);
   const qaMark = async () => (await panel.locator('nav.rail .rail-qa').innerText().catch(() => '')).trim();
   const qaStarted = await qaMark();
-  check(qaStarted === '0/8' && (await panel.locator('.qa-steps .qa-step--todo').count()) === 8, `QA: started, nothing seen yet (${qaStarted})`);
+  // The API engagement step is optional: it counts once it's tried.
+  check(qaStarted === '0/8' && (await panel.locator('.qa-steps .qa-step--todo').count()) === 9, `QA: started, nothing seen yet (${qaStarted})`);
 
   // Leave the page: its last beacon lands after the next page starts, but belongs to the first.
   await shop.click('#next');
@@ -818,7 +819,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const blocks = await panel.locator('main section.block').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
   check(purchase.includes('Value 199.96') && purchase.includes('GBP') && purchase.includes('Cart 3 lines') && purchase.includes('ORDER-1001') && blocks[blocks.indexOf('At a glance') + 1] === 'Purchase on this page',
     `Home on the confirmation page: the Purchase leads (${purchase.slice(0, 260)})`);
-  check((await panel.locator('.qa-strip').innerText().catch(() => '')).replace(/\s+/g, ' ').includes('3 of 8 steps seen pass'), 'Home: the QA journey\u2019s progress');
+  check((await panel.locator('.qa-strip').innerText().catch(() => '')).replace(/\s+/g, ' ').includes('3 of 9 steps seen pass'), 'Home: the QA journey\u2019s progress');
 
   // The QA journey: the product, cart and order steps ticked; Identity differs on http (no Secure).
   await openPage('QA');
@@ -827,7 +828,9 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const stepState = (steps, title) => steps.find(([t]) => t === title)?.[1];
   if (stepState(steps1, 'Consent') !== 'todo' && process.env.SMOKE_DUMP) writeFileSync(process.env.SMOKE_DUMP, JSON.stringify(await readLog()));
   check(stepState(steps1, 'Product') === 'ok' && stepState(steps1, 'Cart') === 'ok' && stepState(steps1, 'Confirmation') === 'ok' && stepState(steps1, 'Identity') === 'differs'
-    && stepState(steps1, 'Home') === 'todo' && stepState(steps1, 'Category') === 'todo' && stepState(steps1, 'Consent') === 'todo' && (await qaMark()) === '3/8',
+    && stepState(steps1, 'Home') === 'todo' && stepState(steps1, 'Category') === 'todo' && stepState(steps1, 'Consent') === 'todo' && (await qaMark()) === '3/9'
+    // The click on the tile the server's Choose picked sent no CLICK or SLOT_CLICK: the optional step was tried, so it counts.
+    && stepState(steps1, 'API engagement') === 'missed',
     `QA: the steps this journey covered (${steps1.map((x) => x.join('=')).join(', ')})${stepState(steps1, 'Consent') === 'todo' ? '' : ` Consent: ${(await panel.locator('.qa-steps .qa-step', { hasText: 'Consent' }).innerText()).replace(/\s+/g, ' ').slice(0, 400)}`}`);
   const identityStep = (await panel.locator('.qa-step', { hasText: 'Identity' }).innerText()).replace(/\s+/g, ' ');
   check(identityStep.includes('Secure') && identityStep.includes('clear this site\u2019s cookies before Home'), `QA: Identity names what differs, and that the journey began with DY's cookies set (${identityStep.slice(0, 240)})`);
@@ -835,7 +838,9 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.locator('.qa-step', { hasText: 'Login or signup' }).getByRole('button', { name: 'Skip: doesn\u2019t apply to this site' }).click();
   await wait(300);
   const steps2 = await qaSteps();
-  check(stepState(steps2, 'Login or signup') === 'na' && (await qaMark()) === '3/7' && (await panel.locator('.page-header .capsule').first().innerText().catch(() => '')).includes('3 of 7'),
+  const engagementStep = (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(/^No CLICK or SLOT_CLICK left the browser within 10 s of your click on .+ check DY’s API logs for this visitor’s dyid\.$/.test(engagementStep), `QA: the optional engagement step says what to check (${engagementStep})`);
+  check(stepState(steps2, 'Login or signup') === 'na' && (await qaMark()) === '3/8' && (await panel.locator('.page-header .capsule').first().innerText().catch(() => '')).includes('3 of 8'),
     `QA: a skipped step leaves the count (${await qaMark()})`);
   // Share: the checklist as plain text, as before; then the fix list for the site's team.
   const share = async (item) => {
@@ -845,7 +850,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   };
   await share(/^Copy the checklist as plain text/);
   const checklist = await lastCopied();
-  check(/^Go-live QA on localhost, started \d{1,2} \w{3} \d{4}, \d\d:\d\d:\d\d: 3 of 7 steps seen pass\n/.test(checklist) && checklist.includes('\n✓ Product: Add to Cart: ') && checklist.includes('\n✓ Confirmation: Purchase: ')
+  check(/^Go-live QA on localhost, started \d{1,2} \w{3} \d{4}, \d\d:\d\d:\d\d: 3 of 8 steps seen pass\n/.test(checklist) && checklist.includes('\n✓ Product: Add to Cart: ') && checklist.includes('\n✓ Confirmation: Purchase: ')
     && checklist.includes('\n✕ Identity: ') && /\n {4}Secure: .+Next step: /.test(checklist) && checklist.includes('\n– Login or signup: Skipped') && checklist.includes('\n○ Home: '),
     `QA: the checklist copies every step (${checklist.replace(/\n/g, ' ⏎ ').slice(0, 400)})`);
   await shots('qa');
@@ -923,8 +928,47 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(badge3 === String(Object.values(dots2).reduce((a, b) => a + b, 0) || ''), `the toolbar count matches the dots (${badge3} for ${JSON.stringify(dots2)})`);
   await openPage('QA');
   await panel.getByRole('button', { name: 'End the journey' }).click();
+  await wait(600);
+  // Ending keeps the run for the site: it stays on screen, with Share, and in the list of runs.
+  const savedCard = (await panel.locator('.qa-saved').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(savedCard.startsWith('Run saved') && (await panel.locator('.runs-item').count()) === 1 && (await panel.locator('nav.rail .rail-qa').count()) === 0 && (await panel.locator('main .share-btn').count()) === 1
+    && (await panel.locator('.qa-steps .qa-step').count()) === 9,
+    `QA: ending the journey keeps the run, with Share (${savedCard.slice(0, 160)})`);
+  await shots('qa-saved');
+  // The Fixes tab: what Share sends. A priority and a fix left out change what's shared.
+  await panel.getByRole('tab', { name: 'Fixes' }).click();
+  await wait(200);
+  const fixTitles = await panel.locator('.fix-row:not(.fix-row--out):not(.fix-row--done) .fix-row-title').allInnerTexts();
+  // Leave the first out, then the next one, now first, gets High.
+  await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'Leave out' }).click();
+  await wait(400);
+  await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'High' }).click();
+  await wait(400);
+  const firstOpen = (await panel.locator('.fix-row:not(.fix-row--out) .fix-row-title').first().innerText().catch(() => '')).trim();
+  const pressed = await panel.locator('.fix-row').first().locator('.prio button[aria-pressed="true"]').innerText().catch(() => '');
+  check(fixTitles.length >= 2 && (await panel.locator('.fix-row--out').count()) === 1 && firstOpen === fixTitles[1] && pressed === 'High',
+    `QA Fixes: a priority and a fix left out (${fixTitles.join(' | ')} → first ${firstOpen}, ${pressed})`);
+  await share(/^Copy fixes as tickets/);
+  const triaged = await lastCopied();
+  const triagedTitles = triaged.split('\n').filter((x) => x.startsWith('## [DY]'));
+  check(triagedTitles.length === fixTitles.length - 1 && /\nFix 1 of \d+ · Priority: High · /.test(triaged), `Share follows the choices: High first, the left-out fix gone (${triagedTitles.join(' | ')})`);
+  await shots('qa-fixes');
+  // The next run is compared with this one as you browse.
+  await panel.getByRole('tab', { name: 'Steps' }).click();
+  await panel.getByRole('button', { name: 'Start the next run' }).click();
+  await shop.reload();
+  await wait(3500);
+  const cmp = (await panel.locator('.cmp').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(/Since the last run .*\d+ Fixed \d+ Still there \d+ Not re-tested \d+ New/.test(cmp) && (await panel.locator('nav.rail .rail-qa').count()) === 1, `QA: the next run against the last (${cmp})`);
+  await panel.getByRole('tab', { name: 'Fixes' }).click();
   await wait(300);
-  check((await panel.getByRole('button', { name: 'Start the QA journey' }).count()) === 1 && (await panel.locator('nav.rail .rail-qa').count()) === 0, 'QA: ending the journey');
+  const groupsNow = await panel.locator('.fix-group-title').allInnerTexts();
+  check(groupsNow.some((g) => /^(Still there|Not re-tested yet) \(\d+\)$/i.test(g)) && groupsNow.some((g) => /^Left out \(1\)$/i.test(g)), `QA Fixes on the next run: grouped against the last run (${groupsNow.join(' | ')})`);
+  await shots('qa-retest');
+  await panel.getByRole('tab', { name: 'Steps' }).click();
+  await panel.getByRole('button', { name: 'End the journey' }).click();
+  await wait(600);
+  check((await panel.locator('.runs-item').count()) === 2 && (await panel.locator('.qa-saved').innerText().catch(() => '')).startsWith('Run saved'), 'QA: the second run is kept too, newest first');
 
   // Open: a log saved from this tab replaces the live view (Re-check, which needs the live site,
   // leaves the rail) until Close brings the tab back.
