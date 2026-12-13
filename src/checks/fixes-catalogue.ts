@@ -408,6 +408,267 @@ export function serverQuestion(f: ServerCallFacts, checks: string[]): FixQuestio
 
 // ---- What's working, and the summary -------------------------------------------------------------
 
+// ---- Fix 4: page views, none on a page or several at once ---------------------------------------
+
+/** A load that sent no page view: its path, the context the page set there, and who set it. */
+export interface NoViewLoad {
+  path: string;
+  /** 'empty' when the page set a context with no value, 'missing' when it set none. */
+  context: 'empty' | 'missing';
+  /** "Google Tag Manager (GTM-ABC1234)" when a tag manager set it. */
+  manager: string | null;
+}
+
+export interface NoViewFacts {
+  loads: NoViewLoad[];
+  /** The snippet fix's number, when that fix moves the context and the tag manager sets it here. */
+  snippetFix: number | null;
+  /** The log has loads before the visitor consented, which send nothing and aren't flagged. */
+  beforeConsent: boolean;
+}
+
+const OTHER_CODE = 'DY.recommendationContext = { type: "OTHER", data: [] }';
+
+/** One line per wording, its pages joined: "`/a` and `/b`: …". */
+function sameLines(loads: NoViewLoad[], text: (l: NoViewLoad) => string): string[] {
+  const byText = new Map<string, string[]>();
+  for (const l of loads) {
+    const t = text(l);
+    const paths = byText.get(t) ?? [];
+    if (!paths.includes(l.path)) paths.push(l.path);
+    byText.set(t, paths);
+  }
+  return [...byText].map(([t, paths]) => `${list(paths.map((p) => `\`${p}\``))}: ${t}`);
+}
+
+export function noViewFix(f: NoViewFacts): Omit<FixItem, 'page'> {
+  const paths = [...new Set(f.loads.map((l) => l.path))];
+  const pages = list(paths.map((p) => `\`${p}\``));
+  const plainPages = list(paths);
+  const states = [...new Set(f.loads.map((l) => l.context))];
+  const state = states.length > 1 ? 'empty or missing' : states[0];
+  const manager = f.loads.map((l) => l.manager).find((m) => m) ?? null;
+  const managerName = manager?.replace(/ \(.*\)$/, '') ?? null;
+  const n = f.loads.length;
+  const watch = [
+    ...(f.snippetFix ? [`If fix ${f.snippetFix} moves the context into the page template, set OTHER on these pages there, and this fix comes with it.`] : []),
+    ...(f.beforeConsent ? ["Loads before the visitor consents send nothing; that's expected and isn't flagged."] : []),
+  ];
+  const acceptance = [`${paths.map((p) => `\`${p}\``).join(', ')} set the context before DY's scripts, type OTHER (or a better fit), data \`[]\` or a label. No page sets an empty context.`];
+  return {
+    id: 'page-views-none',
+    checks: ['event.views'],
+    group: 'Counting page views',
+    outcome: 'count every page view',
+    business: {
+      title: "Some pages don't count as page views in DY",
+      why: `DY's code ran on ${plainPages}, but DY recorded no page view there, so these visits are missing from DY's numbers. Anything that targets visitors by the pages they've seen misses them too.`,
+      seen: `Seen on ${plural(n, 'page load')}`,
+      who: manager ? 'Fixed by your web developers, or your tag manager admin' : 'Fixed by your web developers',
+      done: `a re-check shows a page view on ${plainPages}.`,
+      effort: 'small',
+    },
+    developer: {
+      title: `Set a page context on ${plainPages}, so DY counts a page view`,
+      seen: `Seen on ${plural(n, 'page load')}`,
+      who: manager ? 'Web developers, or the tag manager admin while the tag manager sets the context' : 'Web developers',
+      effort: 'small',
+      why: `DY counts a page view when its script runs with a page context. On ${pages} the context was ${state}, and no uia page view went out. DY's docs ask for a context on every page, with OTHER when no other type fits.`,
+      // Pages that differ only by path share a line.
+      saw: sameLines(f.loads, (l) => `DY's scripts ran, ${l.context === 'empty' ? `${l.manager ?? 'the page'} set the context with no value` : 'no context was set'}, and no uia page view went out.`),
+      evidence: null,
+      sawAfter: null,
+      expects: "`DY.recommendationContext` in the `<head>` of every page, before DY's scripts. Pages with no better type use OTHER, with `data: []` or a label.",
+      docs: { title: 'Page Context for Web', url: 'https://dy.dev/docs/page-context' },
+      fix: [{ text: `Set \`${OTHER_CODE}\` on these pages, before DY's scripts run.` }],
+      watch,
+      where: `The template for ${pages}${manager ? `; in ${manager}, the rule that sets the context (${state === 'missing' ? 'none' : 'empty'} here)` : ''}.`,
+      done: [
+        `Open \`${paths[0]}\`. In Network, filter on uia: one request goes out per page load.`,
+        `Atomiser: Events › "One page view per page load and context change" is OK on ${pages}, and Context shows OTHER there.`,
+      ],
+    },
+    ai: {
+      title: `Set a page context on ${plainPages}`,
+      evidence: sameLines(f.loads, (l) => `${l.context === 'empty' ? `the context was set with no value${managerName ? ` by ${managerName}` : ''}` : 'no context was set'}; DY's scripts ran and sent no page view.`),
+      table: null,
+      evidenceCode: null,
+      expected: "`DY.recommendationContext` is set in the `<head>` of every page, before DY's scripts. Pages with no better type use `OTHER`, with `data: []` or a label.",
+      where: `the template that renders ${pages}${manager ? `. If ${managerName} sets the context and that isn't in this codebase, list the change as a human step` : ''}.`,
+      change: [{ text: `Set \`${OTHER_CODE}\` on these pages, before DY's scripts run.` }],
+      humanSteps: manager && !f.snippetFix ? [`In ${manager}, stop the rule that sets an empty context on ${plainPages}, or make it set OTHER.`] : [],
+      donts: ['Never set an empty context: replace it in one step.'],
+      acceptance,
+    },
+  };
+}
+
+export interface BurstFacts {
+  /** Page views in the burst, the time they took, the page and the context types sent. */
+  n: number;
+  time: string;
+  path: string;
+  types: string | null;
+  loads: number;
+}
+
+export function burstFix(f: BurstFacts): Omit<FixItem, 'page'> {
+  return {
+    id: 'page-views-burst',
+    checks: ['event.views'],
+    group: 'Counting page views',
+    outcome: 'count each page view once',
+    business: {
+      title: 'Some pages count as several page views in DY',
+      why: `DY recorded ${f.n} page views within ${f.time} on ${f.path}, with no click in between, so DY's page-view numbers come out too high.`,
+      seen: `Seen on ${plural(f.loads, 'page load')}`,
+      who: 'Fixed by your web developers',
+      done: `a re-check shows one page view per page load on ${f.path}.`,
+      effort: 'small to medium',
+    },
+    developer: {
+      title: `Send one page view per page load: ${f.n} went out within ${f.time} on ${f.path}`,
+      seen: `Seen on ${plural(f.loads, 'page load')}`,
+      who: 'Web developers',
+      effort: 'small to medium',
+      why: `Every context change sends a page view. ${f.n} within ${f.time} with no click means the scripts ran twice or the context changed while the page loaded${f.types ? ` (${f.types})` : ''}.`,
+      saw: [`${f.n} uia page views within ${f.time} on \`${f.path}\`, with no click between${f.types ? `: ${f.types}` : ''}.`],
+      evidence: null,
+      sawAfter: null,
+      expects: 'One page view per page load, and one per route change on single-page sites.',
+      docs: { title: 'Page Context for Web', url: 'https://dy.dev/docs/page-context' },
+      fix: [{ text: "Load DY's scripts once per page, and set the context once per page or route." }],
+      watch: ['Never empty the context between routes: replace it in one step.'],
+      where: "Code that sets `DY.recommendationContext` on route changes or re-renders; anything that adds DY's scripts a second time.",
+      done: [
+        `Load \`${f.path}\`. In Network, filter on uia: one request goes out per page load.`,
+        `Atomiser: Events › "One page view per page load and context change" is OK on \`${f.path}\`.`,
+      ],
+    },
+    ai: {
+      title: 'Send one page view per page load',
+      evidence: [`${f.n} page views went out within ${f.time} on \`${f.path}\` with no click between${f.types ? `: ${f.types}` : ''}.`],
+      table: null,
+      evidenceCode: null,
+      expected: 'One page view per page load, and one per route change on single-page sites.',
+      where: "code that sets `DY.recommendationContext` on route changes or re-renders, and anything that adds DY's scripts a second time.",
+      change: [{ text: "Load DY's scripts once per page, and set the context once per page or route." }],
+      humanSteps: [],
+      donts: ['Never empty the context between routes: replace it in one step.'],
+      acceptance: ['Each page load and each route change sends one page view. The context is never emptied between routes.'],
+    },
+  };
+}
+
+// ---- Fix 5: the site's Content Security Policy ---------------------------------------------------
+
+/** One directive that misses DY: as the policy names it, what it lacks, and its value today. */
+export interface CspDirective {
+  directive: string;
+  /** Hosts it doesn't allow and keywords it lacks: "cdn-eu.dynamicyield.com", "'unsafe-inline'". */
+  missing: string[];
+  /** What DY loads through it: 'style', 'script', 'connect' or 'img'. */
+  kind: 'style' | 'script' | 'connect' | 'img';
+  /** The directive today: "style-src 'self' https://fonts.googleapis.com". */
+  current: string | null;
+}
+
+export interface CspFacts {
+  directives: CspDirective[];
+  /** Where the policy came from. */
+  source: 'header' | 'meta tag';
+  path: string;
+}
+
+const CSP_KIND: Record<CspDirective['kind'], { kind: string; effect: string; use: string }> = {
+  style: { kind: 'style sheets', effect: 'show without their styling', use: 'style-src to apply the CSS of its variations' },
+  script: { kind: 'scripts', effect: 'fail to run', use: 'script-src for its scripts and variation code' },
+  connect: { kind: 'data requests', effect: 'fail to record visits or load recommendations', use: 'connect-src for data and experiences' },
+  img: { kind: 'images', effect: 'show without their images', use: 'img-src for images' },
+};
+
+const orList = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`);
+
+/** What a directive needs added: DY's wildcard for its hosts, the API's for the API, and keywords as they are. */
+function needs(d: CspDirective): string[] {
+  const out: string[] = [];
+  for (const m of d.missing) {
+    const add = m.endsWith('.dynamicyield.com') ? 'https://*.dynamicyield.com' : /\.dy-api\.(eu|com)$/.test(m) ? `https://*.${m.split('.').slice(-2).join('.')}` : m;
+    if (!out.includes(add)) out.push(add);
+  }
+  return out;
+}
+
+export function cspFix(f: CspFacts): Omit<FixItem, 'page'> {
+  const kinds = [...new Set(f.directives.map((d) => d.kind))];
+  const names = f.directives.map((d) => d.directive);
+  const titleNeeds = f.directives.map((d) => `${d.directive} needs ${list(needs(d))}`).join('; ');
+  const diff: Code = {
+    lang: 'diff',
+    text: f.directives.filter((d) => d.current).map((d) => `- ${d.current}\n+ ${d.current} ${needs(d).join(' ')}`).join('\n'),
+  };
+  const blocked = f.directives.map((d) => {
+    const hosts = d.missing.filter((m) => !m.startsWith("'") && m !== 'data:');
+    const words = d.missing.filter((m) => m.startsWith("'") || m === 'data:');
+    return `${d.directive} ${[hosts.length ? `doesn't allow ${orList(hosts)}` : null, words.length ? `lacks ${list(words)}` : null].filter(Boolean).join(' and ')}`;
+  });
+  const done = f.source === 'header'
+    ? `Network, the page's own response, Response Headers: ${list(names)} ${names.length === 1 ? 'includes' : 'include'} ${list([...new Set(f.directives.flatMap(needs))])}. The Console shows no "Refused to load" error for dynamicyield.com.`
+    : `View page source: the Content-Security-Policy meta tag's ${list(names)} ${names.length === 1 ? 'includes' : 'include'} ${list([...new Set(f.directives.flatMap(needs))])}. The Console shows no "Refused to load" error for dynamicyield.com.`;
+  return {
+    id: 'csp',
+    checks: ['errors.csp'],
+    group: "Your site's security policy",
+    outcome: 'let your security policy allow DY',
+    business: {
+      title: "Your site's security policy doesn't allow all of DY's files",
+      why: `Your site tells browsers which outside files its pages may use. It doesn't allow DY's ${orList(kinds.map((k) => CSP_KIND[k].kind))}, so DY experiences that need them can ${orList(kinds.map((k) => CSP_KIND[k].effect))}.`,
+      seen: "Seen in your pages' security policy",
+      who: 'Fixed by your web developers, or the team that runs your web servers or CDN',
+      done: "your pages' security policy allows DY's files.",
+      effort: 'small',
+    },
+    developer: {
+      title: `Allow DY in the Content Security Policy: ${titleNeeds}`,
+      seen: `Seen in the policy of \`${f.path}\``,
+      who: 'Web developers, or the team that runs the web servers or CDN',
+      effort: 'small',
+      // Only what DY uses the directives that miss for.
+      why: `Browsers block what the policy doesn't allow. ${blocked.join('; ')}, so DY's ${orList(kinds.map((k) => CSP_KIND[k].kind))} are blocked. DY uses ${list(kinds.map((k) => CSP_KIND[k].use))}.`,
+      saw: f.directives.map((d) => `${d.directive} in the page's Content-Security-Policy (${f.source}) ${blocked[f.directives.indexOf(d)].replace(`${d.directive} `, '')}.${d.current ? ` Today: \`${d.current}\`.` : ''}`),
+      evidence: null,
+      sawAfter: null,
+      expects: "`connect-src https://*.dynamicyield.com`; `script-src https://*.dynamicyield.com 'unsafe-inline' 'unsafe-eval'`; `style-src https://*.dynamicyield.com 'unsafe-inline'`; `img-src https://*.dynamicyield.com data:`. When Choose runs in the browser, connect-src also needs `https://*.dy-api.eu` (EU) or `https://*.dy-api.com` (US).",
+      docs: { title: 'Configuring CSP with Dynamic Yield', url: 'https://dy.dev/docs/how-to-configure-csp-with-dynamic-yield' },
+      fix: [
+        { text: `Add the missing sources to ${list(names)}, then check the other directives against DY's list.` },
+        ...(diff.text ? [{ code: diff }] : []),
+      ],
+      watch: [
+        "Change the policy where it's set (server, CDN or a meta tag), or the next deploy brings the old one back.",
+        'If a page sends two policies, both must allow DY.',
+      ],
+      where: 'Where the Content-Security-Policy header is set: web server or CDN config, or security middleware (search for `Content-Security-Policy`, `contentSecurityPolicy`, `helmet`, `csp`); or a `<meta http-equiv="Content-Security-Policy">` tag in the head template.',
+      done: [done, `Atomiser: Errors › "The page's Content Security Policy allows what DY needs" is OK.`],
+    },
+    ai: {
+      title: `Allow DY in the Content Security Policy (${list(names)})`,
+      evidence: f.directives.map((d) => `${blocked[f.directives.indexOf(d)]}${d.current ? `; today \`${d.current}\`` : ''}.`),
+      table: null,
+      evidenceCode: diff.text ? diff : null,
+      expected: "`connect-src https://*.dynamicyield.com`; `script-src https://*.dynamicyield.com 'unsafe-inline' 'unsafe-eval'`; `style-src https://*.dynamicyield.com 'unsafe-inline'`; `img-src https://*.dynamicyield.com data:`.",
+      where: 'where the Content-Security-Policy header is set (search for `Content-Security-Policy`, `contentSecurityPolicy`, `helmet`, `csp`), or a `<meta http-equiv="Content-Security-Policy">` tag in the head template. If the policy is set in CDN or server config outside this codebase, list the change as a human step.',
+      change: [{ text: `Add the missing sources to ${list(names)}.` }],
+      humanSteps: [],
+      donts: ['Add no catch-all such as `*` or `https:`, and loosen nothing else in the policy.'],
+      acceptance: [
+        `${list(names)} ${names.length === 1 ? 'includes' : 'include'} ${list([...new Set(f.directives.flatMap(needs))])} and DY's keywords. The four directives match DY's list.`,
+        'Nothing else in the policy is loosened, and no catch-all such as `*` or `https:` is added.',
+      ],
+    },
+  };
+}
+
 export const WORKING = {
   loaded: (n: number) => `DY's scripts loaded on all ${n} page loads.`,
   types: (names: string[]) => `${names.length >= 4 ? 'Every page type' : `${list(names).replace(/^./, (c) => c.toUpperCase())} pages`} tell${names.length >= 4 ? 's' : ''} DY what kind of page ${names.length === 1 && names.length < 4 ? 'it is' : 'they are'}, before DY starts.`,

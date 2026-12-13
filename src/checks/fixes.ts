@@ -9,9 +9,12 @@ import type { LogEntry, PageGroup } from '../shared/log.ts';
 import { hostText, lifeLabel } from '../shared/text.ts';
 import type { EventRow } from './events.ts';
 import {
-  GROUP_OF_PAGE, OUTCOME_OF_PAGE, WORKING, serverCookieFix, serverQuestion, snippetFix, summaryText, valueFix,
-  type ServerCookieFacts, type SnippetFacts, type ValueFacts,
+  GROUP_OF_PAGE, OUTCOME_OF_PAGE, WORKING, burstFix, cspFix, noViewFix, serverCookieFix, serverQuestion, snippetFix, summaryText, valueFix,
+  type CspDirective, type NoViewLoad, type ServerCookieFacts, type SnippetFacts, type ValueFacts,
 } from './fixes-catalogue.ts';
+import { isApiUrl } from '../shared/api.ts';
+import { dyCspVerdict, governing, parsePolicy } from './csp.ts';
+import { policiesOf } from './errors.ts';
 import { reportsOf, rowFindings, type FindingPage, type Reports } from './findings.ts';
 import { isKnownLoad, managerOn, notesOf, setByPage, setupReport, type SetupReport } from './setup.ts';
 import { dataOf, type Check } from './types.ts';
@@ -175,6 +178,8 @@ interface Occurrence {
   page: FindingPage;
   check: Check;
   path: string | null;
+  /** The page load it is on, when it is on one (its page's time). */
+  load?: number;
 }
 
 /** Every differing check, with the page load it was seen on, oldest first. */
@@ -184,7 +189,7 @@ function occurrences(r: Reports, setups: Array<{ group: PageGroup; report: Setup
   for (const c of [...r.context.timing, ...r.context.format, ...r.context.signals]) out.push({ page: 'context', check: c, path: r.context.url ? pathOfUrl(r.context.url) : null });
   for (const c of r.events.checks) out.push({ page: 'events', check: c, path: null });
   for (const g of [...r.events.groups].reverse()) {
-    for (const c of g.checks) out.push({ page: 'events', check: c, path: g.path });
+    for (const c of g.checks) out.push({ page: 'events', check: c, path: g.path, load: g.load });
     for (const row of g.rows) for (const c of rowFindings(row)) out.push({ page: 'events', check: c, path: g.path });
   }
   for (const c of r.api.checks) out.push({ page: 'api', check: c, path: null });
@@ -225,12 +230,13 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
     group: GROUP_OF_PAGE[page] ?? 'Other',
     outcome: OUTCOME_OF_PAGE[page] ?? null,
     business: {
-      title: label,
+      // A check's label says what DY expects: on its own it reads like a pass.
+      title: `DY expects: ${label}`,
       // A one-word detail says little to a business reader: the next step says more.
       why: c.detail.split(/\s+/).length <= 3 && c.fix ? stop(c.fix) : details[0],
       seen: seenBiz,
       who: server ? 'Fixed by your back-end developers' : 'Fixed by your web developers',
-      done: `the Atomiser shows "${c.label}" as OK.`,
+      done: 'a re-check shows this as DY expects.',
       effort: null,
     },
     developer: {
@@ -281,6 +287,8 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   const fixes: FixItem[] = [];
   const has = (id: string) => differs.some((o) => o.check.id === id);
   let tagManager: { name: string; container: string | null } | null = null;
+  // The snippet fix moves the context too, when the tag manager that adds DY's scripts sets it.
+  let snippetMovesContext = false;
 
   // ---- Fix 1: the snippet, when a script such as a tag manager added it --------------------------
   const ownDiffers = setups.filter((s) => s.report.checks.some((c) => c.id === 'setup.own-code' && c.status === 'differs'));
@@ -336,6 +344,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
         skuChecks.add(o.check.id);
       }
     }
+    snippetMovesContext = contextByManager;
     const checks = ['setup.own-code', ...(has('setup.plain') ? ['setup.plain'] : []), ...skuChecks];
     fixes.push({ ...snippetFix(facts, checks), page: 'setup' });
   }
@@ -409,6 +418,81 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     for (const o of differs) if (o.page === 'identity' && checks.includes(o.check.id)) absorbed.add(o);
   }
 
+  // ---- Fix 4: page views, none on a page or several at once --------------------------------------
+  const views = differs.filter((o) => o.page === 'events' && o.check.id === 'event.views' && !absorbed.has(o));
+  // Only loads whose context was empty or missing: with a context set, the cause lies elsewhere.
+  const noView = views.filter((o) => o.check.detail.startsWith('No uia page view')).map((o) => {
+    const g = groups.find((x) => x.page!.t === o.load);
+    const notes = g ? notesOf(g.entries, 'context').filter(setByPage) : [];
+    const last = notes.at(-1);
+    const value = last ? dataOf(last.data).value : undefined;
+    const typed = !!value && typeof value === 'object' && !!(value as { type?: unknown }).type;
+    const by = last ? dataOf(last.data).by : null;
+    const load: NoViewLoad = {
+      path: o.path ?? (g ? pathOfUrl(g.page!.url) : '/'),
+      context: last ? 'empty' : 'missing',
+      manager: Array.isArray(by) ? managerOn(by.map(String)) : null,
+    };
+    return { o, load, typed };
+  }).filter((x) => !x.typed);
+  const none = noView.map((x) => x.o);
+  if (none.length) {
+    const loads = noView.map((x) => x.load);
+    const preConsent = all.some((o) => o.check.id === 'event.views' && o.check.status === 'na' && o.check.detail.includes('userActiveConsent'));
+    // The snippet fix, when there is one, sorts first (Setup), so it is fix 1.
+    // When the page in view is one of them, Context's "no type" is the same empty context.
+    const sameCtx = differs.filter((o) => o.page === 'context' && o.check.id === 'context.type' && !absorbed.has(o) && loads.some((l) => l.context === 'empty' && l.path === o.path));
+    const fix = noViewFix({ loads, snippetFix: snippetMovesContext && loads.some((l) => l.manager) ? 1 : null, beforeConsent: preConsent });
+    fixes.push({ ...fix, checks: [...fix.checks, ...(sameCtx.length ? ['context.type'] : [])], page: 'events' });
+    for (const o of [...none, ...sameCtx]) absorbed.add(o);
+  }
+  const bursts = views.filter((o) => !absorbed.has(o) && /page views? within|came within/.test(o.check.detail));
+  if (bursts.length) {
+    const d = bursts[0].check.detail;
+    const n = Number(/(\d+) page views/.exec(d)?.[1] ?? 2);
+    const time = /within ([\d.,]+ ?(?:ms|s))/.exec(d)?.[1] ?? 'a moment';
+    const types = /with no click between them: (.+?)(?:, and \d+ more bursts? later)?\. DY counts/.exec(d)?.[1] ?? null;
+    // Each page view of a burst also differs on its own row ("One page view at a time"): the same fix.
+    const rowsToo = differs.filter((o) => o.page === 'events' && o.check.id === 'event.burst' && !absorbed.has(o));
+    // On the load Context shows, one change (the context set once per page or route) also closes
+    // "Doesn't switch while the page loads", and the OTHER DY used after the page emptied the context.
+    const onContextLoad = r.context.load !== null && bursts.some((o) => o.load === r.context.load);
+    const ctxToo = onContextLoad
+      ? differs.filter((o) => o.page === 'context' && !absorbed.has(o) && (o.check.id === 'context.steady' || (o.check.id === 'context.own' && /emptied the context/.test(o.check.detail))))
+      : [];
+    const fix = burstFix({ n, time, path: bursts[0].path ?? '/', types, loads: bursts.length });
+    const closes = [...fix.checks, ...(rowsToo.length ? ['event.burst'] : []), ...new Set(ctxToo.map((o) => o.check.id))];
+    fixes.push({ ...fix, checks: closes, page: 'events' });
+    for (const o of [...bursts, ...rowsToo, ...ctxToo]) absorbed.add(o);
+  }
+
+  // ---- Fix 5: the site's security policy ----------------------------------------------------------
+  const csp = differs.find((o) => o.page === 'errors' && o.check.id === 'errors.csp' && !absorbed.has(o));
+  const shownAt = r.errors.current !== null ? r.errors.loads[r.errors.current]?.t : undefined;
+  const shown = csp ? groups.find((g) => g.page!.t === shownAt) ?? groups.at(-1) : undefined;
+  const policies = shown ? policiesOf(shown) ?? [] : [];
+  if (csp && shown && policies.length) {
+    // As the Errors page judges it: Choose or Engagement called from the browser.
+    const usesApi = log.some((e) => (e.k === 'dy' && isApiUrl(e.url)) || (e.k === 'note' && /^(fetch|xhr)(-error)?$/.test(e.kind) && isApiUrl(String(dataOf(e.data).url ?? ''))));
+    const verdict = dyCspVerdict(policies, shown.page!.url, setupReport(shown).region, usesApi);
+    const kindOf = (why: string): CspDirective['kind'] => (/style/i.test(why) ? 'style' : /image/i.test(why) ? 'img' : /script|variation code/i.test(why) ? 'script' : 'connect');
+    const directives: CspDirective[] = [];
+    for (const m of verdict.misses) {
+      let d = directives.find((x) => x.directive === m.directive);
+      if (!d) {
+        const g = policies.map((text) => governing(parsePolicy(text), m.directive)).find((x) => x && x.name === m.directive) ?? null;
+        d = { directive: m.directive, missing: [], kind: kindOf(m.why), current: g ? [g.name, ...g.sources].join(' ') : null };
+        directives.push(d);
+      }
+      if (!d.missing.includes(m.missing)) d.missing.push(m.missing);
+    }
+    if (directives.length) {
+      const header = !!shown.page!.csp?.enforce?.length;
+      fixes.push({ ...cspFix({ directives, source: header ? 'header' : 'meta tag', path: pathOfUrl(shown.page!.url) }), page: 'errors' });
+      absorbed.add(csp);
+    }
+  }
+
   // ---- Every other check that differs: a fix of its own --------------------------------------------
   const byKey = new Map<string, Occurrence[]>();
   for (const o of differs) {
@@ -460,7 +544,9 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     const ctx = notesOf(g.entries, 'context').filter(setByPage).map((n) => dataOf(dataOf(n.data).value).type).filter((x): x is string => typeof x === 'string');
     const rows = r.events.groups.filter((e) => e.load === t).flatMap((e) => e.rows.map((row) => row.label ?? row.name));
     const received = [...new Set(rows)];
-    return { t, path: pathOfUrl(g.page!.url), type: ctx.at(-1) ?? null, received: received.length ? received.join(', ') : 'nothing' };
+    // Before the visitor consents DY collects nothing, which isn't a fault.
+    const beforeConsent = r.events.groups.some((e) => e.load === t && e.checks.some((c) => c.id === 'event.views' && c.status === 'na' && c.detail.includes('userActiveConsent')));
+    return { t, path: pathOfUrl(g.page!.url), type: ctx.at(-1) ?? null, received: received.length ? received.join(', ') : beforeConsent ? 'nothing yet (before consent)' : 'nothing' };
   });
   const now = times.length ? Math.max(...times) : 0;
   const ids = [r.identity.dyid ? { c: r.identity.dyid, by: r.identity.dyidBy } : null, r.identity.dyidServer ? { c: r.identity.dyidServer, by: r.identity.dyidServerBy } : null]

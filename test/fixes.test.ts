@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fixForCheck, fixList } from '../src/checks/fixes.ts';
 import type { LogEntry } from '../src/shared/log.ts';
-import { cookie, DYID, scriptWrites, SITE, snapshot, T0 } from './fixtures.ts';
+import { cookie, DYID, note, scriptWrites, SITE, snapshot, T0 } from './fixtures.ts';
 import { ADD, journey, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
 
 const GTM = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST1:1:2000';
@@ -87,7 +87,8 @@ test('_dyid_server from the server but without Secure: a fix of its own that nam
   const l = fixList(insecure, O);
   assert.deepEqual(l.fixes.map((f) => f.id), ['identity.secure']);
   const [fix] = l.fixes;
-  assert.equal(fix.business.title, '_dyid_server: Secure');
+  assert.equal(fix.business.title, 'DY expects: _dyid_server: Secure');
+  assert.equal(fix.business.done, 'a re-check shows this as DY expects.');
   assert.equal(fix.business.why, 'Add Secure to the Set-Cookie header.');
   assert.equal(fix.developer.title, 'Add Secure to the Set-Cookie header (_dyid_server)');
   assert.deepEqual(fix.developer.saw, ['Secure: No (_dyid_server).']);
@@ -104,4 +105,60 @@ test('the same finding on several loads is one fix, and each path is listed once
   const snippet = l.fixes.find((f) => f.id === 'snippet')!;
   assert.equal(snippet.developer.saw.find((s) => s.startsWith('Pages:')), 'Pages: `/` (2 loads), `/c/dresses`.');
   assert.equal(l.fixes.filter((f) => f.id === 'snippet').length, 1);
+});
+
+test('pages with an empty context: one fix that names them, and points to the snippet fix that moves the context', () => {
+  // The tag manager sets the context on the account pages, with no value; one load before consent sends nothing.
+  const account = (at: number, path: string) => viaGtm(at, path, {}).filter((e) => !(e.k === 'dy' && e.kind === 'pageview'));
+  const before = shopLoad(-MINUTE, '/', { type: 'HOMEPAGE' }, [], { consentValue: { accepted: false } }).filter((e) => !(e.k === 'dy' && e.kind === 'pageview'));
+  const l = fixList([...before, ...viaGtm(0, '/', { type: 'HOMEPAGE' }), ...account(MINUTE, '/account/login'), ...account(2 * MINUTE, '/account/')], O);
+  assert.deepEqual(l.fixes.map((f) => f.id), ['snippet', 'page-views-none']);
+  const fix = l.fixes[1];
+  assert.equal(fix.group, 'Counting page views');
+  assert.equal(fix.business.title, "Some pages don't count as page views in DY");
+  assert.equal(fix.developer.title, 'Set a page context on /account/login and /account/, so DY counts a page view');
+  assert.deepEqual(fix.developer.watch, [
+    'If fix 1 moves the context into the page template, set OTHER on these pages there, and this fix comes with it.',
+    "Loads before the visitor consents send nothing; that's expected and isn't flagged.",
+  ]);
+  // Pages that differ only by path share a line.
+  assert.deepEqual(fix.developer.saw, ['`/account/login` and `/account/`: DY\'s scripts ran, Google Tag Manager (GTM-TEST1) set the context with no value, and no uia page view went out.']);
+  assert.match(fix.developer.where, /^The template for `\/account\/login` and `\/account\/`; in Google Tag Manager \(GTM-TEST1\), the rule that sets the context \(empty here\)\.$/);
+  assert.match(l.summary, /count every page view/);
+  // The load before consent: nothing yet, which isn't a fault.
+  assert.equal(l.pages[0].received, 'nothing yet (before consent)');
+});
+
+test('several page views at once: one fix with the count, the time and the contexts', () => {
+  const ctxs = [{ type: 'HOMEPAGE' }, { type: 'OTHER', data: [] }, { type: 'HOMEPAGE' }];
+  const log = shopLoad(0, '/', { type: 'HOMEPAGE' }).concat(
+    ctxs.slice(1).map((ctx, i) => ({ ...shopLoad(0, '/', ctx).find((e) => e.k === 'dy' && e.kind === 'pageview')!, t: T0 + 400 + i * 200, id: `burst-${i}` }) as LogEntry),
+    ctxs.slice(1).map((ctx, i) => note(T0 + 390 + i * 200, 'context', { value: ctx, by: [`${SITE}/:12:5`], script: { src: null, inHead: true } })),
+  );
+  const l = fixList(log, O);
+  const fix = l.fixes.find((f) => f.id === 'page-views-burst');
+  assert.ok(fix, l.fixes.map((f) => `${f.id}: ${f.developer.title}`).join(' | '));
+  assert.match(fix.developer.title, /^Send one page view per page load: 3 went out within \d+ ms on \/$/);
+  assert.equal(fix.business.title, 'Some pages count as several page views in DY');
+  // One change closes the rows' "One page view at a time" and Context's "Doesn't switch while the page loads" too.
+  assert.deepEqual(fix.checks, ['event.views', 'event.burst', 'context.steady']);
+  assert.deepEqual(l.fixes.map((f) => f.id), ['page-views-burst']);
+});
+
+test('a security policy that misses DY: the directive, its value today and a diff', () => {
+  const policy = "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.example.net; script-src 'self' https://*.dynamicyield.com 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https://*.dynamicyield.com; img-src 'self' https://*.dynamicyield.com data:";
+  const log = shopLoad(0, '/', { type: 'HOMEPAGE' }).map((e) => (e.k === 'page' ? { ...e, csp: { enforce: [policy], report: [] } } : e));
+  const l = fixList(log, O);
+  const fix = l.fixes.find((f) => f.id === 'csp');
+  assert.ok(fix, l.fixes.map((f) => f.id).join(', '));
+  assert.equal(fix.group, "Your site's security policy");
+  assert.equal(fix.developer.title, 'Allow DY in the Content Security Policy: style-src needs https://*.dynamicyield.com');
+  assert.equal(fix.business.why, "Your site tells browsers which outside files its pages may use. It doesn't allow DY's style sheets, so DY experiences that need them can show without their styling.");
+  assert.equal(fix.developer.saw[0], "style-src in the page's Content-Security-Policy (header) doesn't allow cdn-eu.dynamicyield.com. Today: `style-src 'self' 'unsafe-inline' https://fonts.example.net`.");
+  assert.equal(fix.developer.seen, 'Seen in the policy of `/`');
+  // Only what DY uses the missing directive for.
+  assert.match(fix.developer.why, /DY uses style-src to apply the CSS of its variations\.$/);
+  assert.equal(fix.business.seen, "Seen in your pages' security policy");
+  const code = fix.developer.fix.find((x) => x.code)?.code;
+  assert.equal(code?.text, "- style-src 'self' 'unsafe-inline' https://fonts.example.net\n+ style-src 'self' 'unsafe-inline' https://fonts.example.net https://*.dynamicyield.com");
 });

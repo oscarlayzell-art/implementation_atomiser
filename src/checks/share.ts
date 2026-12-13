@@ -232,7 +232,7 @@ function rules(l: FixList): string[] {
   const hosts = eu ? ['cdn-eu', 'st-eu', 'rcom-eu'] : ['cdn', 'st', 'rcom'];
   return [
     "DY's snippet goes immediately after the opening `<head>` tag on every page, in this order: preconnect links, the page context (`DY.recommendationContext`), `api_dynamic.js`, `api_static.js`. Both scripts are plain `<script src>` tags: never `async`, never `defer`, never added by a tag manager.",
-    `Keep the section ID${l.sectionId ? ` \`${l.sectionId}\`` : ''} and the ${eu ? 'EU' : 'US'} hosts (${hosts.map((h) => `\`${h}\``).join(', ').replace(/, ([^,]*)$/, ' and $1')}.dynamicyield.com) exactly as they are.`,
+    `Keep the section ID${l.sectionId ? ` \`${l.sectionId}\`` : ''} and the ${eu ? 'EU' : 'US'} hosts ${hosts.map((h) => `\`${h}.dynamicyield.com\``).join(', ').replace(/, ([^,]*)$/, ' and $1')} exactly as they are.`,
     "DY's event names, `dyType` values and property names are fixed by DY's schemas: don't rename them. Money values are JSON numbers. SKUs are strings, exactly as in the product feed.",
     "DY's script writes `_dyid` and `_dyjsession`: never write them yourself. `_dyid_server` is the only DY cookie the site's server writes, as a copy of `_dyid`.",
     'No DY cookie for a visitor who hasn\'t consented, and remove `_dyid_server` when consent is withdrawn.',

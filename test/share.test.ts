@@ -62,7 +62,7 @@ test('AI brief: Markdown with the rules and tasks, and JSON that matches it', ()
   assert.ok(md.startsWith('# Dynamic Yield fixes for www.example.com\n'));
   assert.ok(md.includes('from a check of the live site on 10 Dec 2026, 12:00 to 12:02 UTC (3 page loads). Two tasks.'));
   assert.ok(md.includes('\n## Your job\n') && md.includes('\n## DY rules that apply to every task\n'));
-  assert.ok(md.includes("Keep the section ID `9876543` and the EU hosts"));
+  assert.ok(md.includes('Keep the section ID `9876543` and the EU hosts `cdn-eu.dynamicyield.com`, `st-eu.dynamicyield.com` and `rcom-eu.dynamicyield.com` exactly as they are.'));
   assert.ok(md.includes('\n## Task 1: ') && md.includes('\n## Task 2: '));
   const json = aiJson(l);
   assert.equal(json.format, 'implementation-atomiser-fixes/0.1');
