@@ -239,7 +239,9 @@ The checks behind it:
   else its breadcrumb nav) and `<html lang>`. Then every context in the tab, newest first (folded).
 
 **Events** lists every dpx event and uia page view in the tab, newest first, grouped by page load,
-with filters for dpx, uia and Differs. Open a row for each property as sent, what was checked, the
+with filters for dpx, uia and Differs. **Custom** hides the site's own events (dpx events with no
+dyType) and is remembered; a hidden custom event that differs still shows under Differs and in a
+note at the foot of the page. Open a row for each property as sent, what was checked, the
 next step, and the raw request. The suggested version 1 events are checked against DY's schemas:
 
 - **Add to Cart:** value, productId (a string), quantity and the optional cart are there and of the

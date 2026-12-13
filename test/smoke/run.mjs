@@ -401,7 +401,7 @@ try {
   await openPage('Events');
   text = await panel.locator('main').innerText();
   const chips = await panel.locator('.filters .dsi-filter').allInnerTexts();
-  check(chips.length === 4 && /^Differs\s+[1-9]/.test(chips[3]), `Events filters with counts (${chips.join(' | ')})`);
+  check(chips.length === 5 && /^Differs\s+[1-9]/.test(chips[3]) && /^Custom\s+[1-9]/.test(chips[4]), `Events filters with counts (${chips.join(' | ')})`);
   const evRows = await panel.locator('.ev-row').evaluateAll((els) => els.map((el) => [el.querySelector('.ev-title')?.textContent, el.querySelector('.ev-summary')?.textContent, el.querySelector('.ev-status')?.textContent]));
   const evRow = (title, summary) => evRows.find(([t, s]) => t === title && (!summary || s.includes(summary)));
   check(evRow('Add to Cart', 'productId SKU-123')?.[2] === 'as expected' && evRow('Add to Cart', 'productId SKU-2')?.[2] === 'differs', `Events: SKU-123 add as expected, SKU-2 add differs (${evRows.filter((r) => r[0] === 'Add to Cart').map((r) => r.join(' / ')).join(' ; ')})`);
@@ -426,6 +426,21 @@ try {
   check(differsDetail.includes('The context says SKU-123') && differsDetail.includes('Check both SKUs in the feed'), 'Events: the differing add says why, with the next step');
   check(/\d+ events on 2 pages since \d\d:\d\d:\d\d\./.test(text), 'Events footer counts events and pages');
   await shots('events');
+  // Custom events hide with one chip; a custom event that differs stays under Differs and in the note.
+  await panel.locator('.filter-toggle').click();
+  await wait(200);
+  const hiddenText = await panel.locator('main').innerText();
+  const titlesHidden = await panel.locator('.ev-title').allInnerTexts();
+  check(!titlesHidden.includes('Leaving') && titlesHidden.includes('Add to Cart') && /1 custom event hidden, 1 differs \(still under Differs\)\./.test(hiddenText) && /^Custom hidden/.test(await panel.locator('.filter-toggle').innerText()),
+    `Events: Custom hides the custom events and says one differs (${hiddenText.match(/\d+ custom events? hidden[^.]*\./)?.[0]})`);
+  await shots('events-custom-hidden');
+  await panel.locator('.dsi-filter', { hasText: 'Differs' }).click();
+  await wait(200);
+  check((await panel.locator('.ev-title').allInnerTexts()).includes('Leaving'), 'Events: a hidden custom event that differs still shows under Differs');
+  await panel.locator('.dsi-filter', { hasText: 'All' }).click();
+  await panel.locator('.events-hidden .link').click();
+  await wait(200);
+  check((await panel.locator('.ev-title').allInnerTexts()).includes('Leaving'), 'Events: Show brings custom events back');
 
   // API calls (0.6.7 layout): the visit in one card with every check folded, the newest page with
   // calls, earlier pages one line each. Each Choose reads as a few lines; its tables and raw bodies fold.

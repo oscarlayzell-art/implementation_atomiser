@@ -632,3 +632,17 @@ function keyRows(raw: Record<string, unknown>): PropRow[] {
   const keys = [...order.filter((k) => k in raw), ...Object.keys(raw).filter((k) => !order.includes(k))];
   return keys.map((k) => row(k, raw[k], '', null));
 }
+
+export type EventFilter = 'all' | 'dpx' | 'uia' | 'differs';
+
+/** A dpx event with no dyType: the site's own event, not one of DY's standard events. */
+export function isCustom(r: EventRow): boolean {
+  return r.source === 'dpx' && !r.dyType;
+}
+
+/** Whether a row shows under a filter. Hidden custom events still show under Differs, so hiding them never hides a problem. */
+export function shows(r: EventRow, f: EventFilter, custom = true): boolean {
+  if (f === 'differs') return r.status === 'differs';
+  if (!custom && isCustom(r)) return false;
+  return f === 'all' || r.source === f;
+}

@@ -2,12 +2,10 @@
 // against DY's schema and DY's other signals, from src/checks/events.ts.
 
 import { useMemo, useState } from 'preact/hooks';
-import { eventsReport, type EventGroup, type EventRow, type EventsReport, type EventStatus, type PropRow } from '../checks/events.ts';
+import { eventsReport, isCustom, shows, type EventFilter, type EventGroup, type EventRow, type EventsReport, type EventStatus, type PropRow } from '../checks/events.ts';
 import type { LogEntry } from '../shared/log.ts';
-import { CheckRow, CopyNote, PageHeader, StatusIcon, useFile, useMask } from './parts.tsx';
+import { CheckRow, CopyNote, PageHeader, StatusIcon, useFile, useMask, useRemembered } from './parts.tsx';
 import { clock, detailText } from './view.ts';
-
-type EventFilter = 'all' | 'dpx' | 'uia' | 'differs';
 
 const FILTERS: Array<{ id: EventFilter; label: string }> = [
   { id: 'all', label: 'All' },
@@ -16,16 +14,16 @@ const FILTERS: Array<{ id: EventFilter; label: string }> = [
   { id: 'differs', label: 'Differs' },
 ];
 
-function shows(r: EventRow, f: EventFilter): boolean {
-  return f === 'all' || (f === 'differs' ? r.status === 'differs' : r.source === f);
-}
-
 export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?: EventsReport; onClear: () => void }) {
   const r = useMemo(() => report ?? eventsReport(log), [report, log]);
   const file = useFile();
   const [filter, setFilter] = useState<EventFilter>('all');
+  const [custom, setCustom] = useRemembered<boolean>('ia.events.custom', true);
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const counts: Record<EventFilter, number> = { all: r.counts.all, dpx: r.counts.dpx, uia: r.counts.uia, differs: r.counts.differs };
+  const customRows = r.groups.flatMap((g) => g.rows.filter(isCustom));
+  const hidden = custom ? 0 : customRows.length;
+  const hiddenDiffer = custom ? 0 : customRows.filter((x) => x.status === 'differs').length;
+  const counts: Record<EventFilter, number> = { all: r.counts.all - hidden, dpx: r.counts.dpx - hidden, uia: r.counts.uia, differs: r.counts.differs };
   const toggle = (id: string): void =>
     setOpen((prev) => {
       const next = new Set(prev);
@@ -33,7 +31,7 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
       else next.add(id);
       return next;
     });
-  const groups = r.groups.map((g) => ({ g, rows: g.rows.filter((x) => shows(x, filter)) })).filter((x) => x.rows.length || (filter === 'all' && x.g.checks.some((c) => c.status === 'differs')));
+  const groups = r.groups.map((g) => ({ g, rows: g.rows.filter((x) => shows(x, filter, custom)) })).filter((x) => x.rows.length || (filter === 'all' && x.g.checks.some((c) => c.status === 'differs')));
   return (
     <>
       <PageHeader
@@ -57,6 +55,17 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
             {f.label} <span class="dsi-mono">{counts[f.id]}</span>
           </button>
         ))}
+        {customRows.length > 0 && (
+          <button
+            type="button"
+            class="dsi-filter filter-toggle"
+            aria-pressed={custom}
+            title={custom ? 'Hide custom events (the site’s own events, not DY’s standard ones)' : 'Show custom events again'}
+            onClick={() => setCustom(!custom)}
+          >
+            {custom ? 'Custom' : 'Custom hidden'} <span class="dsi-mono">{customRows.length}</span>
+          </button>
+        )}
       </div>
 
       {r.checks.length > 0 && (
@@ -76,6 +85,21 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
         groups.map(({ g, rows }) => <Group key={`${g.t}:${g.path}`} g={g} rows={rows} open={open} onToggle={toggle} />)
       ) : (
         <p class="empty">{r.counts.all ? `Nothing for this filter${file ? '' : ' yet'}.` : file ? 'No DY events or page views in this file.' : 'No DY events or page views in this tab yet.'}</p>
+      )}
+
+      {hidden > 0 && filter !== 'uia' && (
+        <p class="note events-hidden">
+          {hidden} custom {hidden === 1 ? 'event' : 'events'} hidden
+          {hiddenDiffer > 0 && (
+            <span class="differs-ink">
+              , {hiddenDiffer} {hiddenDiffer === 1 ? 'differs' : 'differ'} (still under Differs)
+            </span>
+          )}
+          .{' '}
+          <button type="button" class="link" onClick={() => setCustom(true)}>
+            Show
+          </button>
+        </p>
       )}
 
       {r.counts.all > 0 && r.since !== null && (

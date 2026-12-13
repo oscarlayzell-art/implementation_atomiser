@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { eventsReport, type EventRow, type EventsReport } from '../src/checks/events.ts';
+import { eventsReport, isCustom, shows, type EventRow, type EventsReport } from '../src/checks/events.ts';
 import type { LogEntry } from '../src/shared/log.ts';
 import { SITE, T0, dpx, load, note, page, uia, type LoadOptions } from './fixtures.ts';
 
@@ -322,4 +322,19 @@ test('Add to Cart with value null names the value its cart line gives', () => {
   assert.equal(prop(r, 'value')?.status, 'differs');
   assert.match(prop(r, 'value')?.check ?? '', /^Missing\. Its cart line gives price × quantity: \d/);
   assert.match(r.fix ?? '', /^Send price times quantity of the items added, as a number: here \d/);
+});
+
+test('hiding custom events keeps DY events, page views and custom problems under Differs', () => {
+  const r = eventsReport(productLoad([[5000, 'Add to Cart', ADD], [6000, 'PLP tile click', { sku: 'A' }], [6300, 'PLP tile click', { sku: 'A' }], [6400, 'Unknown standard', { dyType: 'made-up-v1' }]]));
+  const all = rows(r);
+  const custom = all.filter(isCustom);
+  assert.deepEqual(custom.map((x) => x.name), ['PLP tile click', 'PLP tile click']);
+  assert.ok(!isCustom(row(r, 'Unknown standard')), 'an unchecked standard event is not custom');
+  assert.ok(!all.some((x) => x.source === 'uia' && isCustom(x)));
+  const twin = custom.find((x) => x.status === 'differs')!;
+  assert.ok(twin, 'the repeat within a second differs');
+  assert.ok(!shows(twin, 'all', false) && !shows(twin, 'dpx', false), 'hidden under All and dpx');
+  assert.ok(shows(twin, 'differs', false), 'still under Differs');
+  assert.ok(shows(twin, 'all', true));
+  assert.ok(all.filter((x) => !isCustom(x)).every((x) => shows(x, 'all', false)));
 });
