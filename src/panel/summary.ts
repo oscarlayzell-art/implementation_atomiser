@@ -312,6 +312,12 @@ function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
       const count = (k: string) => (Array.isArray(st?.[k]) ? (st?.[k] as unknown[]).length : 0);
       return { tag: 'storage', style: 'plain', text: `DY keys in storage: ${count('local')} local, ${count('session')} session` };
     }
+    case 'campaigns': {
+      const list = Array.isArray(d.campaigns) ? (d.campaigns as unknown[]).map(obj) : [];
+      const shown = list.filter((c) => c?.rendered === true).length;
+      const names = list.slice(0, 3).map((c) => String(c?.name ?? '?')).join(', ');
+      return { tag: 'campaigns', style: 'plain', text: `DY ran ${list.length} campaign${list.length === 1 ? '' : 's'}, ${shown} on the page`, sub: names ? `${names}${list.length > 3 ? ', …' : ''}` : undefined };
+    }
     case 'script-tag': {
       const where = d.inHead ? `in head, ${Number(d.headIndex) + 1} of ${String(d.headCount)}` : 'not in head';
       const how = d.async ? 'async' : d.defer ? 'defer' : 'sync';

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { decodeStored, experiencesReport, parseExps } from '../src/checks/experiences.ts';
+import { campaignsOf, isControl } from '../src/shared/campaigns.ts';
+import { campaignAdminUrl } from '../src/shared/dy.ts';
 import type { LogEntry } from '../src/shared/log.ts';
 import { answer, choose, cookie, decision, DYID, jsonBody, load, noDecision, note, req, SESSION, SITE, snapshot, T0, uia } from './fixtures.ts';
 
@@ -94,4 +96,83 @@ test('dyexps as DY’s script writes it reads as campaign, version, variation an
   const r = experiencesReport(log);
   assert.equal(r.stored[0].exps?.length, 2);
   assert.equal(r.stored[0].matched, 1);
+});
+
+// ---- One row per campaign, by name (0.7.x) -----------------------------------------------------
+
+const named = (over: Record<string, unknown>) => ({
+  id: '1208154', name: 'HP carousel', experience: 'Pop v NextML', experienceId: '2741800', type: 'SmartObject - Single',
+  variations: ['NextML'], variationIds: ['104859933'], experiment: '1878113', beaconVariations: ['103039552'], weight: 45,
+  selector: '#main > div', place: 'after', found: true, rendered: true, ...over,
+});
+
+test('campaigns DY’s script named merge with its beacons by experiment ID, one row per campaign', () => {
+  const log = [
+    ...load({ sent: ['_dyid'] }),
+    uia(at(200), { type: 'HOMEPAGE', data: [] }),
+    ...impression(at(400), 1878113, 103039552),
+    ...impression(at(410), 1676556, 102280259),
+    note(at(1600), 'campaigns', {
+      campaigns: [
+        named({}),
+        named({ id: '2', name: 'Size guide', experiment: '2001', selector: '#size-guide', found: false, rendered: false }),
+        named({ id: '3', name: 'Exit offer', experiment: '2002', selector: null, found: null, rendered: false }),
+        named({ id: '4', name: 'Low stock', experiment: '2003', variations: ['do_nothing_action'], rendered: false }),
+      ],
+    }),
+  ];
+  const r = experiencesReport(log);
+  assert.equal(r.named, true);
+  const by = Object.fromEntries(r.campaigns.map((c) => [c.name, c]));
+  assert.deepEqual(Object.keys(by).sort(), ['Campaign 1676556', 'Exit offer', 'HP carousel', 'Low stock', 'Size guide']);
+  assert.equal(by['HP carousel'].on[0].status, 'shown');
+  assert.equal(by['HP carousel'].campaignId, '1208154');
+  assert.equal(by['HP carousel'].on[0].impressions, 1);
+  assert.equal(by['Size guide'].on[0].status, 'missing');
+  assert.equal(by['Exit offer'].on[0].status, 'waiting');
+  assert.equal(by['Low stock'].on[0].status, 'control');
+  assert.equal(by['Campaign 1676556'].named, false);
+  assert.equal(by['Campaign 1676556'].on[0].status, 'shown');
+  assert.deepEqual(r.visit.missing.map((c) => c.name), ['Size guide']);
+  assert.deepEqual(r.visit.waiting.map((c) => c.name), ['Exit offer']);
+  assert.equal(r.visit.control, 1);
+});
+
+test('campaignsOf keeps only what it can read, and control is the do-nothing variation', () => {
+  assert.equal(campaignsOf(null), null);
+  assert.equal(campaignsOf({ campaigns: 'x' }), null);
+  const c = campaignsOf({ campaigns: [{ id: 12, name: 7, variations: ['A', 3, null], found: 'yes' }, { name: 'no id' }] });
+  assert.equal(c?.campaigns.length, 1);
+  assert.deepEqual([c?.campaigns[0].id, c?.campaigns[0].name, c?.campaigns[0].variations, c?.campaigns[0].found], ['12', '7', ['A', '3'], null]);
+  assert.equal(isControl({ variations: ['do_nothing_action'] }), true);
+  assert.equal(isControl({ variations: ['NextML'] }), false);
+});
+
+test('across pages: a campaign that changed variation, and recommendations asked with other SKUs of the same type', () => {
+  const recs = (t: number, type: string, data: string[], fallback = false) =>
+    req(t, `${PX}/batch?cnst=1`, {
+      method: 'POST', type: 'ping', status: 200,
+      body: jsonBody({ md: {}, data: [{ type: 'imp', expId: 9001, verId: '1', varIds: [5], rcomInfo: [{ context: { type, data }, fallback, slots: [{ pId: 'a' }] }] }] }),
+    });
+  const log = [
+    ...load({ sent: ['_dyid'] }),
+    uia(at(200), { type: 'PRODUCT', data: ['1401188'] }),
+    ...impression(at(300), 7001, 1),
+    recs(at(400), 'PRODUCT', ['M1401188']),
+    recs(at(410), 'CART', ['x', 'y']),
+    ...load({ sent: ['_dyid'], t0: at(10_000), url: `${SITE}/p/2` }),
+    uia(at(10_200), { type: 'PRODUCT', data: ['2'] }),
+    ...impression(at(10_300), 7001, 2),
+    recs(at(10_400), 'PRODUCT', ['2'], true),
+  ];
+  const r = experiencesReport(log);
+  assert.deepEqual(r.visit.varied.map((c) => c.experiment), ['7001']);
+  assert.deepEqual(r.visit.recs.ctxDiffers.map((c) => c.experiment), ['9001']);
+  assert.deepEqual(r.visit.recs.fallback.map((c) => c.experiment), ['9001']);
+  assert.equal(r.pages.length, 2);
+});
+
+test('the campaign admin link opens a campaign by its ID in the section’s region', () => {
+  assert.equal(campaignAdminUrl('9881234', '1208154'), 'https://adm.dynamicyield.eu/r?redirectToSectionId=9881234#/r/smarts/edit/1208154');
+  assert.equal(campaignAdminUrl('8771234', '42'), 'https://adm.dynamicyield.com/r?redirectToSectionId=8771234#/r/smarts/edit/42');
 });

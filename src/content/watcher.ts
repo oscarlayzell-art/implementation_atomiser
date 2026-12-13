@@ -5,6 +5,7 @@
 
 import { keepForDy } from '../checks/csp.ts';
 import { isApiUrl, MAX_API_RESPONSE } from '../shared/api.ts';
+import type { CampaignsNote, PageCampaign } from '../shared/campaigns.ts';
 import { CookieFilter, parseCookieWrite } from '../shared/cookies.ts';
 import { DY_HOSTS, isDyHost, isDyName } from '../shared/dy.ts';
 import { findDyIds, mayHoldDyId } from '../shared/dyids.ts';
@@ -564,12 +565,116 @@ import { siteOf } from '../shared/site.ts';
     return out;
   }
   const storageNow = () => ({ local: storageKeys(() => localStorage), session: storageKeys(() => sessionStorage), ids: localIds(), exps: expsValues(), retry: retryKept() });
+  // ---- The campaigns DY's script ran, by name ------------------------------------------------
+  // DY's own debugging calls (its troubleshooting article runs them in the console): which campaigns
+  // ran, with their names, and which DY put on the page. Read only, once the page has settled.
+  const dec = (v: unknown): string | null => {
+    if (typeof v === 'number') return String(v);
+    if (typeof v !== 'string' || !v) return null;
+    try {
+      return decodeURIComponent(v).slice(0, 300);
+    } catch {
+      return v.slice(0, 300);
+    }
+  };
+  const rec = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
+  function campaignsNow(): CampaignsNote | null {
+    try {
+      const dyo = rec(w.DYO);
+      if (!dyo || typeof dyo.getUserObjectsAndVariations !== 'function') return null;
+      const ran: unknown = (dyo.getUserObjectsAndVariations as () => unknown).call(dyo);
+      if (!Array.isArray(ran)) return null;
+      let shown: Record<string, unknown> = {};
+      try {
+        if (typeof dyo.getRenderedObjectsOnPage === 'function') shown = rec((dyo.getRenderedObjectsOnPage as () => unknown).call(dyo)) ?? {};
+      } catch {
+        // Older scripts: nothing known of what was put on the page.
+      }
+      const exps = rec(w.DYExps);
+      const otags = rec(exps?.otags) ?? {};
+      const oexps = rec(exps?.oexps) ?? {};
+      // DY names each experiment _dy_smart_object_<experience ID>: the link from an experience to
+      // the experiment ID its impression beacons report.
+      const byExperience = new Map<string, string>();
+      for (const [k, v] of Object.entries(oexps)) {
+        const m = /^_dy_smart_object_(\d+)$/.exec(String(rec(v)?.name ?? ''));
+        if (m) byExperience.set(m[1], k);
+      }
+      const out: PageCampaign[] = [];
+      const seenIds = new Set<string>();
+      const add = (id: string, c: Record<string, unknown> | null): void => {
+        if (seenIds.has(id) || out.length >= 60) return;
+        seenIds.add(id);
+        const so = rec(rec(shown[id])?.so);
+        const experienceId = dec(c?.conditionId) ?? dec(so?.id);
+        const experiment = dec(so?.experiment) ?? (experienceId ? byExperience.get(experienceId) ?? null : null);
+        const variationIds = (Array.isArray(c?.variationIds) ? c.variationIds : []).map((x) => dec(x)).filter((x): x is string => !!x).slice(0, 20);
+        // The beacons report each variation by its ID in DY's configuration, which names it by DYO's ID.
+        const configured = Object.values(rec(rec(experiment ? oexps[experiment] : null)?.variations) ?? {}).map(rec);
+        const served = variationIds.map((v) => configured.find((x) => String(x?.name) === v) ?? null);
+        const weights = served.map((x) => x?.weight).filter((x): x is number => typeof x === 'number');
+        const embed = rec(rec(otags[id])?.embedOptions);
+        const selector = embed && embed.enabled !== false ? dec(embed.selector) : null;
+        let found: boolean | null = null;
+        if (selector) {
+          try {
+            found = document.querySelector(selector) !== null;
+          } catch {
+            found = null;
+          }
+        }
+        out.push({
+          id,
+          name: dec(c?.objectName) ?? dec(rec(shown[id])?.name) ?? dec(rec(otags[id])?.name) ?? `Campaign ${id}`,
+          experience: dec(c?.conditionName) ?? dec(so?.name),
+          experienceId,
+          type: dec(c?.objectType),
+          variations: (Array.isArray(c?.variations) ? c.variations : []).map((x) => dec(x)).filter((x): x is string => !!x).slice(0, 20),
+          variationIds,
+          experiment,
+          beaconVariations: served.map((x) => dec(x?.id)).filter((x): x is string => !!x),
+          weight: weights.length ? weights.reduce((a, b) => a + b, 0) : null,
+          selector,
+          place: embed ? dec(embed.replaceOption) : null,
+          found,
+          rendered: id in shown,
+        });
+      };
+      for (const c of ran) {
+        const r = rec(c);
+        const id = dec(r?.objectId);
+        if (id) add(id, r);
+      }
+      for (const id of Object.keys(shown)) add(id, null);
+      return { campaigns: out };
+    } catch {
+      return null;
+    }
+  }
+  let lastCampaigns = '';
+  const campaignTimers: number[] = [];
+  /** Note the campaigns soon after the page settles, and again for ones that wait for a trigger. */
+  function campaignsLater(): void {
+    for (const t of campaignTimers.splice(0)) window.clearTimeout(t);
+    for (const ms of [1500, 6000]) {
+      campaignTimers.push(window.setTimeout(() => {
+        const c = campaignsNow();
+        if (!c) return;
+        const text = stringify(c);
+        if (text === lastCampaigns) return;
+        lastCampaigns = text;
+        note('campaigns', c);
+      }, ms));
+    }
+  }
+
   window.addEventListener('load', () => {
     poll();
     // DY and DYO as they stand at load, with DY's other globals by name only (such as DYO).
     note('load', { ...objectsNow(), storage: storageNow() });
     // DY's script may store more once the page has loaded: look again a little later.
     window.setTimeout(() => note('storage', { storage: storageNow() }), 2000);
+    campaignsLater();
   }, { once: true });
 
   // ---- URL changes on single-page sites ------------------------------------------------------
@@ -579,6 +684,9 @@ import { siteOf } from '../shared/site.ts';
     if (location.pathname !== lastPath) {
       lastPath = location.pathname;
       cookieFilter.newPage();
+      // A new page on a single-page site: note its campaigns even when they match the last page's.
+      lastCampaigns = '';
+      campaignsLater();
     }
   }
   for (const method of ['pushState', 'replaceState'] as const) {

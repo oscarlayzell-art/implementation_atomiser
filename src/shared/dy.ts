@@ -129,6 +129,12 @@ export function apiLogsUrl(sectionId: string): string {
   return `https://${domain}/r?redirectToSectionId=${sectionId}#/r/api/logs`;
 }
 
+/** A campaign in DY's admin, by its campaign ID (Oscar, 2026-12-12 and 2026-12-13). */
+export function campaignAdminUrl(sectionId: string, campaignId: string): string {
+  const domain = regionOfSection(sectionId) === 'EU' ? 'adm.dynamicyield.eu' : 'adm.dynamicyield.com';
+  return `https://${domain}/r?redirectToSectionId=${sectionId}#/r/smarts/edit/${campaignId}`;
+}
+
 /**
  * The cookies that identify the visitor and the session. The log keeps every change to these;
  * other DY cookies (such as _dy_soct, rewritten hundreds of times a page) once per page.

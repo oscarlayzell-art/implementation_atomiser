@@ -916,3 +916,47 @@ button { font: inherit; }
 .btn--danger { border-color: rgba(255, 176, 84, 0.45); color: var(--differs); }
 .btn--danger:hover { color: var(--differs); background: rgba(255, 176, 84, 0.1); }
 .visit-note { font-size: 11.5px; }
+
+/* ---- Experiences (0.7.x): one row per campaign, this page first; a campaign opens in place ---- */
+.exp-scope { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--surface-sunken); border: 1px solid var(--line); }
+.exp-scope button { flex: 1; min-height: 30px; padding: 0 6px; border: 0; border-radius: 7px; background: none; color: var(--ink-3); font: inherit; font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.exp-scope button.on { background: #1f241f; color: var(--ink); }
+.exp-scope button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.exp-rows { border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.exp-row { display: flex; align-items: center; gap: 9px; min-height: 48px; box-sizing: border-box; padding: 8px 8px 8px 12px; }
+.exp-row + .exp-row { border-top: 1px solid var(--line); }
+.exp-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 2px 4px; margin: -2px -4px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.exp-row-main:hover { background: var(--surface-hover); }
+.exp-row-main:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.exp-row-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.exp-row-name { min-width: 0; font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.exp-row-sub { font-size: 11.5px; line-height: 1.35; color: var(--ink-2); overflow-wrap: anywhere; }
+.exp-row--missing .exp-row-sub { color: #ffc27a; }
+.exp-row--waiting .exp-row-sub, .exp-row--control .exp-row-sub, .exp-row--nothing .exp-row-sub { color: var(--ink-3); }
+.exp-icon { width: 30px; height: 30px; border: 1px solid var(--line-strong); color: var(--ink-2); }
+.exp-chip { flex: none; padding: 1px 6px; border-radius: 5px; font-family: var(--font-mono, "JetBrains Mono", monospace); font-size: 10.5px; line-height: 14px;
+  background: rgba(138, 144, 136, 0.12); border: 1px solid rgba(138, 144, 136, 0.3); color: #c9cec7; }
+.exp-chip--recs { background: rgba(91, 214, 138, 0.12); border-color: rgba(91, 214, 138, 0.28); color: #8fe3b0; }
+.exp-chip--api { background: rgba(165, 163, 255, 0.12); border-color: rgba(165, 163, 255, 0.28); color: #c4c3ff; }
+.exp-chip--server { background: rgba(255, 176, 84, 0.10); border-color: rgba(255, 176, 84, 0.28); color: #ffc27a; }
+.exp-line { min-height: 44px; }
+.exp-line-name { font-size: 12.5px; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.exp-remembers { display: flex; flex-direction: column; gap: 12px; }
+.exp-detail { display: flex; flex-direction: column; gap: 10px; }
+.exp-card { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
+.exp-card .site-head .exp-chip { margin-left: auto; }
+.exp-title { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.exp-kv { margin: 0; display: grid; grid-template-columns: 78px 1fr; gap: 6px 10px; }
+.exp-kv dt { font-size: 11.5px; color: var(--ink-3); }
+.exp-kv dd { margin: 0; font-size: 12px; line-height: 1.4; color: #c9cec7; overflow-wrap: anywhere; }
+.exp-ids { font-size: 11px; }
+.exp-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.exp-actions > * { flex: 1 1 140px; min-height: 36px; text-decoration: none; }
+.exp-copy { align-self: flex-start; }
+.exp-checks { list-style: none; margin: 0; padding: 0 12px; }
+.exp-checks .check--line { display: flex; gap: 8px; align-items: flex-start; padding: 9px 0; font-size: 12.5px; line-height: 1.4; color: var(--ink-2); }
+.exp-checks .check--line + .check--line { border-top: 1px solid var(--line); }
+.exp-checks .check--ok { color: #8fe3b0; }
+.exp-checks .check--differs { color: #ffc27a; }
+.exp-where th .stored-sub { display: block; }
+.exp-where th { max-width: 190px; overflow-wrap: anywhere; font-weight: 400; }

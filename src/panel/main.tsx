@@ -1492,7 +1492,7 @@ function App() {
           {page === 'context' && <ContextPage log={log} report={reports.context} now={clockNow} starting={missed?.starting ? missed.group.page?.url ?? null : null} />}
           {page === 'events' && <EventsPage log={log} report={reports.events} onClear={() => void clear()} />}
           {page === 'api' && <ApiPage log={log} report={reports.api} onNavigate={setPage} tabId={tab.tabId} now={now} />}
-          {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} />}
+          {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} tabId={tab.tabId} />}
           {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
           {page === 'errors' && <ErrorsPage r={reports.errors} />}
           {page === 'recheck' && site && (

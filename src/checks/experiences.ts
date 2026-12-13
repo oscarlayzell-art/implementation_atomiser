@@ -3,11 +3,12 @@
 // bucket, and what DY stores of its experiment selections (dyexps). Reports what was served; the
 // checks on it live on the API calls page.
 
-import type { Choice } from '../shared/api.ts';
+import { isNoDecision, type Choice } from '../shared/api.ts';
+import { campaignsOf, isControl, type PageCampaign } from '../shared/campaigns.ts';
 import { groupByPage, pageIndexAt, pagesOf, type DyRequestEntry, type LogEntry } from '../shared/log.ts';
-import { apiReport, type ApiCall, type Bucket } from './api.ts';
+import { apiReport, campaignKind, type ApiCall, type ApiReport, type Bucket } from './api.ts';
 import { isKnownLoad } from './setup.ts';
-import { pageViews } from './signals.ts';
+import { ctxData, pageViews, type Ctx } from './signals.ts';
 import { dataOf } from './types.ts';
 
 /** A campaign DY's script served, as its impression beacons report it. Names aren't sent, only IDs. */
@@ -52,6 +53,20 @@ export interface ExperienceLoad {
   load: number;
   /** Reached without a page load: a single-page site moved here. */
   moved: boolean;
+  /** Which page of its load this is (0 for the page the load opened). */
+  part: number;
+  /** The campaigns DY's script ran here, by name (DYO), as last noted. Null when not noted. */
+  named: PageCampaign[] | null;
+  /** Each recommendation the script reported: the context it used, and whether it fell back. */
+  recsUsed: RecsUsed[];
+  /** The page's context as DY was last told it. */
+  ctx: Ctx | null;
+}
+
+export interface RecsUsed {
+  campaign: string;
+  ctx: Ctx | null;
+  fallback: boolean;
 }
 
 export interface StoredValue {
@@ -87,6 +102,13 @@ export interface StoredExp {
 export interface ExperiencesReport {
   /** Newest first: each load that served something, and always the latest. */
   loads: ExperienceLoad[];
+  /** Every page of the visit, newest first, the latest one first even when nothing ran there. */
+  pages: ExperienceLoad[];
+  /** One entry per campaign seen in the visit, by name where DY's script gave one. */
+  campaigns: CampaignView[];
+  /** Whether any page noted DY's campaign names (builds from 0.7.0, watching live). */
+  named: boolean;
+  visit: VisitSummary;
   bucket: Bucket | null;
   stored: StoredValue[];
   /** Whether any page load in the log was watched from build 0.3.0 on, which records dyexps. */
@@ -221,7 +243,14 @@ export function experiencesReport(log: LogEntry[]): ExperiencesReport {
     const own = new Set(page.entries);
     const ctx = pageViews(group).filter((v) => own.has(v.e) && v.ctx).at(-1)?.ctx ?? null;
     const loadT = group.page?.t ?? group.entries[0]?.t ?? 0;
+    const namedNote = page.entries.filter((e) => e.k === 'note' && e.kind === 'campaigns').sort((a, b) => a.t - b.t).at(-1);
+    const named = namedNote?.k === 'note' ? campaignsOf(namedNote.data)?.campaigns ?? null : null;
+    const recsUsed = page.entries.flatMap((e) => (e.k === 'dy' ? recsIn(e) : []));
     return {
+      part: pi,
+      named,
+      recsUsed,
+      ctx,
       index,
       url: pi === 0 ? group.page?.url ?? page.url : page.url,
       t: pi === 0 ? loadT : page.t,
@@ -258,10 +287,212 @@ export function experiencesReport(log: LogEntry[]): ExperiencesReport {
   }
 
   const latest = loads.length - 1;
+  const campaigns = campaignViews(loads, api);
   return {
     loads: loads.filter((l, i) => i === latest || l.script.length || l.choose.length).reverse(),
+    pages: [...loads].reverse(),
+    campaigns,
+    named: loads.some((l) => l.named !== null),
+    visit: visitSummary(campaigns, api),
     bucket: api.bucket,
     stored: [...stored.values()],
     storedWatched,
+  };
+}
+
+// ---- One entry per campaign ------------------------------------------------------------------
+
+/** Where a campaign stood on one page. */
+export type CampaignStatus =
+  /** DY put it on the page, or reported its impression, or Choose returned content for it. */
+  | 'shown'
+  /** It ran, but the element DY places it at isn't on the page. */
+  | 'missing'
+  /** It ran and isn't on the page yet: it may wait for a trigger (exit intent, scroll, a delay). */
+  | 'waiting'
+  /** The visitor's variation is the control: the original page. */
+  | 'control'
+  /** Choose returned nothing for it (NO_DECISION). */
+  | 'nothing';
+
+export interface CampaignOnPage {
+  page: ExperienceLoad;
+  status: CampaignStatus;
+  /** The variations served, by name when known, else by ID. */
+  variations: string[];
+  /** IDs to compare across pages. */
+  variationKey: string;
+  products: number;
+  /** Impressions DY's script reported for it on this page. */
+  impressions: number;
+  /** Recommendations: the context it used, whether that differs from the page's, and fallback. */
+  recsCtx: Ctx | null;
+  ctxDiffers: boolean;
+  fallback: boolean;
+}
+
+export interface CampaignView {
+  key: string;
+  source: 'script' | 'api' | 'server';
+  recs: boolean;
+  name: string;
+  /** False when only IDs are known (no name from DY's script or Choose). */
+  named: boolean;
+  experience: string | null;
+  /** The ID DY's admin opens the campaign by, when known. */
+  campaignId: string | null;
+  /** The experiment ID DY's impression beacons report. */
+  experiment: string | null;
+  selector: string | null;
+  place: string | null;
+  weight: number | null;
+  /** The latest Choose decision's ID, for Show on page to find what it put there. */
+  decision: string | null;
+  /** Every page it ran on, newest first. */
+  on: CampaignOnPage[];
+}
+
+export interface VisitSummary {
+  campaigns: number;
+  shown: number;
+  missing: CampaignView[];
+  waiting: CampaignView[];
+  control: number;
+  /** Campaigns that served another variation on a later page. */
+  varied: CampaignView[];
+  recs: { widgets: number; fallback: CampaignView[]; ctxDiffers: CampaignView[] };
+  clicks: { total: number; reported: number };
+}
+
+/** Recommendations in a /batch: each strategy impression's context and fallback flag. */
+function recsIn(e: DyRequestEntry): RecsUsed[] {
+  if (!isBatch(e) || e.method === 'OPTIONS') return [];
+  const body = dataOf(e.body?.value);
+  if (!Array.isArray(body.data)) return [];
+  return body.data.flatMap((item) => {
+    const d = dataOf(item);
+    if (d.expId === undefined || d.expId === null || !Array.isArray(d.rcomInfo)) return [];
+    return d.rcomInfo.map((r) => {
+      const info = dataOf(r);
+      const c = dataOf(info.context);
+      return {
+        campaign: String(d.expId),
+        ctx: typeof c.type === 'string' ? { type: c.type, data: Array.isArray(c.data) ? c.data.map(String) : [] } as Ctx : null,
+        fallback: info.fallback === true,
+      };
+    });
+  });
+}
+
+/**
+ * The recommendation used other SKUs than the page's context of the same type. Another type is no
+ * sign of trouble: a strategy based on the cart asks with CART on a product page.
+ */
+function ctxDiffer(used: Ctx | null, page: Ctx | null): boolean {
+  if (!used || !page || used.type !== page.type) return false;
+  const a = ctxData(used);
+  const b = ctxData(page);
+  return a.length > 0 && b.length > 0 && a.join('|') !== b.join('|');
+}
+
+function campaignViews(loads: ExperienceLoad[], api: ApiReport): CampaignView[] {
+  const views = new Map<string, CampaignView>();
+  const view = (key: string, make: () => Omit<CampaignView, 'key' | 'on'>): CampaignView => {
+    let v = views.get(key);
+    if (!v) {
+      v = { key, on: [], ...make() };
+      views.set(key, v);
+    }
+    return v;
+  };
+  for (const page of loads) {
+    const byExperiment = new Map(page.script.map((s) => [s.campaign, s]));
+    const used = new Set<string>();
+    const recsOf = (experiment: string | null) => {
+      const r = experiment ? page.recsUsed.filter((x) => x.campaign === experiment) : [];
+      const ctx = r.find((x) => x.ctx)?.ctx ?? null;
+      return { recsCtx: ctx, ctxDiffers: r.some((x) => ctxDiffer(x.ctx, page.ctx)), fallback: r.some((x) => x.fallback) };
+    };
+    // Campaigns DY's script named, matched with its beacons by experiment ID.
+    for (const c of page.named ?? []) {
+      const imp = c.experiment ? byExperiment.get(c.experiment) : undefined;
+      if (c.experiment) used.add(c.experiment);
+      const status: CampaignStatus = isControl(c) ? 'control' : c.rendered || imp ? 'shown' : c.selector && c.found === false ? 'missing' : 'waiting';
+      const v = view(c.experiment ? `x:${c.experiment}` : `o:${c.id}`, () => ({
+        source: 'script', recs: false, name: c.name, named: true, experience: c.experience, campaignId: c.id,
+        experiment: c.experiment, selector: c.selector, place: c.place, weight: c.weight, decision: null,
+      }));
+      // A page with names fills in what an earlier page without them left out.
+      if (!v.named) Object.assign(v, { name: c.name, named: true, experience: c.experience, campaignId: c.id, selector: c.selector, place: c.place, weight: c.weight });
+      v.recs ||= !!imp?.recs || /recommend/i.test(c.type ?? '');
+      v.on.push({
+        page, status, variations: c.variations.length ? c.variations : imp?.variations ?? [],
+        variationKey: (c.beaconVariations.length ? c.beaconVariations : c.variationIds).join(','),
+        products: imp?.products ?? 0, impressions: imp?.times ?? 0, ...recsOf(c.experiment),
+      });
+    }
+    // Impressions with no name: builds before 0.7.0, a saved HAR, or a campaign DYO didn't list.
+    for (const s of page.script) {
+      if (used.has(s.campaign)) continue;
+      const v = view(`x:${s.campaign}`, () => ({
+        source: 'script', recs: false, name: `Campaign ${s.campaign}`, named: false, experience: null, campaignId: null,
+        experiment: s.campaign, selector: null, place: null, weight: null, decision: null,
+      }));
+      v.recs ||= s.recs;
+      v.on.push({ page, status: 'shown', variations: s.variations, variationKey: s.variations.join(','), products: s.products, impressions: s.times, ...recsOf(s.campaign) });
+    }
+    // Campaigns Choose returned in the browser.
+    for (const { served } of page.choose) {
+      for (const { choice } of served) {
+        const first = choice.variations[0];
+        const v = view(`a:${choice.id ?? choice.name}`, () => ({
+          source: 'api', recs: false, name: first?.campaignName ?? choice.name, named: true, experience: first?.experience ?? null,
+          campaignId: choice.id, experiment: null, selector: null, place: null, weight: null, decision: null,
+        }));
+        v.recs ||= campaignKind(choice) === 'recs';
+        if (choice.decisionId && !isNoDecision(choice)) v.decision = choice.decisionId;
+        v.on.push({
+          page, status: isNoDecision(choice) ? 'nothing' : 'shown',
+          variations: choice.variations.map((x) => x.name ?? x.id ?? '').filter(Boolean),
+          variationKey: choice.variations.map((x) => x.id ?? '').join(','),
+          products: choice.variations.reduce((n, x) => n + (x.slotCount || x.slots.length), 0),
+          impressions: 0, recsCtx: null, ctxDiffers: false, fallback: false,
+        });
+      }
+    }
+  }
+  // Content a Choose on the site's server picked, found by its IDs on the page.
+  for (const sc of api.server) {
+    const page = [...loads].reverse().find((l) => l.t <= sc.t) ?? loads[0];
+    if (!page) continue;
+    const ids = sc.variations.join(',');
+    const v = view(`s:${ids}`, () => ({
+      source: 'server', recs: sc.slots.length > 0, name: `Chosen on the server · variation ${sc.variations.join(', ')}`, named: false,
+      experience: null, campaignId: null, experiment: null, selector: null, place: null, weight: null, decision: null,
+    }));
+    if (v.on.some((o) => o.page === page)) continue;
+    v.on.push({ page, status: 'shown', variations: sc.variations.map(String), variationKey: ids, products: sc.slots.length, impressions: 0, recsCtx: null, ctxDiffers: false, fallback: false });
+  }
+  for (const v of views.values()) v.on.sort((a, b) => b.page.t - a.page.t);
+  // Newest first, by the page each campaign last ran on, then by name.
+  return [...views.values()].sort((a, b) => (b.on[0]?.page.t ?? 0) - (a.on[0]?.page.t ?? 0) || a.name.localeCompare(b.name));
+}
+
+function visitSummary(campaigns: CampaignView[], api: ApiReport): VisitSummary {
+  const latest = (c: CampaignView) => c.on[0]?.status;
+  const recs = campaigns.filter((c) => c.recs);
+  return {
+    campaigns: campaigns.length,
+    shown: campaigns.filter((c) => latest(c) === 'shown').length,
+    missing: campaigns.filter((c) => latest(c) === 'missing'),
+    waiting: campaigns.filter((c) => latest(c) === 'waiting'),
+    control: campaigns.filter((c) => latest(c) === 'control').length,
+    varied: campaigns.filter((c) => new Set(c.on.filter((o) => o.variationKey && o.status !== 'nothing').map((o) => o.variationKey)).size > 1),
+    recs: {
+      widgets: recs.length,
+      fallback: recs.filter((c) => c.on.some((o) => o.fallback)),
+      ctxDiffers: recs.filter((c) => c.on.some((o) => o.ctxDiffers)),
+    },
+    clicks: { total: api.clicks.length, reported: api.clicks.filter((c) => c.reported).length },
   };
 }

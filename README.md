@@ -343,19 +343,34 @@ last page** shows its result at the top of the new page until your next click or
   variation, products or nothing), the cookies returned and whether the page has them afterwards,
   warnings, and the request and response.
 
-**Experiences** shows what DY served on each page load, newest first:
+**Experiences** lists each campaign DY ran this visit once, by name, this page first:
 
-- The visitor's bucket, worked out from `_dyid` the way DY's Impact Report evaluator does (100
-  buckets; 0 to 4 are the global control group when it is DY's usual 5%).
-- **From DY's script:** each campaign and variation ID the script reported as shown (its `/var`
-  and `/batch` beacons report each one twice; it is counted once). The script sends IDs only.
-- **From Choose:** each campaign the API returned, with its type and variation. Names come with
-  Choose answers that ask for analytics metadata.
-- **Stored by DY:** `_dyexps` (the visitor's experiment selections) and `_dy_att_exps` (what DY
-  credits with conversions), from local storage or cookies. DY doesn't document the format; as
-  script 2.105 writes it, it reads as a table of campaign, version, variation and when each was
-  first and last served, with how many match a campaign and variation the script reported in
-  the visit. Anything else is shown as stored.
+- **Names:** once a page settles (1.5 s after load, again at 6 s, and after each move on a
+  single-page site), the watcher calls DY's own debugging functions on the page, the ones DY's
+  troubleshooting article runs in the console: `DYO.getUserObjectsAndVariations()` (each campaign
+  that ran: campaign, experience and variation names and IDs) and `DYO.getRenderedObjectsOnPage()`
+  (what DY put on the page). From `DYExps` it reads where DY places each campaign (the selector and
+  before/after/replace), the experiment ID its beacons report and each variation's share of
+  traffic. It only reads; nothing is sent or changed. A HAR, or a log from before this build, has
+  IDs only, shown as "Campaign 1234567".
+- **This visit:** how many campaigns showed, any whose spot (selector) isn't on the page, any that
+  ran but aren't on the page yet (exit intent, scroll or a delay), whether each campaign kept one
+  variation across pages (fine to change when the experience isn't sticky), whether
+  recommendations fell back or asked with other SKUs than the page's context of the same type
+  (another type, such as CART on a product page for a cart-based strategy, is fine), clicks on API
+  campaigns reported, and the bucket. **What DY remembers about this visitor** folds the bucket
+  card and `_dyexps` / `_dy_att_exps` (read as a table of campaign, version, variation and when
+  each was served, matched with the beacons).
+- **The list:** This page, every page of this page type, or the whole visit. Each row: name, where
+  it came from (script, recs, api, or server for decisions a Choose on the site's server made),
+  and what happened: experience, variation and products, or that its spot is missing, that it
+  waits for a trigger, that the visitor got the control, or that Choose returned nothing.
+  **Elsewhere this visit** lists the rest with the page types they ran on.
+- **A campaign opened:** experience, variation and its share of traffic, where DY places it, the
+  IDs (Copy IDs), **Open in DY admin** (by campaign ID:
+  `adm.dynamicyield.[eu|com]/r?redirectToSectionId=<section>#/r/smarts/edit/<campaign>`), **Show on
+  page** (the outline API calls use, at DY's selector or, for an API campaign, where its decision
+  was found), checks across pages, and each page it ran on.
 
 **Identity** reads the whole visit in the tab, because cookies outlive page loads:
 

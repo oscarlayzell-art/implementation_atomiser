@@ -159,6 +159,8 @@ try {
   text = await openPage('API');
   check(text.includes('in this HAR'), 'API: counts are "in this HAR"');
   text = await openPage('Experiences');
+  await panel.locator('.exp-visit details > summary').click();
+  text = await panel.locator('main').innerText();
   check(text.includes('A HAR doesn’t hold DY’s local storage'), 'Experiences: says the HAR has no local storage');
   text = await openPage('Identity');
   check(text.includes('in this HAR') && text.includes('A HAR can’t show active cookie consent') && text.includes('Local and session storage aren’t in a HAR.'), 'Identity: cookies in this HAR, consent and storage not in it');

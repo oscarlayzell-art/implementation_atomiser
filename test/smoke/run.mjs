@@ -188,6 +188,31 @@ const check = (ok, what) => {
 };
 
 try {
+  // DY's campaigns as its script names them on the page (DYO's debugging calls and DYExps), for the
+  // Experiences page: one placed and shown, one shown by its beacons, one whose spot is missing, one
+  // waiting for a trigger. Experiments 1 and 2 match the beacons the static script sends.
+  const dynamicJs = `window.DY = window.DY || {}; window.DYO = window.DYO || {};
+window.DYExps = {
+  oexps: {
+    '1': { name: '_dy_smart_object_501', variations: { 0: { id: 11, name: '9011', weight: 50 } } },
+    '2': { name: '_dy_smart_object_502', variations: { 0: { id: 22, name: '9022', weight: 100 } } },
+    '3': { name: '_dy_smart_object_503', variations: { 0: { id: 33, name: '9033', weight: 100 } } },
+    '4': { name: '_dy_smart_object_504', variations: { 0: { id: 44, name: '9044', weight: 100 } } },
+  },
+  otags: {
+    '101': { name: 'Smoke hero', embedOptions: { enabled: true, selector: 'body', replaceOption: 'after' } },
+    '103': { name: 'Size guide', embedOptions: { enabled: true, selector: '#size-guide', replaceOption: 'replace' } },
+  },
+};
+window.DYO.getUserObjectsAndVariations = function () {
+  return [
+    { objectId: 101, objectName: 'Smoke%20hero', conditionName: 'All visitors', conditionId: 501, objectType: 'SmartObject - Single', variations: ['Variation A'], variationIds: [9011] },
+    { objectId: 102, objectName: 'Promo strip', conditionName: 'Everyone', conditionId: 502, objectType: 'SmartObject - Single', variations: ['Default'], variationIds: [9022] },
+    { objectId: 103, objectName: 'Size guide', conditionName: 'Shoes', conditionId: 503, objectType: 'SmartObject - Single', variations: ['Banner'], variationIds: [9033] },
+    { objectId: 104, objectName: 'Exit offer', conditionName: 'Leaving', conditionId: 504, objectType: 'Overlay', variations: ['10% off'], variationIds: [9044] },
+  ];
+};
+window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smoke hero', so: { experiment: 1 } } }; };`;
   let preflights = 0;
   await context.route(/^https:\/\/[^/]*(dynamicyield\.com|dy-api\.com|dy-api\.eu)\//, (route) => {
     const req = route.request();
@@ -197,7 +222,7 @@ try {
       preflights++;
       return route.fulfill({ status: 204, headers: { ...cors, 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type' } });
     }
-    if (url.endsWith('api_dynamic.js')) return route.fulfill({ contentType: 'application/javascript', body: 'window.DY = window.DY || {}; window.DYO = window.DYO || {};' });
+    if (url.endsWith('api_dynamic.js')) return route.fulfill({ contentType: 'application/javascript', body: dynamicJs });
     if (url.endsWith('api_static.js')) return route.fulfill({ contentType: 'application/javascript', body: staticJs });
     if (url.includes('/choose')) {
       return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify(chooseAnswer) });
@@ -498,15 +523,30 @@ try {
   check(eng.includes('decisionId matches the Choose response for PDP Hero') && eng.includes('slotId matches the Choose response for PDP Recs, slot 2 (SKU SKU-2)'), 'Engagement: the click and the slot click match Choose');
   await shots('api');
 
-  // Experiences: what DY's script and Choose served on the product page, the bucket, and dyexps.
+  // Experiences: one row per campaign, by name from DY's script, this page first; the bucket and dyexps fold away.
   await openPage('Experiences');
+  await wait(300);
   text = await panel.locator('main').innerText();
-  check(text.includes(`Bucket ${Number(BigInt.asUintN(64, BigInt(DYID)) >> 52n) % 100}: DY Experiences`), `Experiences: the global control group bucket from _dyid (${(/Bucket[^\n]*/.exec(text) ?? ['none'])[0]})`);
-  const firstLoad = await panel.locator('.api-load').first().innerText();
-  check(/From DY\u2019s script[\s\S]*1\s+11\s+Impression[\s\S]*2\s+22\s+Impression/.test(firstLoad) && /From Choose[\s\S]*PDP Hero[\s\S]*Variation B/.test(firstLoad), `Experiences: the product page's campaigns from the script and from Choose (${firstLoad.replace(/\s+/g, ' ').slice(0, 160)})`);
+  check(/Smoke hero[\s\S]*All visitors · Variation A/.test(text) && /Size guide[\s\S]*isn’t on the page/.test(text) && /Exit offer[\s\S]*may wait for a trigger/.test(text) && /PDP Hero/.test(text), `Experiences: campaigns by name with their status (${text.replace(/\s+/g, ' ').slice(0, 300)})`);
+  check(/Not shown[\s\S]*Size guide: its spot #size-guide isn’t on the page/.test(text), 'Experiences: the visit card names the campaign whose spot is missing');
+  check(await panel.locator('.exp-row a[aria-label="Open Smoke hero in DY admin"]').count() === 1, 'Experiences: each named campaign links to DY admin');
+  await panel.locator('.exp-visit details > summary').click();
+  await wait(150);
+  text = await panel.locator('main').innerText();
+  check(text.includes(`Bucket ${Number(BigInt.asUintN(64, BigInt(DYID)) >> 52n) % 100}: DY Experiences`), `Experiences: the global control group bucket from _dyid, folded under the visit (${(/Bucket[^\n]*/.exec(text) ?? ['none'])[0]})`);
   const stored = await panel.locator('.stored').innerText();
   check(/_dyexps[\s\S]*\b1\s*version 101\s+11\b[\s\S]*\b2\s*version 102\s+22\b/.test(stored) && stored.includes('2 of 2 match'), `Experiences: dyexps read as a table and matched with the beacons (${stored.replace(/\s+/g, ' ').slice(0, 140)})`);
+  await panel.locator('.exp-visit details > summary').click();
   await shots('experiences');
+  await panel.locator('.exp-row-main', { hasText: 'Smoke hero' }).first().click();
+  await panel.locator('.exp-detail').waitFor({ timeout: 3000 }).catch(() => undefined);
+  text = await panel.locator('.exp-detail').innerText().catch(() => '');
+  check(/Smoke hero[\s\S]*All visitors[\s\S]*Variation A · 50% of traffic[\s\S]*After body[\s\S]*campaign 101 · experiment 1 · variation 11/.test(text) && /Where it ran/i.test(text), `Experiences: a campaign opens with its experience, variation, place and IDs (${text.replace(/\s+/g, ' ').slice(0, 260)})`);
+  await shots('experiences-campaign');
+  await panel.locator('.exp-detail .btn--primary', { hasText: 'Show on page' }).click();
+  await wait(400);
+  check(await shop.evaluate(() => !!document.getElementById('__atomiser_outline__')), 'Experiences: Show on page outlines a script campaign at the selector DY places it at');
+  await panel.locator('.exp-detail .back').click();
 
   await openPage('Identity');
   text = await panel.locator('main').innerText();
