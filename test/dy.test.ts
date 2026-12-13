@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  activeConsentOf,
   adminUrl,
   classifyDyUrl,
   isDyHost,
@@ -67,4 +68,16 @@ test('knows DY cookie names and log tags', () => {
   assert.equal(tagOf('pageview'), 'uia');
   assert.equal(tagOf('engagement-api'), 'engagement');
   assert.equal(tagOf('dy-other'), 'dy');
+});
+
+test('Active Cookie Consent from DYO.sectionFeatures: DY gives { enabled }, a bare boolean is read too', () => {
+  assert.equal(activeConsentOf({ enabled: true }), true);
+  assert.equal(activeConsentOf({ enabled: false }), false);
+  assert.equal(activeConsentOf(true), true);
+  assert.equal(activeConsentOf(false), false);
+  assert.equal(activeConsentOf('true'), true);
+  // Not there, or a shape it can't read: unknown, never No.
+  assert.equal(activeConsentOf(undefined), null);
+  assert.equal(activeConsentOf({}), null);
+  assert.equal(activeConsentOf({ enabled: 1 }), null);
 });

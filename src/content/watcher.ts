@@ -7,7 +7,7 @@ import { keepForDy } from '../checks/csp.ts';
 import { isApiUrl, MAX_API_RESPONSE } from '../shared/api.ts';
 import type { CampaignsNote, PageCampaign } from '../shared/campaigns.ts';
 import { CookieFilter, parseCookieWrite } from '../shared/cookies.ts';
-import { DY_HOSTS, isDyHost, isDyName } from '../shared/dy.ts';
+import { activeConsentOf, DY_HOSTS, isDyHost, isDyName } from '../shared/dy.ts';
 import { findDyIds, mayHoldDyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
 import { CHANNEL, EV_HELLO, EV_NOTE, EV_PING, type WatcherNote } from '../shared/messages.ts';
@@ -318,7 +318,8 @@ import { siteOf } from '../shared/site.ts';
     const out: ReturnType<typeof objectsNow> = { hasDY: !!dy, hasDYO: !!w.DYO, dyKeys: dy ? Object.keys(dy).slice(0, 40) : [], globals: globalNames() };
     try {
       const features = (w.DYO as { sectionFeatures?: Record<string, unknown> } | undefined)?.sectionFeatures;
-      if (features && typeof features === 'object') out.activeConsent = features.ACTIVE_CONSENT === true;
+      const on = features && typeof features === 'object' ? activeConsentOf(features.ACTIVE_CONSENT) : null;
+      if (on !== null) out.activeConsent = on;
       // The country only, never the city or coordinates.
       if (dy && typeof dy.geoCode === 'string') out.geo = dy.geoCode.slice(0, 8);
       if (dy && typeof dy.userLang === 'string') out.userLang = dy.userLang.slice(0, 20);

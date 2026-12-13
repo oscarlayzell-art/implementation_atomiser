@@ -142,6 +142,12 @@ before **Consent**, as DY sends nothing once consent is withdrawn. A page contex
 SKUs as numbers (such as the basket's) is a fix of its own, no longer a watch-out under the
 snippet fix.
 
+From 0.7.7, a saved run can be deleted from **Runs on this site** (Delete, then Delete run to
+confirm); a deleted run's start is kept in `qaRunsDeleted:<site>` so a closed tab's visit doesn't
+bring it back. Active Cookie Consent is read from `DYO.sectionFeatures.ACTIVE_CONSENT.enabled`
+(DY's script gives an object; a bare boolean is read too). After an opt-out, Identity shows one
+set of `_dyid_server` rows, as the cookie was before it, with **Removed on opt-out** last.
+
 **Errors** is about the page load shown, with counts for the earlier ones in the tab:
 
 - **Errors from DY's code:** `console.error` calls from DY's scripts, and uncaught errors and

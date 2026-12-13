@@ -398,12 +398,16 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   if (at === undefined) return r;
   const before = judgeIdentity(log.filter((e) => e.t < at));
   if (!before.dyidServer) return r;
+  // One row per check: the cookie as it was before the opt-out, then what the opt-out did. The
+  // cookie written again after it (with _dyid gone) mustn't add a second set of the same rows.
   const carried = before.checks.filter((c) => c.id !== 'identity.present' && c.id !== 'identity.opt-out');
+  const ids = new Set(carried.map((c) => c.id));
   const present = r.checks.filter((c) => c.id === 'identity.present');
-  const rest = r.checks.filter((c) => c.id !== 'identity.present');
+  const optOut = r.checks.filter((c) => c.id === 'identity.opt-out');
+  const rest = r.checks.filter((c) => c.id !== 'identity.present' && c.id !== 'identity.opt-out' && !ids.has(c.id));
   return {
     ...r,
-    checks: [...present, ...carried, ...rest],
+    checks: [...present, ...carried, ...rest, ...optOut],
     before: { at, dyid: before.dyid, dyidServer: before.dyidServer, dyidBy: before.dyidBy, dyidServerBy: before.dyidServerBy, match: before.match },
   };
 }

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { checksSeen, fixList, qaSeen } from '../src/checks/fixes.ts';
 import { qaReport } from '../src/checks/qa.ts';
 import {
-  addRun, compareRuns, coverageOf, fixKey, MAX_RUNS, previousRun, reviewOf, snapshotRun, triageAfter, type QaRun, type Triage,
+  addRun, compareRuns, coverageOf, deleteRunFrom, fixKey, MAX_RUNS, previousRun, reviewOf, snapshotRun, triageAfter, type QaRun, type Triage,
 } from '../src/checks/qa-runs.ts';
 import { aiJson, emailText, reportHtml, ticketsMarkdown } from '../src/checks/share.ts';
 import type { LogEntry } from '../src/shared/log.ts';
@@ -186,4 +186,14 @@ test('shared from QA, a step tried with nothing reaching DY is a fix, and a late
   const okSteps = steps.map((s) => (s.id === 'login' ? { ...s, status: 'ok' as const } : s));
   const second = { ...run(log, T0 - 1000), id: 'second', fixes: fixList(log, { ...O, qa: { steps: okSteps } }), coverage: coverageOf([...checksSeen(log), ...qaSeen({ steps: okSteps })]) };
   assert.equal(compareRuns(first, second).items.find((i) => i.key === 'qa.login')?.state, 'fixed');
+});
+
+test('a deleted run leaves the list, and its start is kept so a closed tab can’t bring it back', () => {
+  const second = run(visit(30 * MINUTE, 25), T0 + 30 * MINUTE - 1, run1);
+  const runs = addRun(addRun([], run1), second);
+  const d = deleteRunFrom(runs, [5], run1.id);
+  assert.deepEqual(d.runs.map((r) => r.id), [second.id]);
+  assert.deepEqual(d.deleted, [5, run1.since]);
+  // Not there: nothing changes.
+  assert.deepEqual(deleteRunFrom(runs, [], 'nope'), { runs, deleted: [] });
 });

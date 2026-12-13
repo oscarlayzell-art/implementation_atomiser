@@ -72,6 +72,16 @@ export interface QaRun {
 export const MAX_RUNS = 10;
 export const qaRunsKey = (site: string): string => `qaRuns:${site}`;
 export const triageKey = (site: string): string => `triage:${site}`;
+/** The starts of runs the account manager deleted, so a closed tab's visit doesn't bring one back. */
+export const deletedRunsKey = (site: string): string => `qaRunsDeleted:${site}`;
+const MAX_DELETED = 50;
+
+/** The runs without one, and the deleted starts with its start added (newest last, a few dozen kept). */
+export function deleteRunFrom(runs: QaRun[], deleted: number[], id: string): { runs: QaRun[]; deleted: number[] } {
+  const run = runs.find((r) => r.id === id);
+  if (!run) return { runs, deleted };
+  return { runs: runs.filter((r) => r.id !== id), deleted: [...deleted.filter((t) => t !== run.since), run.since].slice(-MAX_DELETED) };
+}
 
 /** Stable across runs: the catalogue fix's ID, or a check's ID and label. */
 export function fixKey(f: Pick<FixItem, 'id' | 'checkLabel'>): string {

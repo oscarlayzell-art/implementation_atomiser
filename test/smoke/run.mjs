@@ -193,7 +193,8 @@ try {
   // DY's campaigns as its script names them on the page (DYO's debugging calls and DYExps), for the
   // Experiences page: one placed and shown, one shown by its beacons, one whose spot is missing, one
   // waiting for a trigger. Experiments 1 and 2 match the beacons the static script sends.
-  const dynamicJs = `window.DY = window.DY || {}; window.DYO = window.DYO || {};
+  // Active Cookie Consent as DY's script gives it on a live site: an object, not a bare boolean.
+  const dynamicJs = `window.DY = window.DY || {}; window.DYO = window.DYO || {}; window.DYO.sectionFeatures = { ACTIVE_CONSENT: { enabled: true } };
 window.DYExps = {
   oexps: {
     '1': { name: '_dy_smart_object_501', variations: { 0: { id: 11, name: '9011', weight: 50 } } },
@@ -920,7 +921,8 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const tline = (name) => (vticket.split('\n').find((l) => l.startsWith(`* ${name}: `)) ?? '').slice(2);
   check(vticket.startsWith('* Type of Validation: ') && vticket.split('\n').length === 18 && tline('Full Account Name') === 'Full Account Name: [Add yourself]' && tline('Section Number').startsWith('Section Number: 8765432 + https://adm.dynamicyield.')
     && /^Additional Events: Add to Cart \(.+; Login \(not seen in this run\)/.test(tline('Additional Events')) && tline('Username/Password') === 'Username/Password: qa-tester@example.com / Smoke-Pass-77'
-    && /^Other Notes: Go-live QA with Implementation Atomiser [\d.]+ on /.test(tline('Other Notes')),
+    && /^Other Notes: Go-live QA with Implementation Atomiser [\d.]+ on /.test(tline('Other Notes'))
+    && tline('Active Cookie Consent').startsWith('Active Cookie Consent: Yes (DYO.sectionFeatures.ACTIVE_CONSENT is enabled; '),
     `Share: Copy validation ticket fills what the run shows, adds the saved test login, and marks the rest (${vticket.split('\n').slice(0, 18).join(' ⏎ ').slice(0, 900)})`);
   await shots('qa');
   // QA's Fixes: the API clicks with no engagement to check in DY's logs first, and questions that go
@@ -1073,6 +1075,26 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await wait(300);
   const closedCard = (await panel.locator('.qa-saved').innerText().catch(() => '')).replace(/\s+/g, ' ');
   check(closedCard.startsWith('Run saved') && closedCard.includes('Its tab closed at') && pendingSince > 0, `QA: the kept run says its tab closed (${closedCard.slice(0, 160)})`);
+  // Delete asks first on the run's row; deleted, a run doesn't come back from its closed tab's visit.
+  await panel.locator('.runs-row').first().locator('.runs-delete').click();
+  const asking = (await panel.locator('.runs-confirm').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  await panel.locator('.runs-confirm').getByRole('button', { name: 'Cancel' }).click();
+  const afterCancel = await panel.locator('.runs-item').count();
+  await shots('qa-runs');
+  await panel.locator('.runs-row').first().locator('.runs-delete').click();
+  await shots('qa-runs-delete');
+  await panel.locator('.runs-confirm').getByRole('button', { name: 'Delete run' }).click();
+  await wait(500);
+  // The visit index changes as tabs come and go: the deleted run must stay deleted.
+  await sw.evaluate(async () => {
+    const all = await chrome.storage.local.get(null);
+    const key = Object.keys(all).find((k) => k.startsWith('visits:'));
+    await chrome.storage.local.set({ [key]: { ...all[key], touched: Date.now() } });
+  });
+  await wait(1500);
+  const left = await panel.locator('.runs-item').count();
+  check(asking.startsWith('Delete this run?') && afterCancel === 3 && left === 2 && (await panel.locator('.qa-saved').count()) === 1,
+    `QA: a saved run is deleted only once confirmed, and stays deleted (${asking.slice(0, 60)} | ${afterCancel} then ${left} runs)`);
 
   // Open: a log saved from this tab replaces the live view (Re-check, which needs the live site,
   // leaves the rail) until Close brings the tab back.

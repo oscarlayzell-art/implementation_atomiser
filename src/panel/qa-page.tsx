@@ -429,13 +429,15 @@ function CompareCard({ c }: { c: Comparison }) {
   );
 }
 
-function RunsList({ runs, shown, onOpen }: { runs: QaRun[]; shown: string | null; onOpen: (id: string) => void }) {
+function RunsList({ runs, shown, onOpen, onDelete }: { runs: QaRun[]; shown: string | null; onOpen: (id: string) => void; onDelete: ((id: string) => void) | null }) {
+  // Delete asks first, on the row itself: a deleted run can't come back.
+  const [asking, setAsking] = useState<string | null>(null);
   return (
     <section class="runs" aria-label="Runs on this site">
       <h2 class="fix-group-title">Runs on this site</h2>
       <ul class="runs-list">
         {runs.map((r) => (
-          <li key={r.id}>
+          <li key={r.id} class={asking === r.id ? 'runs-row runs-row--asking' : 'runs-row'}>
             <button type="button" class="runs-item" aria-current={r.id === shown ? 'true' : undefined} onClick={() => onOpen(r.id)}>
               <span class="runs-when">
                 {when(r.since)} to {clock(r.until).slice(0, 5)}
@@ -446,6 +448,31 @@ function RunsList({ runs, shown, onOpen }: { runs: QaRun[]; shown: string | null
               </span>
               {r.id === shown && <span class="runs-shown">Shown</span>}
             </button>
+            {onDelete && asking !== r.id && (
+              <button type="button" class="link runs-delete" aria-label={`Delete the run from ${when(r.since)}`} onClick={() => setAsking(r.id)}>
+                Delete
+              </button>
+            )}
+            {onDelete && asking === r.id && (
+              <div class="runs-confirm" role="group" aria-label="Delete this run?">
+                <span class="runs-confirm-text">Delete this run? Its steps and fixes go for good, and the next run compares with the one before it.</span>
+                <span class="runs-confirm-actions">
+                  <button
+                    type="button"
+                    class="btn btn--danger"
+                    onClick={() => {
+                      onDelete(r.id);
+                      setAsking(null);
+                    }}
+                  >
+                    Delete run
+                  </button>
+                  <button type="button" class="link" onClick={() => setAsking(null)}>
+                    Cancel
+                  </button>
+                </span>
+              </div>
+            )}
           </li>
         ))}
       </ul>
@@ -480,6 +507,8 @@ export interface QaPageProps {
   ticket?: (() => ValidationTicket) | null;
   /** The watched tab, for the Login step's Fill the sign-in form. */
   tabId?: number | null;
+  /** Deletes a saved run, once confirmed on its row. */
+  onDeleteRun?: ((id: string) => void) | null;
 }
 
 export function QaPage(props: QaPageProps) {
@@ -602,7 +631,7 @@ export function QaPage(props: QaPageProps) {
           </button>
         </div>
       )}
-      {!q && props.runs.length > 0 && <RunsList runs={props.runs} shown={saved?.id ?? null} onOpen={props.onOpenRun} />}
+      {!q && props.runs.length > 0 && <RunsList runs={props.runs} shown={saved?.id ?? null} onOpen={props.onOpenRun} onDelete={props.onDeleteRun ?? null} />}
     </ShareContext.Provider>
   );
 }

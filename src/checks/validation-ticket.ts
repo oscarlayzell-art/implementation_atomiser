@@ -211,7 +211,9 @@ export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick
   const flags = objects.map((x) => x.activeConsent).filter((x): x is boolean => typeof x === 'boolean');
   const usesConsent = r.identity.consent.used;
   const consentNote = usesConsent ? 'the site sets DY.userActiveConsent' : 'the site doesn’t set DY.userActiveConsent';
-  if (flags.length) add('Active Cookie Consent', `${flags.includes(true) ? 'Yes' : 'No'} (DYO.sectionFeatures.ACTIVE_CONSENT is ${flags.includes(true) ? 'true' : 'false'}; ${consentNote})`, 'run');
+  // A section setting: any page that read it on says it's on.
+  const on = flags.includes(true);
+  if (flags.length) add('Active Cookie Consent', `${on ? 'Yes' : 'No'} (DYO.sectionFeatures.ACTIVE_CONSENT is ${on ? 'enabled' : 'not enabled'}; ${consentNote})`, 'run');
   else add('Active Cookie Consent', `Yes or No: check DYO.sectionFeatures.ACTIVE_CONSENT in the Console (not read in this run; ${consentNote})`, 'you');
 
   const identity = r.identity.checks.find((c) => c.id === 'identity.server') ?? null;

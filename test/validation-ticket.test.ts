@@ -75,7 +75,7 @@ test('what DY’s objects and the pages say: Active Cookie Consent, the visit’
     facts(0, { lang: 'en-GB', hreflang: ['en-GB', 'fr-FR', 'de-DE', 'x-default'] }),
   ];
   const t = ticket(log);
-  assert.deepEqual(field(t, 'Active Cookie Consent'), { name: 'Active Cookie Consent', value: 'Yes (DYO.sectionFeatures.ACTIVE_CONSENT is true; the site sets DY.userActiveConsent)', source: 'run' });
+  assert.deepEqual(field(t, 'Active Cookie Consent'), { name: 'Active Cookie Consent', value: 'Yes (DYO.sectionFeatures.ACTIVE_CONSENT is enabled; the site sets DY.userActiveConsent)', source: 'run' });
   assert.deepEqual(field(t, 'Location'), { name: 'Location', value: 'GB (where DY placed this visit)', source: 'check' });
   assert.equal(field(t, 'Multi-language').value, 'Probably: the pages list en-GB, fr-FR and de-DE (hreflang), while the page context sent en_GB. List the languages QA should test');
 
@@ -85,7 +85,7 @@ test('what DY’s objects and the pages say: Active Cookie Consent, the visit’
     objects(0, { activeConsent: false }),
     ...shopLoad(MINUTE, '/es/', { type: 'HOMEPAGE', data: [''], lng: 'en_ES' }, [SYNC([])]),
   ]);
-  assert.match(field(off, 'Active Cookie Consent').value, /^No \(DYO\.sectionFeatures\.ACTIVE_CONSENT is false/);
+  assert.match(field(off, 'Active Cookie Consent').value, /^No \(DYO\.sectionFeatures\.ACTIVE_CONSENT is not enabled/);
   assert.equal(field(off, 'Multi-language').value, 'No other language seen; one language in 2 locales: the page context sent en_GB and en_ES');
   const two = ticket([
     ...shopLoad(0, '/', { type: 'HOMEPAGE', data: [''], lng: 'en_GB' }, [SYNC([])]),

@@ -31,7 +31,7 @@ import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
 import { FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
-import { savePendingRuns, saveRun, setTriage } from './qa-store.ts';
+import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
 import { logMarkOf, readLogMarks } from './log-marks.ts';
 import { RecheckPage, useStored } from './recheck-page.tsx';
 import { clearPageStorage, clearSite, storeOfTab } from './reset.ts';
@@ -1580,6 +1580,7 @@ function App() {
               onOpenApi={() => setPage('api')}
               ticket={qaTicket}
               tabId={qa ? tab.tabId : null}
+              onDeleteRun={site ? (id) => void deleteRun(site, id).then(() => setShownRun((s) => (s === id ? null : s))) : null}
             />
           )}
           {page === 'setup' &&

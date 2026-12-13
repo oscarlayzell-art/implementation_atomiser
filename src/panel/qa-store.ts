@@ -6,7 +6,7 @@ import { checksSeen, fixList, qaSeen } from '../checks/fixes.ts';
 import { reportsOf } from '../checks/findings.ts';
 import { qaReport, type QaReport, type QaStepId } from '../checks/qa.ts';
 import { validationTicket } from '../checks/validation-ticket.ts';
-import { addRun, compareRuns, coverageOf, MAX_RUNS, previousRun, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
+import { addRun, compareRuns, coverageOf, deletedRunsKey, deleteRunFrom, MAX_RUNS, previousRun, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { visitLogKey, visitsKey, type SiteVisits } from '../shared/visits.ts';
 
@@ -22,6 +22,14 @@ export async function setTriage(site: string, key: string, e: TriageEntry): Prom
   if (Object.keys(clean).length) t[key] = clean;
   else delete t[key];
   await chrome.storage.local.set({ [k]: t });
+}
+
+/** Delete a saved run, for good: a closed tab's visit won't bring it back. */
+export async function deleteRun(site: string, id: string): Promise<void> {
+  const key = qaRunsKey(site);
+  const dk = deletedRunsKey(site);
+  const next = deleteRunFrom(await read<QaRun[]>(key, []), await read<number[]>(dk, []), id);
+  await chrome.storage.local.set({ [key]: next.runs, [dk]: next.deleted });
 }
 
 /**
@@ -77,12 +85,13 @@ export function savePendingRuns(site: string, version: string): Promise<number> 
 
 async function savePending(site: string, version: string): Promise<number> {
   const index = await read<SiteVisits | null>(visitsKey(site), null);
+  const deleted = new Set(await read<number[]>(deletedRunsKey(site), []));
   let saved = 0;
   // Oldest first, so each is compared with the run before it.
   for (const v of [...(index?.visits ?? [])].reverse()) {
     if (!v.qa || (v.endedBy !== 'tab-closed' && v.endedBy !== 'restart')) continue;
     const runs = await read<QaRun[]>(qaRunsKey(site), []);
-    if (runs.some((r) => r.since === v.qa!.since)) continue;
+    if (runs.some((r) => r.since === v.qa!.since) || deleted.has(v.qa.since)) continue;
     // Older than every kept run, with the list full: it would drop out straight away.
     if (runs.length >= MAX_RUNS && runs.every((r) => r.since > v.qa!.since)) continue;
     const log = (await read<LogEntry[]>(visitLogKey(v.id), [])).filter((e) => e.t >= v.qa!.since);

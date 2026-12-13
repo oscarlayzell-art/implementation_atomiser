@@ -118,6 +118,22 @@ export function regionOfSection(sectionId: string): Region | null {
   return null;
 }
 
+/**
+ * Whether a section has Active Cookie Consent on, from DYO.sectionFeatures.ACTIVE_CONSENT. DY's
+ * script gives an object, { enabled: true } (seen on a live site, 13 Dec 2026); a bare boolean is
+ * read too. Anything else, missing included, is unknown: null.
+ */
+export function activeConsentOf(v: unknown): boolean | null {
+  if (typeof v === 'boolean') return v;
+  if (v === 'true' || v === 'false') return v === 'true';
+  if (v && typeof v === 'object') {
+    const enabled = (v as { enabled?: unknown }).enabled;
+    if (typeof enabled === 'boolean') return enabled;
+    if (enabled === 'true' || enabled === 'false') return enabled === 'true';
+  }
+  return null;
+}
+
 export function adminUrl(sectionId: string): string {
   const domain = regionOfSection(sectionId) === 'EU' ? 'adm.dynamicyield.eu' : 'adm.dynamicyield.com';
   return `https://${domain}/bridge#/sites/${sectionId}/features`;

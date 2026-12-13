@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { consentStory, cookieEvents, currentCookies, identityReport, type IdentityReport } from '../src/checks/identity.ts';
 import { groupByPage, type LogEntry } from '../src/shared/log.ts';
-import { DYID, DYN, SITE, STAT, T0, YEAR_S, cookie, load, note, scriptWrites, serverSets, snapshot } from './fixtures.ts';
+import { DYID, DYN, SITE, STAT, T0, YEAR_S, cookie, cookieChange, load, note, scriptWrites, serverSets, snapshot } from './fixtures.ts';
 
 const S = 1000;
 const LOAD2 = T0 + 60 * S;
@@ -184,6 +184,19 @@ test('opting out: removed passes, still there after a load differs, not yet test
   assert.equal(status(removed, 'identity.server'), 'ok');
   assert.equal(status(removed, 'identity.match'), 'ok');
   assert.equal(removed.dyidServer, null);
+
+  // Removed, then written again on a later load with _dyid gone: still one row per check, the
+  // cookie as it was before the opt-out, and the opt-out's row last.
+  const again = identityReport(journey({
+    loads: [{}, {}, { consentValue: { accepted: false } }, { consentValue: { accepted: false } }],
+    sets: (t0) => (t0 === T0 || t0 === LOAD2 + 120 * S ? serverSets(t0 + 40) : t0 === LOAD2 ? [] : serverSets(t0 + 40, '', 'Max-Age=0; Domain=.example.com; Path=/; Secure')),
+    extra: [optOut(LOAD2 + 5 * S), { ...cookieChange(LOAD2 + 61 * S, '_dyid', DYID, 0), removed: true } as LogEntry],
+  }));
+  const ids = again.checks.map((c) => c.id);
+  assert.ok(again.before, 'judged as before the opt-out');
+  assert.deepEqual(ids, [...new Set(ids)]);
+  assert.equal(ids.at(-1), 'identity.opt-out');
+  assert.equal(status(again, 'identity.match'), 'ok');
 
   const stayed = identityReport(journey({ loads: third, extra: [optOut(LOAD2 + 5 * S)] }));
   assert.equal(status(stayed, 'identity.opt-out'), 'differs');

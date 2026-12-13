@@ -1047,3 +1047,11 @@ a.fact-link:hover { border-color: var(--accent); }
 .qa-login-said { font-size: 12px; line-height: 1.45; color: var(--ink-2); }
 .qa-login .rc-login-row + .rc-login-row .rc-login-value { white-space: nowrap; overflow: hidden; }
 @media (max-width: 380px) { .qa-login { margin-left: 0; margin-right: 0; padding: 10px; } }
+/* 0.7.7: delete a saved run, confirmed on its row. */
+.runs-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; }
+.runs-row .runs-item { flex: 1; width: auto; min-width: 0; }
+.runs-delete { flex: none; font-size: 12px; color: var(--ink-3); }
+.runs-delete:hover { color: var(--differs); }
+.runs-confirm { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; padding: 0 0 12px; }
+.runs-confirm-text { font-size: 12px; line-height: 1.45; color: var(--ink-2); }
+.runs-confirm-actions { display: flex; align-items: center; gap: 12px; }
