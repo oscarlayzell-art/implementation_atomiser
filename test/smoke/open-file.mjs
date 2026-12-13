@@ -2,7 +2,8 @@
 // of the stand-in shop opens from Choose a file: the banner names it, every page reads it, the rail
 // keeps Open and leaves out Re-check, and a copied note says which file it came from. Download log
 // saves it as an Atomiser log, which opens again when dropped on the panel and reads the same. A
-// file that isn't a HAR says why, and Close goes back to the tab. Nothing here reaches DY: the
+// file that isn't a HAR says why, and Close goes back to the tab. The developers' guide downloads
+// as a PDF and an image, and a HAR saved without cookies offers it in its banner. Nothing here reaches DY: the
 // panel only reads the file, and DY's hosts lead nowhere in this browser.
 // Usage: npm run build && npm run smoke:file [-- <a HAR>]
 // Without a HAR it first runs the main smoke with SMOKE_HAR to record one (about a minute).
@@ -96,6 +97,19 @@ try {
   check((await panel.getByRole('button', { name: 'Choose a file' }).count()) === 1 && (await input.getAttribute('accept')) === '.har,.json,application/json', 'no site: Choose a file, for .har and .json');
   await shots('file-open');
 
+  // The developers' guide, shipped in the extension.
+  check((await flat('.guide')).includes('Guide for the site’s developers'), 'no site: the guide for the site’s developers');
+  for (const [label, name, magic] of [['PDF', 'How to record a HAR file.pdf', '%PDF-'], ['Image', 'How to record a HAR file.png', '\x89PNG']]) {
+    const got = panel.waitForEvent('download');
+    await panel.locator('.guide').getByRole('link', { name: label }).click();
+    const d = await got;
+    const path = join(scratch, d.suggestedFilename());
+    await d.saveAs(path);
+    const head = readFileSync(path).subarray(0, 5).toString('latin1');
+    const size = readFileSync(path).length;
+    check(d.suggestedFilename() === name && head.startsWith(magic) && size > 50_000, `the guide downloads as ${name} (${d.suggestedFilename()}, ${Math.round(size / 1024)} KB)`);
+  }
+
   // ---- 2. A file that isn't a HAR says why, and opens nothing.
   await input.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a HAR') });
   await panel.locator('.file-notice').waitFor({ timeout: 5000 });
@@ -188,7 +202,23 @@ try {
   const logAnswers = await answers();
   check(logAnswers.join(' | ') === harAnswers.join(' | '), `the saved log reads the same as the HAR it came from${logAnswers.join(' | ') === harAnswers.join(' | ') ? '' : ` (${logAnswers.join(' | ')})`}`);
 
-  // ---- 5. Close: back to the tab.
+  // ---- 5. A HAR saved without cookies (Chrome's default) says so, and offers the guide.
+  const sanitized = JSON.parse(readFileSync(har, 'utf8'));
+  for (const e of sanitized.log.entries) {
+    e.request.headers = e.request.headers.filter((h) => h.name.toLowerCase() !== 'cookie');
+    e.request.cookies = [];
+    e.response.headers = e.response.headers.filter((h) => h.name.toLowerCase() !== 'set-cookie');
+    e.response.cookies = [];
+  }
+  await input.setInputFiles({ name: 'no-cookies.har', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(sanitized)) });
+  await panel.locator('.file-banner .file-name', { hasText: 'no-cookies.har' }).waitFor({ timeout: 20000 });
+  text = await flat('.file-banner');
+  check(text.includes('Saved without cookies, so Identity can’t be checked.') && text.includes('send the site’s developers the guide: PDF or image.'), `a HAR without cookies says so and offers the guide (${text.slice(text.indexOf('Saved'))})`);
+  const guideHref = await panel.locator('.file-banner').getByRole('link', { name: 'PDF' }).getAttribute('href');
+  check(guideHref === `chrome-extension://${extId}/guides/record-a-har.pdf`, `the banner's guide is the one in the extension (${guideHref})`);
+  await shots('file-no-cookies');
+
+  // ---- 6. Close: back to the tab.
   await panel.locator('.file-banner').getByRole('button', { name: 'Close' }).click();
   await wait(300);
   text = await flat('body');

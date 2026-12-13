@@ -2,8 +2,9 @@
 
 A Chrome side panel for Dynamic Yield TAMs that shows how DY runs on a customer site.
 
-This is 0.6.0, the first of phase 2: **Open** a customer's HAR (or a log the Atomiser saved) in
-the panel, so every page reads a site you can't browse yourself; see
+This is phase 2. Since 0.6.0, **Open** reads a customer's HAR (or a log the Atomiser saved) in
+the panel, so every page reads a site you can't browse yourself, and from 0.6.3 the panel offers a
+one-page guide that tells the site's developers how to record one; see
 [Opening a HAR or a saved log](#opening-a-har-or-a-saved-log). It comes on top of milestone 5:
 **Re-check**, which records your browsing on a site, replays it later in a
 window of its own (a quick check of pages, or a full check with Add to Cart and the site's test
@@ -351,7 +352,11 @@ gaps between its own notes stay exact). Exported logs keep the notes as stored, 
 ## Opening a HAR or a saved log
 
 For a site you can't browse yourself (a customer's staging site behind their VPN, say), ask for a
-HAR. **Open**, at the foot of the rail, reads one; so does dropping the file anywhere on the panel,
+HAR. To ask the site's developers for one, send them the **Guide for the site's developers**, a
+one-page PDF or image on the panel's first card (before any site is open; a site not yet allowed
+shows the same links under **Choose a file**). The banner of a HAR saved without cookies offers it
+too. It covers a private window and a test account, the sensitive-data setting, Preserve log and
+Disable cache, the journey, Export HAR (with sensitive data), and sending the file securely. **Open**, at the foot of the rail, reads one; so does dropping the file anywhere on the panel,
 and, before any site is open, **Choose a file** on the panel's first card. The file then stands in
 for the tab on every page, under a banner with its name, who saved it, when, its page loads and
 DY requests, until **Close** brings the tab back. Re-check leaves the rail while a file is open: it
@@ -482,6 +487,7 @@ npm run check      # all three
 npm run smoke      # the build in Chrome against a stand-in shop (see below)
 npm run smoke:recheck  # Re-check end to end on another stand-in shop
 npm run smoke:file     # opening a HAR and a saved log in the panel
+npm run guide          # render guides/record-a-har.html to static/guides/ (PDF and PNG)
 ```
 
 - `src/background/` service worker: watches requests and cookies, keeps each tab's log.
@@ -515,6 +521,10 @@ npm run smoke:file     # opening a HAR and a saved log in the panel
   `test/smoke/out/`. It answers DY's hosts itself, so nothing is sent to DY. It needs Playwright
   (`PLAYWRIGHT_DIR`, default the global npm folder) and a Chrome that accepts `--load-extension`
   (`CHROME_PATH`, default `/usr/bin/google-chrome`).
+- The developers' guide: its source is `guides/record-a-har.html` (fonts from `node_modules`);
+  `scripts/guide.mjs` (`npm run guide`) renders it to `static/guides/record-a-har.pdf` and `.png`,
+  and stops if anything doesn't fit the one A4 page. The rendered files are committed, so a plain
+  build ships them.
 - `test/smoke/open-file.mjs` opens a HAR of the stand-in shop in the panel (recorded by `run.mjs`
   with `SMOKE_HAR=<path>` first, unless you pass one), checks the banner, the rail and every page,
   saves it as an Atomiser log, drops that on the panel, and closes it. `test/smoke/har-compare.mjs

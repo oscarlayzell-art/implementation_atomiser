@@ -776,6 +776,12 @@ function FileBanner({ file, onClose }: { file: OpenedFile; onClose: () => void }
           {w}
         </span>
       ))}
+      {/* The two mistakes the guide prevents: no cookies, or recording begun after the page loaded. */}
+      {file.summary.kind === 'har' && (file.summary.noCookies || !file.summary.pages) && (
+        <span class="file-line">
+          <DevGuide lead="For another recording, send the site’s developers the guide:" />
+        </span>
+      )}
     </section>
   );
 }
@@ -830,6 +836,59 @@ function ReadingCard({ name, bytes }: { name: string; bytes: number }) {
 }
 
 /** Before any site is open: open a HAR or a saved log instead, and how to record a HAR. */
+/** The one-page guide for a site's developers on recording a HAR and sending it, shipped in the
+ * extension (guides/record-a-har.html, rendered to PDF and PNG by npm run guide). */
+const GUIDE = 'guides/record-a-har';
+const GUIDE_NAME = 'How to record a HAR file';
+const guideUrl = (ext: 'pdf' | 'png') => chrome.runtime.getURL(`${GUIDE}.${ext}`);
+
+function DownloadIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5" />
+      <path d="M5 19h14" />
+    </svg>
+  );
+}
+
+/** Download links for the developers' guide: a card, or one line after `lead`. */
+function DevGuide({ lead }: { lead?: string }) {
+  const pdf = (
+    <a class={lead ? 'link' : 'btn'} href={guideUrl('pdf')} download={`${GUIDE_NAME}.pdf`}>
+      {!lead && <DownloadIcon />}
+      PDF
+    </a>
+  );
+  const png = (
+    <a class={lead ? 'link' : 'btn'} href={guideUrl('png')} download={`${GUIDE_NAME}.png`}>
+      {!lead && <DownloadIcon />}
+      {lead ? 'image' : 'Image'}
+    </a>
+  );
+  if (lead) {
+    return (
+      <span class="guide-line">
+        {lead} {pdf} or {png}.
+      </span>
+    );
+  }
+  return (
+    <div class="guide">
+      <span class="guide-icon">
+        <FileIcon size={16} />
+      </span>
+      <span class="guide-text">
+        <b>Guide for the site’s developers</b>
+        <span>How to record a HAR and send it, on one page. Theirs to keep.</span>
+      </span>
+      <span class="guide-actions">
+        {pdf}
+        {png}
+      </span>
+    </div>
+  );
+}
+
 function OpenCard({ onChoose, short }: { onChoose: () => void; short?: boolean }) {
   const choose = (
     <button type="button" class="btn btn--primary" onClick={onChoose}>
@@ -842,7 +901,12 @@ function OpenCard({ onChoose, short }: { onChoose: () => void; short?: boolean }
       <h2>Or open a HAR or a saved log</h2>
       <p>For a site you can’t browse yourself. Every page then reads the file instead of a tab.</p>
       {short ? (
-        <div>{choose}</div>
+        <>
+          <div>{choose}</div>
+          <p class="note">
+            <DevGuide lead="Need one from the site’s developers? Send them the guide:" />
+          </p>
+        </>
       ) : (
         <>
           <div class="drop-zone">
@@ -866,6 +930,7 @@ function OpenCard({ onChoose, short }: { onChoose: () => void; short?: boolean }
               </li>
             </ol>
           </div>
+          <DevGuide />
         </>
       )}
       <p class="note">The file is read in this browser. Nothing is uploaded.</p>
