@@ -1,0 +1,272 @@
+// Go-live QA runs kept per site, the account manager's choices on each fix, and what a re-test
+// shows against the last run. Ending a run saves it (steps, fixes and every check it saw), so it
+// can be shared later and the next run can say what the site's team fixed. A fix counts as fixed
+// only when the new run saw the same check pass; one the new run didn't get to is "not re-tested".
+// The tool never sets a priority itself. Pure, so it's tested in Node.
+
+import { closesOf, type CheckSeen, type FixItem, type FixList, type FixReview } from './fixes.ts';
+import { summaryText } from './fixes-catalogue.ts';
+import type { QaReport, QaStatus } from './qa.ts';
+
+export type Priority = 'high' | 'medium' | 'low';
+export const PRIORITIES: Priority[] = ['high', 'medium', 'low'];
+export const PRIORITY_WORDS: Record<Priority, string> = { high: 'High', medium: 'Medium', low: 'Low' };
+
+/** What the account manager chose for one fix, kept per site and carried from run to run. */
+export interface TriageEntry {
+  priority?: Priority;
+  /** Left out of everything that's shared. It still shows in the panel. */
+  excluded?: boolean;
+  /** Marked done by hand, or confirmed by a re-test. */
+  done?: { t: number; by: 'manual' | 'retest' };
+}
+export type Triage = Record<string, TriageEntry>;
+
+/** Per check (`id|label`): how often it passed and differed, and where it passed. */
+export interface CoverageEntry {
+  ok: number;
+  differs: number;
+  okPaths: string[];
+  /** The first pass's detail, as evidence: "Sent 25.99: price × quantity". */
+  okDetail: string | null;
+}
+export type Coverage = Record<string, CoverageEntry>;
+
+export interface QaRunStep {
+  id: string;
+  title: string;
+  status: QaStatus;
+  text: string;
+}
+
+export type RunEnd = 'button' | 'tab-closed' | 'left-site' | 'restart';
+
+export interface QaRun {
+  /** `${site}-${since}`. */
+  id: string;
+  site: string;
+  since: number;
+  until: number;
+  endedBy: RunEnd;
+  skipped: string[];
+  /** The Atomiser's version that saved it. */
+  version: string;
+  /** The saved visit it came from, when its tab closed during the run. */
+  visitId?: string;
+  loads: number;
+  done: number;
+  total: number;
+  steps: QaRunStep[];
+  fixes: FixList;
+  coverage: Coverage;
+  /** When a run first saw each fix, by fix key, carried from run to run. */
+  firstSeen: Record<string, number>;
+}
+
+export const MAX_RUNS = 10;
+export const runsKey = (site: string): string => `qaRuns:${site}`;
+export const triageKey = (site: string): string => `triage:${site}`;
+
+/** Stable across runs: the catalogue fix's ID, or a check's ID and label. */
+export function fixKey(f: Pick<FixItem, 'id' | 'checkLabel'>): string {
+  return f.checkLabel ? `${f.id}|${f.checkLabel}` : f.id;
+}
+
+export function coverageOf(seen: CheckSeen[]): Coverage {
+  const out: Coverage = {};
+  for (const c of seen) {
+    const key = `${c.id}|${c.label}`;
+    const e = (out[key] ??= { ok: 0, differs: 0, okPaths: [], okDetail: null });
+    if (c.status === 'ok') {
+      e.ok++;
+      if (c.path && !e.okPaths.includes(c.path) && e.okPaths.length < 20) e.okPaths.push(c.path);
+      e.okDetail ??= c.detail.length > 200 ? `${c.detail.slice(0, 199)}…` : c.detail;
+    } else if (c.status === 'differs') e.differs++;
+  }
+  return out;
+}
+
+/** A finished run, ready to keep. firstSeen carries over from the run before it. */
+export function snapshotRun(o: {
+  site: string;
+  report: QaReport;
+  until: number;
+  endedBy: RunEnd;
+  skipped: string[];
+  version: string;
+  fixes: FixList;
+  coverage: Coverage;
+  before: QaRun | null;
+  visitId?: string;
+}): QaRun {
+  const firstSeen: Record<string, number> = {};
+  for (const f of o.fixes.fixes) {
+    const key = fixKey(f);
+    firstSeen[key] = o.before?.firstSeen[key] ?? o.report.since;
+  }
+  return {
+    id: `${o.site}-${o.report.since}`,
+    site: o.site,
+    since: o.report.since,
+    until: o.until,
+    endedBy: o.endedBy,
+    skipped: o.skipped,
+    version: o.version,
+    ...(o.visitId ? { visitId: o.visitId } : {}),
+    loads: o.report.loads,
+    done: o.report.done,
+    total: o.report.total,
+    steps: o.report.steps.map((s) => ({ id: s.id, title: s.title, status: s.status, text: s.text })),
+    fixes: o.fixes,
+    coverage: o.coverage,
+    firstSeen,
+  };
+}
+
+/** Newest first, one per start time, the last MAX_RUNS. */
+export function addRun(runs: QaRun[], run: QaRun): QaRun[] {
+  return [run, ...runs.filter((r) => r.id !== run.id)].sort((a, b) => b.since - a.since).slice(0, MAX_RUNS);
+}
+
+/** The run a run started at `since` is compared with: the newest that ended before it began. */
+export function previousRun(runs: QaRun[], since: number): QaRun | null {
+  return runs.filter((r) => r.since < since && r.until <= since).sort((a, b) => b.since - a.since)[0] ?? null;
+}
+
+// ---- A re-test against the last run ----------------------------------------------------------------
+
+export type RetestState = 'fixed' | 'still' | 'untested' | 'new';
+
+export interface RetestItem {
+  key: string;
+  state: RetestState;
+  /** The fix as this run saw it, or as the last run did when this one hasn't seen it. */
+  fix: FixItem;
+  /** One line: the evidence for fixed, what to do for not re-tested, how often for the rest. */
+  how: string;
+}
+
+export interface Comparison {
+  against: { id: string; since: number; until: number };
+  items: RetestItem[];
+  counts: Record<RetestState, number>;
+  /** The last run's status for each QA step, for "Seen pass, was Differs". */
+  steps: Record<string, QaStatus>;
+}
+
+const stop = (t: string): string => (/[.!?…]$/.test(t) ? t : `${t}.`);
+
+function entriesFor(coverage: Coverage, c: { id: string; label?: string }): CoverageEntry[] {
+  return Object.entries(coverage).filter(([k]) => (c.label ? k === `${c.id}|${c.label}` : k.startsWith(`${c.id}|`))).map(([, e]) => e);
+}
+
+function retestHint(f: FixItem): string {
+  if (f.id === 'add-to-cart-value') return 'Add a product to the basket to re-test it.';
+  const path = f.paths?.[0];
+  if (path) return `Open ${path} again to re-test it.`;
+  return 'This run hasn’t checked it yet.';
+}
+
+/** The last run's fixes against this run's: fixed, still there, not re-tested, or new. */
+export function compareRuns(prev: QaRun, cur: { fixes: FixList; coverage: Coverage }): Comparison {
+  const items: RetestItem[] = [];
+  const now = new Map(cur.fixes.fixes.map((f) => [fixKey(f), f]));
+  for (const f of prev.fixes.fixes) {
+    const key = fixKey(f);
+    const again = now.get(key);
+    if (again) {
+      items.push({ key, state: 'still', fix: again, how: stop(again.business.seen) });
+      continue;
+    }
+    const lead = closesOf(f)[0];
+    const entries = lead ? entriesFor(cur.coverage, lead) : [];
+    // A fix about certain pages (no page view on /account/login, or the context the Context page
+    // judged, which is one load's) is re-tested on those pages. Others, such as an event's value,
+    // pass wherever they're seen.
+    const perPage = f.id === 'page-views-none' || !!lead?.id.startsWith('context.');
+    const onPages = perPage && f.paths?.length ? f.paths : null;
+    const passed = entries.filter((e) => e.ok > 0 && (!onPages || e.okPaths.some((p) => onPages.includes(p))));
+    if (entries.some((e) => e.differs > 0)) items.push({ key, state: 'still', fix: f, how: 'Seen again.' });
+    else if (passed.length) {
+      const detail = passed.map((e) => e.okDetail).find((d) => d);
+      const n = passed.reduce((s, e) => s + e.ok, 0);
+      items.push({ key, state: 'fixed', fix: f, how: detail ? stop(detail) : `Seen as DY expects ${n === 1 ? 'once' : `${n} times`}.` });
+    } else items.push({ key, state: 'untested', fix: f, how: retestHint(f) });
+  }
+  const before = new Set(prev.fixes.fixes.map(fixKey));
+  for (const f of cur.fixes.fixes) if (!before.has(fixKey(f))) items.push({ key: fixKey(f), state: 'new', fix: f, how: stop(f.business.seen) });
+  const counts: Record<RetestState, number> = { fixed: 0, still: 0, untested: 0, new: 0 };
+  for (const i of items) counts[i.state]++;
+  return {
+    against: { id: prev.id, since: prev.since, until: prev.until },
+    items,
+    counts,
+    steps: Object.fromEntries(prev.steps.map((s) => [s.id, s.status])),
+  };
+}
+
+/** After a re-test: what it confirmed is done, and a done fix it saw again is open again. */
+export function triageAfter(triage: Triage, c: Comparison, t: number): Triage {
+  const next: Triage = { ...triage };
+  for (const i of c.items) {
+    const e = next[i.key] ?? {};
+    if (i.state === 'fixed' && !e.done) next[i.key] = { ...e, done: { t, by: 'retest' } };
+    if ((i.state === 'still' || i.state === 'new') && e.done) {
+      const { done: _done, ...rest } = e;
+      next[i.key] = rest;
+    }
+  }
+  return next;
+}
+
+// ---- What's shared -----------------------------------------------------------------------------------
+
+const RANK: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
+const rank = (f: FixItem): number => (f.priority ? RANK[f.priority] : 3);
+
+/**
+ * The fix list as it's shared: left-out fixes gone, done ones moved to "fixed", the last run's
+ * fixes this run hasn't re-tested carried over, and each fix's priority, High first.
+ */
+export function reviewOf(list: FixList, o: { triage: Triage; comparison?: Comparison | null; firstSeen?: Record<string, number> }): FixList {
+  const { triage } = o;
+  const c = o.comparison ?? null;
+  const state = new Map(c?.items.map((i) => [i.key, i]) ?? []);
+  const fixed: FixReview['fixed'] = [];
+  let left = 0;
+  const kept: FixItem[] = [];
+  const consider = [...list.fixes, ...(c?.items.filter((i) => i.state === 'untested').map((i) => i.fix) ?? [])];
+  for (const f of consider) {
+    const key = fixKey(f);
+    const t = triage[key] ?? {};
+    if (t.excluded) {
+      left++;
+      continue;
+    }
+    const s = state.get(key);
+    if (t.done && s?.state !== 'still' && s?.state !== 'new') {
+      fixed.push({ key, title: f.business.fixed ?? f.business.title, how: t.done.by === 'retest' && s?.state === 'fixed' ? s.how : 'Marked done by your DY contact.', at: t.done.t, by: t.done.by });
+      continue;
+    }
+    const since = o.firstSeen?.[key];
+    kept.push({
+      ...f,
+      ...(t.priority ? { priority: t.priority } : {}),
+      ...(since !== undefined && list.from !== null && since < list.from ? { since } : {}),
+      ...(s && s.state !== 'fixed' ? { retest: s.state } : {}),
+    });
+  }
+  // Fixed by this run but not marked yet (the run is still going): shared as fixed all the same.
+  for (const i of c?.items ?? []) {
+    if (i.state !== 'fixed' || triage[i.key]?.excluded || fixed.some((x) => x.key === i.key)) continue;
+    fixed.push({ key: i.key, title: i.fix.business.fixed ?? i.fix.business.title, how: i.how, at: triage[i.key]?.done?.t ?? null, by: 'retest' });
+  }
+  const fixes = kept.map((f, i) => ({ f, i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i).map((x) => x.f);
+  const outcomes = [...new Set(fixes.map((f) => f.outcome).filter((x): x is string => !!x))];
+  return {
+    ...list,
+    fixes,
+    summary: summaryText(list.installed, outcomes, fixes.length, list.questions.length),
+    review: { against: c ? { since: c.against.since, until: c.against.until } : null, fixed, left },
+  };
+}

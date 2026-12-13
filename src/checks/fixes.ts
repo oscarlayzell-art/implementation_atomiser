@@ -31,12 +31,29 @@ export interface FixItem {
   checks: string[];
   /** For a fix made from one check: that check's label, to find it from the check. */
   checkLabel?: string;
+  /** The pages it was seen on, for a re-test ("open /account/login"). */
+  paths?: string[];
+  /** Set by reviewOf (qa-runs.ts): the account manager's priority. */
+  priority?: 'high' | 'medium' | 'low';
+  /** Set by reviewOf: when a run first saw it. */
+  since?: number;
+  /** Set by reviewOf: against the last run. */
+  retest?: 'still' | 'untested' | 'new';
   page: FindingPage;
   /** The business version's heading. */
   group: string;
   /** What fixing it gives, for the summary: "complete your basket data". */
   outcome: string | null;
-  business: { title: string; why: string; seen: string; who: string; done: string; effort: string | null };
+  business: {
+    title: string;
+    why: string;
+    seen: string;
+    who: string;
+    done: string;
+    effort: string | null;
+    /** The title once a re-test confirms the fix: "Basket adds now reach DY with their value". */
+    fixed?: string;
+  };
   developer: {
     title: string;
     seen: string;
@@ -91,6 +108,8 @@ export interface FixList {
   loads: number;
   /** "checkout.har, a HAR saved by Chrome", when it was read from a file. */
   source: string | null;
+  /** The summary's first sentence ("DY is installed on every page…"), when it has one. */
+  installed: string | null;
   summary: string;
   working: string[];
   fixes: FixItem[];
@@ -101,6 +120,17 @@ export interface FixList {
   pages: Array<{ t: number; path: string; type: string | null; received: string }>;
   /** The visitor IDs at the end. Not masked: they aren't sensitive (decided 13 Dec 2026). */
   ids: Array<{ name: string; value: string; domain: string; expiry: string; by: string | null }>;
+  /** The account manager's choices and the last run, once reviewOf (qa-runs.ts) has applied them. */
+  review?: FixReview;
+}
+
+/** What reviewOf adds: fixes confirmed since the last run, or marked done, and how many were left out. */
+export interface FixReview {
+  /** The run this one was compared with. */
+  against: { since: number; until: number } | null;
+  fixed: Array<{ key: string; title: string; how: string; at: number | null; by: 'retest' | 'manual' }>;
+  /** Fixes left out of what's shared. */
+  left: number;
 }
 
 export interface FixOptions {
@@ -238,6 +268,7 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
       who: server ? 'Fixed by your back-end developers' : 'Fixed by your web developers',
       done: 'a re-check shows this as DY expects.',
       effort: null,
+      fixed: `Now as DY expects: ${label}`,
     },
     developer: {
       title: fixTitle ?? label,
@@ -443,7 +474,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     // When the page in view is one of them, Context's "no type" is the same empty context.
     const sameCtx = differs.filter((o) => o.page === 'context' && o.check.id === 'context.type' && !absorbed.has(o) && loads.some((l) => l.context === 'empty' && l.path === o.path));
     const fix = noViewFix({ loads, snippetFix: snippetMovesContext && loads.some((l) => l.manager) ? 1 : null, beforeConsent: preConsent });
-    fixes.push({ ...fix, checks: [...fix.checks, ...(sameCtx.length ? ['context.type'] : [])], page: 'events' });
+    fixes.push({ ...fix, checks: [...fix.checks, ...(sameCtx.length ? ['context.type'] : [])], paths: [...new Set(loads.map((l) => l.path))], page: 'events' });
     for (const o of [...none, ...sameCtx]) absorbed.add(o);
   }
   const bursts = views.filter((o) => !absorbed.has(o) && /page views? within|came within/.test(o.check.detail));
@@ -462,7 +493,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
       : [];
     const fix = burstFix({ n, time, path: bursts[0].path ?? '/', types, loads: bursts.length });
     const closes = [...fix.checks, ...(rowsToo.length ? ['event.burst'] : []), ...new Set(ctxToo.map((o) => o.check.id))];
-    fixes.push({ ...fix, checks: closes, page: 'events' });
+    fixes.push({ ...fix, checks: closes, paths: [...new Set(bursts.map((o) => o.path).filter((p): p is string => !!p))], page: 'events' });
     for (const o of [...bursts, ...rowsToo, ...ctxToo]) absorbed.add(o);
   }
 
@@ -502,6 +533,13 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   }
   for (const same of byKey.values()) fixes.push(genericFix(same[0].page, same, withScripts.length || groups.length));
   fixes.sort((a, b) => PAGE_ORDER.indexOf(a.page) - PAGE_ORDER.indexOf(b.page));
+  // Where each fix was seen, for a re-test.
+  for (const f of fixes) {
+    if (f.paths) continue;
+    const closes = closesOf(f);
+    const paths = differs.filter((o) => o.path && closes.some((c) => c.id === o.check.id && (!c.label || c.label === o.check.label))).map((o) => o.path!);
+    f.paths = [...new Set(paths)].slice(0, 10);
+  }
 
   // ---- Questions only the customer's team can answer ------------------------------------------------
   const questions: FixQuestion[] = [];
@@ -562,6 +600,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     to: times.length ? Math.max(...times) : null,
     loads: groups.length,
     source: opts.source ?? null,
+    installed: installedText,
     summary: summaryText(installedText, outcomes, fixes.length, questions.length),
     working,
     fixes,
@@ -570,6 +609,39 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     pages,
     ids,
   };
+}
+
+/** The checks a fix closes, by ID and, where one ID covers several things, by label. The first leads. */
+export function closesOf(f: Pick<FixItem, 'id' | 'checks' | 'checkLabel'>): Array<{ id: string; label?: string }> {
+  if (f.checkLabel) return [{ id: f.checks[0] ?? f.id, label: f.checkLabel }];
+  // event.value is every event's value: this fix is Add to Cart's.
+  if (f.id === 'add-to-cart-value') return [{ id: 'event.value', label: 'Add to Cart: value' }];
+  return f.checks.map((id) => ({ id }));
+}
+
+export interface CheckSeen {
+  id: string;
+  label: string;
+  status: Check['status'];
+  detail: string;
+  path: string | null;
+}
+
+/** Every check the log gives, passing ones too (event rows' properties included), for a re-test. */
+export function checksSeen(log: LogEntry[], reports?: Reports): CheckSeen[] {
+  const r = reports ?? reportsOf(log);
+  const groups = [...r.groups].filter((g) => g.page && isKnownLoad(g));
+  const setups = groups.map((g) => ({ group: g, report: setupReport(g) }));
+  const out: CheckSeen[] = occurrences(r, setups).map((o) => ({ id: o.check.id, label: o.check.label, status: o.check.status, detail: o.check.detail, path: o.path }));
+  // occurrences has only the event rows' checks that differ (as the pages show them): add the rest.
+  for (const g of r.events.groups) {
+    for (const row of g.rows) {
+      const name = row.label ?? row.name;
+      for (const p of row.props) if (p.status && p.status !== 'differs') out.push({ id: `event.${p.key.replace(/\s+/g, '-')}`, label: `${name}: ${p.key}`, status: p.status, detail: `Sent ${p.sent}: ${p.check}`, path: g.path });
+      for (const c of row.checks) if (c.status !== 'differs') out.push({ id: c.id, label: `${name}: ${c.label}`, status: c.status, detail: c.detail, path: g.path });
+    }
+  }
+  return out;
 }
 
 /** The fix that closes a check, for a finding's Copy as ticket. */

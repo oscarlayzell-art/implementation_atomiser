@@ -100,6 +100,7 @@ export function snippetFix(f: SnippetFacts, checks: string[]): Omit<FixItem, 'pa
     outcome: 'make personalisation show cleanly',
     business: {
       title: `DY is loaded through ${/tag manager/i.test(f.managerName) ? 'your tag manager' : 'another script'}, not the page itself`,
+      fixed: 'DY now loads from the page itself',
       why: "Visitors can see your original content flash before DY's version replaces it. DY also warns that loading this way can change which test variation a visitor sees, which makes test results less reliable.",
       seen: every ? `Seen on every page (${f.loads} of ${f.of} loads)` : `Seen on ${f.loads} of ${f.of} page loads`,
       who: `Fixed by your web developers${who.includes('admin') ? ' and tag manager admin' : ''}`,
@@ -206,6 +207,7 @@ export function valueFix(f: ValueFacts): Omit<FixItem, 'page'> {
     outcome: 'complete your basket data',
     business: {
       title: 'Basket adds reach DY without their value',
+      fixed: 'Basket adds now reach DY with their value',
       why: `DY learns which product was added, but not what it was worth${f.money ? ` (${f.money} here)` : ''}. Anything in DY that relies on the value of basket adds misses these events.`,
       seen: only ? 'Seen on the only basket add in this check' : `Seen on ${f.count} of ${f.of} basket adds`,
       who: 'Fixed by your web developers',
@@ -301,6 +303,7 @@ export function serverCookieFix(f: ServerCookieFacts, checks: string[]): Omit<Fi
     outcome: 'keep returning Safari visitors recognised',
     business: {
       title: 'Returning Safari visitors look new to DY after 7 days',
+      fixed: 'Returning Safari visitors now stay recognised',
       why: `DY recognises returning visitors by an ID cookie, and your site keeps a backup copy of it. On your site a script writes that copy, and Safari deletes cookies written by scripts after 7 days. Safari visitors, including on iPhone, who return after a week look new: their history, test groups and personalisation start again.${extra}`,
       seen: f.setLoads === f.ofLoads ? `Seen on every page load that set it (${f.setLoads} of ${f.ofLoads})` : `Seen on ${f.setLoads} of ${f.ofLoads} page loads that set it`,
       who: 'Fixed by your back-end developers',
@@ -462,6 +465,7 @@ export function noViewFix(f: NoViewFacts): Omit<FixItem, 'page'> {
     outcome: 'count every page view',
     business: {
       title: "Some pages don't count as page views in DY",
+      fixed: 'Every page now counts as a page view in DY',
       why: `DY's code ran on ${plainPages}, but DY recorded no page view there, so these visits are missing from DY's numbers. Anything that targets visitors by the pages they've seen misses them too.`,
       seen: `Seen on ${plural(n, 'page load')}`,
       who: manager ? 'Fixed by your web developers, or your tag manager admin' : 'Fixed by your web developers',
@@ -520,6 +524,7 @@ export function burstFix(f: BurstFacts): Omit<FixItem, 'page'> {
     outcome: 'count each page view once',
     business: {
       title: 'Some pages count as several page views in DY',
+      fixed: 'Each page now counts as one page view in DY',
       why: `DY recorded ${f.n} page views within ${f.time} on ${f.path}, with no click in between, so DY's page-view numbers come out too high.`,
       seen: `Seen on ${plural(f.loads, 'page load')}`,
       who: 'Fixed by your web developers',
@@ -622,6 +627,7 @@ export function cspFix(f: CspFacts): Omit<FixItem, 'page'> {
     outcome: 'let your security policy allow DY',
     business: {
       title: "Your site's security policy doesn't allow all of DY's files",
+      fixed: "Your site's security policy now allows DY's files",
       why: `Your site tells browsers which outside files its pages may use. It doesn't allow DY's ${orList(kinds.map((k) => CSP_KIND[k].kind))}, so DY experiences that need them can ${orList(kinds.map((k) => CSP_KIND[k].effect))}.`,
       seen: "Seen in your pages' security policy",
       who: 'Fixed by your web developers, or the team that runs your web servers or CDN',

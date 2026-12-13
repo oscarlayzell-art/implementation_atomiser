@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { checksSeen, fixList } from '../src/checks/fixes.ts';
+import { qaReport } from '../src/checks/qa.ts';
+import {
+  addRun, compareRuns, coverageOf, fixKey, MAX_RUNS, previousRun, reviewOf, snapshotRun, triageAfter, type QaRun, type Triage,
+} from '../src/checks/qa-runs.ts';
+import type { LogEntry } from '../src/shared/log.ts';
+import { T0 } from './fixtures.ts';
+import { ADD, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
+
+const GTM = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST1:1:2000';
+const O = { version: '0.6.10', timeZone: 'Europe/London' };
+const viaGtm = (at: number, path: string, ctx: unknown, events: Parameters<typeof shopLoad>[3] = []) =>
+  shopLoad(at, path, ctx, events, { tag: { async: true, insertedBy: [GTM] }, contextBy: GTM });
+
+const cart = [LINE('100245')];
+/** A journey through the tag manager: home, then a product with an Add to Cart (value as given). */
+const visit = (at: number, value: unknown, addToCart = true): LogEntry[] => [
+  ...viaGtm(at, '/', { type: 'HOMEPAGE', data: [''] }, [SYNC([])]),
+  ...viaGtm(at + MINUTE, '/p/100245', { type: 'PRODUCT', data: ['100245'] }, [SYNC([]), ...(addToCart ? [[1500, 'Add to Cart', { ...ADD('100245', cart), ...(value === undefined ? {} : { value }) }] as const] : [])]),
+];
+
+function run(log: LogEntry[], since: number, before: QaRun | null = null): QaRun {
+  const fixes = fixList(log, O);
+  return snapshotRun({
+    site: 'example.com',
+    report: qaReport(log, since, []),
+    until: Math.max(...log.map((e) => e.t)),
+    endedBy: 'button',
+    skipped: [],
+    version: O.version,
+    fixes,
+    coverage: coverageOf(checksSeen(log)),
+    before,
+  });
+}
+
+const first = visit(0, null);
+const run1 = run(first, T0 - 1);
+
+test('a run keeps its steps, fixes and the checks it saw', () => {
+  assert.deepEqual(run1.fixes.fixes.map(fixKey), ['snippet', 'add-to-cart-value']);
+  assert.equal(run1.id, `example.com-${T0 - 1}`);
+  assert.equal(run1.loads, 2);
+  assert.ok(run1.steps.some((s) => s.id === 'product' && s.status === 'differs'));
+  assert.ok(run1.coverage['event.value|Add to Cart: value'].differs > 0);
+  assert.equal(run1.firstSeen['add-to-cart-value'], T0 - 1);
+  // Where it was seen, for a re-test.
+  assert.deepEqual(run1.fixes.fixes[1].paths, ['/p/100245']);
+});
+
+test('the next run: a fix counts as fixed only when the same check passed', () => {
+  const second = visit(30 * MINUTE, undefined);
+  const cur = { fixes: fixList(second, O), coverage: coverageOf(checksSeen(second)) };
+  const c = compareRuns(run1, cur);
+  const by = Object.fromEntries(c.items.map((i) => [i.key, i.state]));
+  assert.deepEqual(by, { snippet: 'still', 'add-to-cart-value': 'fixed' });
+  assert.deepEqual(c.counts, { fixed: 1, still: 1, untested: 0, new: 0 });
+  assert.match(c.items.find((i) => i.key === 'add-to-cart-value')!.how, /^Sent /);
+  assert.equal(c.steps.product, 'differs');
+});
+
+test('a run that never adds to the basket leaves the value fix not re-tested, with what to do', () => {
+  const second = visit(30 * MINUTE, undefined, false);
+  const c = compareRuns(run1, { fixes: fixList(second, O), coverage: coverageOf(checksSeen(second)) });
+  const value = c.items.find((i) => i.key === 'add-to-cart-value')!;
+  assert.equal(value.state, 'untested');
+  assert.equal(value.how, 'Add a product to the basket to re-test it.');
+});
+
+test('the account manager’s choices: priority first, left-out fixes gone, done fixes moved to fixed', () => {
+  const triage: Triage = { 'add-to-cart-value': { priority: 'high' }, snippet: { priority: 'low' } };
+  const l = reviewOf(run1.fixes, { triage });
+  assert.deepEqual(l.fixes.map((f) => [f.id, f.priority]), [['add-to-cart-value', 'high'], ['snippet', 'low']]);
+  assert.deepEqual(l.review, { against: null, fixed: [], left: 0 });
+
+  const out = reviewOf(run1.fixes, { triage: { snippet: { excluded: true } } });
+  assert.deepEqual(out.fixes.map((f) => f.id), ['add-to-cart-value']);
+  assert.equal(out.review!.left, 1);
+  assert.match(out.summary, /One fix will complete your basket data\./);
+
+  const done = reviewOf(run1.fixes, { triage: { snippet: { done: { t: T0, by: 'manual' } } } });
+  assert.deepEqual(done.fixes.map((f) => f.id), ['add-to-cart-value']);
+  assert.deepEqual(done.review!.fixed.map((f) => [f.title, f.how]), [['DY now loads from the page itself', 'Marked done by your DY contact.']]);
+});
+
+test('after a re-test: confirmed fixes are done, a done fix seen again opens again, untested ones carry over', () => {
+  const second = visit(30 * MINUTE, undefined);
+  const cur = { fixes: fixList(second, O), coverage: coverageOf(checksSeen(second)) };
+  const c = compareRuns(run1, cur);
+  const triage = triageAfter({ snippet: { done: { t: T0, by: 'manual' }, priority: 'medium' } }, c, T0 + 40 * MINUTE);
+  assert.deepEqual(triage, { snippet: { priority: 'medium' }, 'add-to-cart-value': { done: { t: T0 + 40 * MINUTE, by: 'retest' } } });
+
+  const l = reviewOf(cur.fixes, { triage, comparison: c, firstSeen: run1.firstSeen });
+  assert.deepEqual(l.fixes.map((f) => [f.id, f.priority, f.retest]), [['snippet', 'medium', 'still']]);
+  assert.equal(l.fixes[0].since, T0 - 1);
+  assert.deepEqual(l.review!.fixed.map((f) => [f.title, f.by]), [['Basket adds now reach DY with their value', 'retest']]);
+  assert.deepEqual(l.review!.against, { since: run1.since, until: run1.until });
+
+  // Not re-tested: the last run's fix is still shared, marked as such.
+  const none = visit(30 * MINUTE, undefined, false);
+  const c2 = compareRuns(run1, { fixes: fixList(none, O), coverage: coverageOf(checksSeen(none)) });
+  const l2 = reviewOf(fixList(none, O), { triage: {}, comparison: c2 });
+  assert.deepEqual(l2.fixes.map((f) => [f.id, f.retest]), [['snippet', 'still'], ['add-to-cart-value', 'untested']]);
+});
+
+test('runs are kept newest first, ten per site, and a run compares with the one that ended before it', () => {
+  let runs: QaRun[] = [];
+  for (let i = 0; i < 12; i++) runs = addRun(runs, { ...run1, id: `r${i}`, since: T0 + i * MINUTE, until: T0 + i * MINUTE + 30_000 });
+  assert.equal(runs.length, MAX_RUNS);
+  assert.equal(runs[0].id, 'r11');
+  assert.equal(previousRun(runs, T0 + 11 * MINUTE)?.id, 'r10');
+  // The same run saved again replaces itself.
+  assert.equal(addRun(runs, { ...runs[0] }).length, MAX_RUNS);
+});
