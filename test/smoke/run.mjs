@@ -991,6 +991,25 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.getByRole('button', { name: 'End the journey' }).click();
   await wait(600);
   check((await panel.locator('.runs-item').count()) === 2 && (await panel.locator('.qa-saved').innerText().catch(() => '')).startsWith('Run saved'), 'QA: the second run is kept too, newest first');
+  // A run whose tab closed before End: the visit store (0.7.1) keeps its QA state and log, and the
+  // panel turns it into a saved run. Here a closed visit is written as the background would.
+  const pendingSince = await sw.evaluate(async ([tab, log]) => {
+    const all = await chrome.storage.local.get(null);
+    const runsKey = Object.keys(all).find((k) => k.startsWith('qaRuns:'));
+    const site = runsKey.slice('qaRuns:'.length);
+    const since = all[runsKey][0].since + 1;
+    const id = `${tab + 1000}-${since}`;
+    const meta = { id, site, tabId: tab + 1000, incognito: false, since, until: since + 60_000, endedBy: 'tab-closed', pages: 1, dyRequests: 1, entries: log.length, version: 'smoke', qa: { since, skipped: [] }, start: '' };
+    const index = all[`visits:${site}`] ?? { site, visits: [] };
+    await chrome.storage.local.set({ [`visit:${id}`]: log, [`visits:${site}`]: { site, visits: [meta, ...index.visits] } });
+    return since;
+  }, [tabId, await readLog()]);
+  await panel.locator('.runs-item').nth(2).waitFor({ timeout: 10000 }).catch(() => undefined);
+  check((await panel.locator('.runs-item').count()) === 3, `QA: a run whose tab closed before End joins the saved runs (${await panel.locator('.runs-item').count()} runs)`);
+  await panel.locator('.runs-item').first().click();
+  await wait(300);
+  const closedCard = (await panel.locator('.qa-saved').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(closedCard.startsWith('Run saved') && closedCard.includes('Its tab closed at') && pendingSince > 0, `QA: the kept run says its tab closed (${closedCard.slice(0, 160)})`);
 
   // Open: a log saved from this tab replaces the live view (Re-check, which needs the live site,
   // leaves the rail) until Close brings the tab back.

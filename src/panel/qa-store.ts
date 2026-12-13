@@ -4,9 +4,10 @@
 
 import { checksSeen, fixList } from '../checks/fixes.ts';
 import { reportsOf } from '../checks/findings.ts';
-import type { QaReport } from '../checks/qa.ts';
-import { addRun, compareRuns, coverageOf, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
+import { qaReport, type QaReport, type QaStepId } from '../checks/qa.ts';
+import { addRun, compareRuns, coverageOf, MAX_RUNS, previousRun, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
 import type { LogEntry } from '../shared/log.ts';
+import { visitLogKey, visitsKey, type SiteVisits } from '../shared/visits.ts';
 
 async function read<T>(key: string, fallback: T): Promise<T> {
   return ((await chrome.storage.local.get(key))[key] ?? fallback) as T;
@@ -48,4 +49,41 @@ export async function saveRun(o: {
     await chrome.storage.local.set({ [tk]: triageAfter(await read<Triage>(tk, {}), compareRuns(o.before, run), until) });
   }
   return run;
+}
+
+/**
+ * A run whose tab closed before End (or Chrome restarted) is kept by its visit (src/shared/visits.ts:
+ * the visit's QA state and its log). It becomes a saved run the next time the panel shows the site,
+ * the same as if End had been clicked when the tab went. A run already saved (End, then the tab
+ * closed) is matched by its start.
+ */
+const pending = new Map<string, Promise<number>>();
+
+export function savePendingRuns(site: string, version: string): Promise<number> {
+  // One at a time per site: the visit index changes every few seconds while a tab is on the site.
+  let p = pending.get(site);
+  if (!p) {
+    p = savePending(site, version).finally(() => pending.delete(site));
+    pending.set(site, p);
+  }
+  return p;
+}
+
+async function savePending(site: string, version: string): Promise<number> {
+  const index = await read<SiteVisits | null>(visitsKey(site), null);
+  let saved = 0;
+  // Oldest first, so each is compared with the run before it.
+  for (const v of [...(index?.visits ?? [])].reverse()) {
+    if (!v.qa || (v.endedBy !== 'tab-closed' && v.endedBy !== 'restart')) continue;
+    const runs = await read<QaRun[]>(qaRunsKey(site), []);
+    if (runs.some((r) => r.since === v.qa!.since)) continue;
+    // Older than every kept run, with the list full: it would drop out straight away.
+    if (runs.length >= MAX_RUNS && runs.every((r) => r.since > v.qa!.since)) continue;
+    const log = (await read<LogEntry[]>(visitLogKey(v.id), [])).filter((e) => e.t >= v.qa!.since);
+    if (!log.length) continue;
+    const skipped = (v.qa.skipped ?? []) as QaStepId[];
+    await saveRun({ site, log, report: qaReport(log, v.qa.since, skipped), skipped, endedBy: v.endedBy, version, before: previousRun(runs, v.qa.since), visitId: v.id });
+    saved++;
+  }
+  return saved;
 }

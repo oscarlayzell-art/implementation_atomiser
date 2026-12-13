@@ -384,7 +384,7 @@ export function QaPage(props: QaPageProps) {
           <span class="qa-saved-title">{saved.id === latest ? 'Run saved' : `A run from ${when(saved.since)}`}</span>
           <span class="qa-saved-text">
             {saved.id === latest
-              ? `You ended it at ${clock(saved.until).slice(0, 5)}. It stays here, and under Runs on this site, after you close the tab or start the next run. Share works on it as before.`
+              ? `${ENDED[saved.endedBy](clock(saved.until).slice(0, 5))} It stays here, and under Runs on this site, after you close the tab or start the next run. Share works on it as before.`
               : `It ran from ${clock(saved.since).slice(0, 5)} to ${clock(saved.until).slice(0, 5)}. Share sends this run’s fixes.`}
           </span>
           <span class="qa-actions">
@@ -438,6 +438,14 @@ export function QaPage(props: QaPageProps) {
 }
 
 /** A saved run's checklist as plain text, like qaNote for a run going on now. */
+/** How a saved run ended, at a time. */
+const ENDED: Record<QaRun['endedBy'], (at: string) => string> = {
+  button: (at) => `You ended it at ${at}.`,
+  'tab-closed': (at) => `Its tab closed at ${at}, before End, so it was kept from that tab’s visit.`,
+  'left-site': (at) => `Its tab left the site at ${at}, before End, so it was kept from that tab’s visit.`,
+  restart: (at) => `Chrome closed at ${at}, before End, so it was kept from that tab’s visit.`,
+};
+
 function savedNote(r: QaRun, site: string | null): string {
   const lines = [`Go-live QA${site ? ` on ${site}` : ''}: ${r.done} of ${r.total} steps seen pass (${new Date(r.since).toLocaleString('en-GB')} to ${clock(r.until)}, ${r.loads} page loads)`, ''];
   for (const s of r.steps) lines.push(`${s.status === 'ok' ? '✓' : s.status === 'na' ? '–' : s.status === 'todo' ? '○' : '✕'} ${s.title}: ${QA_STATUS_WORDS[s.status]}. ${s.text}`);

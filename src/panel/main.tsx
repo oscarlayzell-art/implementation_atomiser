@@ -20,7 +20,7 @@ import { masker, secretsOf } from '../shared/mask.ts';
 import { runsKey, type SiteRuns } from '../shared/recheck.ts';
 import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground } from '../shared/messages.ts';
 import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
-import type { VisitMeta } from '../shared/visits.ts';
+import { visitsKey, type SiteVisits, type VisitMeta } from '../shared/visits.ts';
 import { ApiPage } from './api-page.tsx';
 import { ContextPage } from './context-page.tsx';
 import { DashboardPage } from './dashboard-page.tsx';
@@ -30,7 +30,7 @@ import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
 import { FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
-import { saveRun, setTriage } from './qa-store.ts';
+import { savePendingRuns, saveRun, setTriage } from './qa-store.ts';
 import { logMarkOf, readLogMarks } from './log-marks.ts';
 import { RecheckPage, useStored } from './recheck-page.tsx';
 import { clearPageStorage, clearSite, storeOfTab } from './reset.ts';
@@ -1270,6 +1270,11 @@ function App() {
   // Runs kept for this site, and the account manager's choices on its fixes (src/checks/qa-runs.ts).
   const qaRuns = useStored<QaRun[]>('local', site ? qaRunsKey(site) : null) ?? NO_RUNS;
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
+  // A run whose tab closed before End is kept by its visit: it joins the saved runs here.
+  const visitIndex = useStored<SiteVisits>('local', site ? visitsKey(site) : null);
+  useEffect(() => {
+    if (site && visitIndex) void savePendingRuns(site, VERSION).catch(() => undefined);
+  }, [site, visitIndex]);
   // With no run going, QA shows a saved one: the newest, or the one picked from the list.
   const [shownRun, setShownRun] = useState<string | null>(null);
   const savedRun = qa ? null : qaRuns.find((r) => r.id === shownRun) ?? qaRuns[0] ?? null;
