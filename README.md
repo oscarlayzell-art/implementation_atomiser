@@ -264,8 +264,18 @@ next step, and the raw request. The suggested version 1 events are checked again
   Custom events are listed with their properties, unchecked.
 
 **API calls** lists the Experience API calls the browser made in the tab (Choose, Engagement and
-any other), grouped by page load, newest first, and checks them against the identification setups
-DY supports:
+any other) and checks them against the identification setups DY supports. It opens on one card for
+the visit (a headline, a line for each issue, then one line each for IDs, cookies, clicks, answers
+and the server question, with every check, its fix and Copy note folded, and a link to DY's API
+logs for the section), then **This page**: the newest page with calls. Each Choose reads as a few
+lines (what came back, the IDs sent, the cookies returned); its campaigns, ID and cookie tables and
+the raw request and response fold behind one row, and a table opens by itself when something in it
+differs. Your click on content Choose picked and the CLICK or SLOT_CLICK that reported it share one
+card. Earlier pages are one line each, newest first: tap one to open it in the same place, and
+**Back to this page** returns; a page that loads meanwhile shows as a notice instead of moving the
+view. Script first, a `_dyjsession` Choose returned that the site leaves alone is DY's script's to
+keep, not a finding. Cookie reads that name other IDs than the ones Chrome reported setting (an
+incognito tab's cookies read from the profile's store, as builds before 0.6.2 did) are left out.
 
 - **Setup found:** script only; script + API, with Choose first (the first Choose went out before
   DY's script ran) or script first; API only; script + API with Choose not in the browser

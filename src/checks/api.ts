@@ -600,7 +600,14 @@ function serverChoices(ids: PageId[], returned: { decisions: Set<string>; slots:
 /** The engagement that reported a click: a CLICK or SLOT_CLICK naming the clicked content, soon after it. */
 /** Click text without the invisible characters some sites put in image links. */
 function clickText(d: Record<string, unknown>): string {
-  return String(d.text ?? '').replace(/[\u200b-\u200d\u2060\ufeff]/g, '').trim().slice(0, 60);
+  const text = String(d.text ?? '').replace(/[\u200b-\u200d\u2060\ufeff]/g, '').trim().slice(0, 60);
+  // Builds before 0.6.7 read a tile's text with its <style> or <script> inside: drop code.
+  return looksLikeCode(text) ? '' : text;
+}
+
+/** Text that starts as CSS or script, such as a tile's inline style read as its label. */
+export function looksLikeCode(text: string): boolean {
+  return /^(\/\*|\/\/|<!--|@media|@font-face|@keyframes|[.#]?[\w-]+\s*\{|(var|let|const|function|window\.|document\.)\b)/.test(text.trim());
 }
 
 /**
@@ -871,7 +878,6 @@ export function apiReport(log: LogEntry[]): ApiReport {
   const pageIds = pageIdsOf(log, loadOf);
   const server = serverChoices(pageIds, returnedIds(chooses), groups);
   for (const c of calls) if (c.kind === 'engagement') c.engagementRows = c.items.map((item) => engagementRow(item, chooses, c.t, server));
-  for (const c of chooses) c.cookieRows = (c.answer?.cookies ?? []).map((ck) => cookieRow(ck, c, timeline));
   const clicks = clicksOf(log, loadOf, groups, calls, server, pageIds);
 
   const bucket = bucketOf(log, timeline, calls);
@@ -901,6 +907,9 @@ export function apiReport(log: LogEntry[]): ApiReport {
       clicks: clicks.filter((c) => c.load === index),
       checks: [],
     };
+    // Choose's cookies, before the load's checks read them. Script first, DY's script keeps the
+    // session, so only _dyid_server is the site's to set (Oscar, 2026-12-13).
+    for (const c of mine) if (c.kind === 'choose') c.cookieRows = (c.answer?.cookies ?? []).map((ck) => cookieRow(ck, c, timeline, setup));
     load.checks = loadChecks(load, timeline, bucket);
     return load;
   });
@@ -930,10 +939,13 @@ export function apiReport(log: LogEntry[]): ApiReport {
 
 // ---- Cookies returned by Choose ----------------------------------------------------------------
 
-function cookieRow(ck: ReturnedCookie, call: ApiCall, timeline: CookieTimeline): CookieRow {
+export const SESSION_BY_SCRIPT = 'Not the site’s to set: DY’s script ran first and keeps the session';
+
+function cookieRow(ck: ReturnedCookie, call: ApiCall, timeline: CookieTimeline, setup: LoadSetup): CookieRow {
   const back = call.tEnd ?? call.t;
   const life = ck.maxAge;
   const readings = timeline.after(ck.name, back);
+  if (ck.name === '_dyjsession' && setup === 'script-first' && !readings.some((f) => f.v === ck.value)) return { cookie: ck, status: 'na', text: SESSION_BY_SCRIPT };
   if (!readings.length) {
     const text = timeline.blind
       ? 'This HAR was saved without cookies'
@@ -1101,7 +1113,7 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
   if (device) out.push(device);
 
   // Cookies returned by Choose are set on the page.
-  const rows = chooses.flatMap((c) => c.cookieRows);
+  const rows = chooses.flatMap((c) => c.cookieRows).filter((r) => r.status !== 'na');
   if (rows.length) {
     const label = 'Cookies returned by Choose are set on the page';
     const bad = rows.filter((r) => r.status === 'differs');

@@ -13,9 +13,13 @@ import {
   FIX_ONE_DEVICE,
   FIX_SERVER,
   pairAnswers,
+  looksLikeCode,
   returnedText,
+  SESSION_BY_SCRIPT,
   type ApiReport,
 } from '../src/checks/api.ts';
+import { apiLogsUrl } from '../src/shared/dy.ts';
+import { blindCookieReads } from '../src/shared/log.ts';
 import { chooseAnswer, compactApiNote, controlBucket, MAX_SLOTS } from '../src/shared/api.ts';
 import { MAX_TEXT } from '../src/shared/decode.ts';
 import { decisionHash } from '../src/shared/dyids.ts';
@@ -419,4 +423,51 @@ test('clicks on pages whose server-picked IDs sit in data, not on the content, c
   assert.equal(c.fix, FIX_CLICKS);
   // Nothing to say without a click.
   assert.equal(find(apiReport(visit([held])), 'api.clicks'), undefined);
+});
+
+test('script first, a _dyjsession Choose returned that the page leaves alone is DY’s script’s to keep', () => {
+  const log = visit([
+    ...choose(at(600), { answer: answer([decision('Hero banner', 'dec-1')], [{ name: '_dyid_server', value: DYID, maxAge: YEAR_S }, { name: '_dyjsession', value: 'other-session', maxAge: 1800 }]) }),
+    cookieChange(at(700), '_dyid_server', DYID, YEAR_S),
+  ]);
+  const r = apiReport(log);
+  assert.equal(r.loads[0].setup, 'script-first');
+  assert.deepEqual(r.calls[0].cookieRows.map((x) => [x.cookie.name, x.status]), [['_dyid_server', 'ok'], ['_dyjsession', 'na']]);
+  assert.equal(r.calls[0].cookieRows[1].text, SESSION_BY_SCRIPT);
+  assert.equal(find(r, 'api.cookies-set')?.status, 'ok');
+});
+
+test('cookie reads from another cookie store (an incognito tab before 0.6.2) are left out', () => {
+  const OLD = '1111111111111111111';
+  const oldJar = () => [cookie('_dyid', OLD), cookie('_dyid_server', OLD), cookie('_dyjsession', 'old-session')];
+  const log = [
+    ...load({ sent: [] }),
+    // The profile's own store, from an earlier visit, read while the tab's own cookies change.
+    snapshot(at(1), oldJar()),
+    cookieChange(at(300), '_dyid', DYID, 30 * 86400),
+    cookieChange(at(301), '_dyid_server', DYID, YEAR_S),
+    cookieChange(at(302), '_dyjsession', SESSION, 1800),
+    snapshot(at(2000), oldJar()),
+    ...choose(at(2500), { answer: answer([decision('Hero banner', 'dec-1')], [{ name: '_dyid_server', value: DYID, maxAge: YEAR_S }, { name: '_dyjsession', value: SESSION, maxAge: 1800 }]) }),
+    cookieChange(at(2800), '_dyid_server', DYID, YEAR_S),
+    cookieChange(at(2801), '_dyjsession', SESSION, 1800),
+    snapshot(at(6000), oldJar()),
+  ];
+  assert.deepEqual([...blindCookieReads(log)], [at(2000), at(6000)]);
+  const r = apiReport(log);
+  assert.equal(find(r, 'api.ids-match')?.status, 'ok');
+  assert.equal(find(r, 'api.cookies-set')?.status, 'ok');
+});
+
+test('a click label that is CSS or script is dropped, other text is kept', () => {
+  assert.equal(looksLikeCode('/* Ocultamos el scroll nativo únicamente'), true);
+  assert.equal(looksLikeCode('.dy-reco__item { display: none }'), true);
+  assert.equal(looksLikeCode('var x = 1'), true);
+  assert.equal(looksLikeCode('Away shirt 26/27 £90'), false);
+  assert.equal(looksLikeCode('Add to basket'), false);
+});
+
+test('DY’s API logs link goes to the section’s data centre', () => {
+  assert.equal(apiLogsUrl('9876543'), 'https://adm.dynamicyield.eu/r?redirectToSectionId=9876543#/r/api/logs');
+  assert.equal(apiLogsUrl('8765432'), 'https://adm.dynamicyield.com/r?redirectToSectionId=8765432#/r/api/logs');
 });

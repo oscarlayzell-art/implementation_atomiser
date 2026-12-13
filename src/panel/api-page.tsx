@@ -1,14 +1,18 @@
-// The API calls page: Experience API calls from the browser, the setup found and the identity
-// checks, from src/checks/api.ts, laid out as in the approved mockup: counts, the setup found, the
-// checks across the visit, then each page load's Choose cards and Engagement rows, newest first.
+// The API calls page: Experience API calls from the browser, from src/checks/api.ts, laid out as
+// in the 0.6.7 mockup: one card for the whole visit (headline, issues, a line for each area, every
+// check folded), then the newest page with API calls, then each earlier page as one line that opens
+// in the same place. Each Choose call reads as a few lines; its tables and raw bodies fold away, and
+// open by themselves when something in them differs.
 
-import { useMemo, useState } from 'preact/hooks';
-import { apiPages, apiReport, campaignKind, idTail, returnedText, type ApiCall, type ApiLoad, type ApiPageView, type ApiReport, type DyClick, type IdRow, type ServerChoice } from '../checks/api.ts';
+import { useContext, useMemo, useState } from 'preact/hooks';
+import { apiPages, apiReport, campaignKind, idTail, returnedText, SESSION_BY_SCRIPT, type ApiCall, type ApiLoad, type ApiPageView, type ApiReport, type CookieRow, type DyClick, type IdRow, type ServerChoice } from '../checks/api.ts';
+import type { Check, CheckStatus } from '../checks/types.ts';
 import type { Choice } from '../shared/api.ts';
+import { apiLogsUrl } from '../shared/dy.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { lifeLabel, sizeLabel } from '../shared/text.ts';
-import { CheckRow, loadsWord, PageHeader, StatusIcon, useFile, useMask, type PageId } from './parts.tsx';
+import { CheckRow, ExternalIcon, Led, loadsWord, NoteBase, PageHeader, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
 const SETUP_SHORT: Record<ApiLoad['setup'], string> = {
@@ -19,89 +23,260 @@ const SETUP_SHORT: Record<ApiLoad['setup'], string> = {
   'api-only': 'API only',
 };
 
+const RANK: Record<CheckStatus, number> = { differs: 3, unknown: 2, ok: 1, na: 0 };
+const worst = (xs: CheckStatus[]): CheckStatus => xs.reduce<CheckStatus>((w, x) => (RANK[x] > RANK[w] ? x : w), 'na');
+const LED: Record<CheckStatus, LedKind> = { ok: 'ok', differs: 'differs', unknown: 'none', na: 'none' };
+const keyOf = (p: ApiPageView) => `${p.index}:${p.t}`;
+const hasContent = (l: ApiPageView) => l.calls.length > 0 || l.checks.length > 0 || l.server.length > 0 || l.clicks.length > 0;
+
 export function ApiPage({ log, report, onNavigate }: { log: LogEntry[]; report?: ApiReport; onNavigate: (p: PageId) => void }) {
   const r = useMemo(() => report ?? apiReport(log), [report, log]);
   const latest = r.loads.at(-1);
   const host = latest?.url ? hostOf(latest.url) : null;
   const watched = r.loads.filter((l) => l.full).length;
   const file = useFile();
-  const loads = r.loads.flatMap(apiPages).filter((l) => l.calls.length || l.checks.length || l.server.length || l.clicks.length).reverse();
+  const all = r.loads.flatMap(apiPages);
+  const pages = all.filter(hasContent).reverse();
+  const quiet = all.filter((l) => !hasContent(l) && (l.full || l.moved)).length;
+  // A page opened from the list stays open while new pages arrive; a notice offers the newest.
+  const [open, setOpen] = useState<{ key: string; newest: string } | null>(null);
+  const opened = open ? pages.find((p) => keyOf(p) === open.key) ?? null : null;
+  const newest = pages[0] ?? null;
+  const shown = opened ?? newest;
+  const arrived = opened && newest && open && keyOf(newest) !== open.newest ? newest : null;
+  const earlier = pages.filter((p) => p !== shown);
   return (
     <>
-      <PageHeader title="API calls" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} ${loadsWord(file)}` : null}>
-        Experience API calls made from the browser, with what was sent and what came back.
-      </PageHeader>
+      <PageHeader title="API calls" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} ${loadsWord(file)}` : null} aside={<span class="dsi-tag dsi-tag--api api-setup-tag" title={r.setup.detail}>{r.setup.label}</span>} />
 
-      <div class="facts" aria-label="Calls in this tab">
-        <span class="dsi-fact">
-          choose <b>{r.counts.choose}</b>
-        </span>
-        <span class="dsi-fact">
-          engagement <b>{r.counts.engagement}</b>
-        </span>
-        <span class="dsi-fact">
-          failed <b>{r.counts.failed}</b>
-        </span>
-        {r.counts.server > 0 && (
-          <span class="dsi-fact">
-            chosen on the server <b>{r.counts.server}</b>
-          </span>
-        )}
-      </div>
+      <VisitCard r={r} onNavigate={onNavigate} />
 
-      <div class="setup-found">
-        <div class="setup-row">
-          <span class="muted-2">Setup found</span>
-          <span class="dsi-tag dsi-tag--api">{r.setup.label}</span>
-        </div>
-        <p class="setup-detail">
-          {r.setup.detail}{' '}
-          <button type="button" class="link setup-link" onClick={() => onNavigate('identity')}>
-            See the identity flow
-          </button>
-        </p>
-      </div>
-
-      {r.checks.length > 0 && (
-        <section class="block" aria-label="Across this visit">
-          <div class="block-head">
-            <h2>Across this visit</h2>
-          </div>
-          <ul class="checks">
-            {r.checks.map((c) => (
-              <CheckRow key={c.id} c={c} />
-            ))}
-          </ul>
+      {shown ? (
+        <section class="block api-shown" aria-label={opened ? 'An earlier page' : 'This page'}>
+          {opened && (
+            <button type="button" class="link back api-back" onClick={() => setOpen(null)}>
+              ‹ Back to this page
+            </button>
+          )}
+          {arrived && (
+            <div class="api-arrived" role="status">
+              <i aria-hidden="true" />
+              <span>
+                New page loaded: <span class="dsi-mono">{arrived.url ? pathOf(arrived.url) : 'a page'}</span>
+              </span>
+              <button type="button" class="link" onClick={() => setOpen(null)}>
+                Show
+              </button>
+            </div>
+          )}
+          <PageCalls load={shown} heading={opened ? 'path' : 'This page'} />
         </section>
-      )}
-
-      {loads.length ? (
-        loads.map((l) => <LoadCalls key={`${l.index}:${l.t}`} load={l} />)
       ) : (
         <p class="empty">{file ? 'No Experience API call from the browser in this file.' : 'No Experience API call from the browser in this tab yet.'}</p>
+      )}
+
+      {earlier.length > 0 && (
+        <section class="block" aria-label="Earlier pages">
+          <div class="block-head api-list-head">
+            <h2>{opened ? 'Other pages' : 'Earlier pages'}</h2>
+            <span class="dsi-mono muted-2">{`${earlier.length} with calls, tap to open`}</span>
+          </div>
+          <div class="api-list">
+            {earlier.map((p) => (
+              <PageLine key={keyOf(p)} p={p} onOpen={() => (p === newest ? setOpen(null) : setOpen({ key: keyOf(p), newest: newest ? keyOf(newest) : '' }))} />
+            ))}
+          </div>
+          {quiet > 0 && <p class="note api-quiet">{`${quiet} more page load${quiet === 1 ? '' : 's'} ran with no API call from the browser.`}</p>}
+        </section>
       )}
     </>
   );
 }
 
-function LoadCalls({ load }: { load: ApiPageView }) {
+/** The whole visit in one card: a headline, what differs, a line for each area, every check folded. */
+function VisitCard({ r, onNavigate }: { r: ApiReport; onNavigate: (p: PageId) => void }) {
+  const base = useContext(NoteBase);
+  const loadChecks = r.loads.flatMap((l) => l.checks.map((c) => ({ c, l })));
+  const all = [...r.checks, ...loadChecks.map((x) => x.c)];
+  // The card's dot: amber when anything differs, green when the rest passed (a server question that
+  // can't be settled from the browser doesn't grey it out).
+  const status: CheckStatus = all.some((c) => c.status === 'differs') ? 'differs' : all.some((c) => c.status === 'ok') ? 'ok' : all.length ? 'unknown' : 'na';
+  const issues = [...r.checks.filter((c) => c.status === 'differs').map((c) => ({ c, where: '' })), ...loadChecks.filter((x) => x.c.status === 'differs').map((x) => ({ c: x.c, where: x.l.url ? pathOf(x.l.url) : '' }))];
+  const by = (...ids: string[]) => all.filter((c) => ids.includes(c.id));
+  const calls = r.calls.length;
+  const facts: Array<{ label: string; checks: Check[]; ok: string }> = [
+    { label: 'IDs', checks: by('api.ids-sent', 'api.ids-match', 'api.one-device'), ok: `Sent on ${calls === 1 ? 'the call' : `all ${calls} calls`}, the same as the cookies` },
+    { label: 'Cookies', checks: by('api.cookies-set', 'api.first-cookies', 'api.first-alone'), ok: 'Choose’s cookies set after every answer' },
+    { label: 'Clicks', checks: by('api.clicks', 'api.engagement-ids'), ok: r.clicks.length ? `${r.clicks.length} click${r.clicks.length === 1 ? '' : 's'} on content Choose picked, each reported` : 'Every engagement named content Choose returned' },
+    { label: 'Answers', checks: by('api.failed', 'api.decisions'), ok: `All ${calls} succeeded${timings(r.calls)}` },
+    { label: 'Server', checks: by('api.server'), ok: 'Choose runs on the site’s server too' },
+  ].filter((f) => f.checks.length);
+  const headline =
+    !calls && !r.server.length ? 'No API calls from the browser yet'
+    : status === 'differs' ? `${issues.length} issue${issues.length === 1 ? '' : 's'} in the API calls`
+    : by('api.one-device').some((c) => c.status === 'ok') ? 'Every call named one visitor'
+    : status === 'ok' ? 'API calls as expected'
+    : 'Nothing differs so far';
+  const counts = `${r.counts.choose} choose · ${r.counts.engagement} engagement · ${r.counts.failed} failed${r.counts.server ? ` · ${r.counts.server} on the server` : ''}`;
+  return (
+    <section class="card site-card api-visit" aria-label="API calls on this visit">
+      <div class="site-head">
+        <Led kind={LED[status]} />
+        <span class="dsi-label">This visit</span>
+        <span class="site-count dsi-mono api-counts">{counts}</span>
+      </div>
+      <h2 class="site-title">{headline}</h2>
+      {issues.length > 0 && (
+        <ul class="site-issues">
+          {issues.map(({ c, where }, n) => (
+            <li key={n} class="site-issue site-issue--differs">
+              <StatusIcon status="differs" size={11} />
+              <span>
+                {c.label}
+                {where && <span class="dsi-mono">{` · ${where}`}</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {facts.length > 0 && (
+        <dl class="site-facts api-facts">
+          {facts.map((f) => {
+            const st = worst(f.checks.map((c) => c.status));
+            const off = f.checks.find((c) => c.status === st && st !== 'ok');
+            const text = st === 'ok' ? f.ok : f.label === 'Server' && st === 'unknown' ? 'Can’t rule out Choose on the site’s server' : st === 'unknown' && off ? `Not known yet: ${off.label[0].toLowerCase()}${off.label.slice(1)}` : off?.label ?? f.ok;
+            return (
+              <div key={f.label} class="site-fact">
+                <dt>{f.label}</dt>
+                <dd>
+                  <i class={`fact-dot fact-dot--${st === 'na' ? 'unknown' : st}`} aria-label={st === 'ok' ? 'As expected' : st === 'differs' ? 'Differs' : 'Not known'} />
+                  <span>{text}</span>
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      )}
+      <details class="fold api-all-checks">
+        <summary>
+          <Chevron />
+          <span class="fold-title">Each check, with its fix and Copy note</span>
+          <span class="fold-aside">{`${r.checks.length} checks`}</span>
+        </summary>
+        <div class="fold-body">
+          <p class="setup-detail">
+            {r.setup.detail}{' '}
+            <button type="button" class="link setup-link" onClick={() => onNavigate('identity')}>
+              See the identity flow
+            </button>
+          </p>
+          <ul class="checks">
+            {r.checks.map((c) => (
+              <CheckRow key={c.id} c={c} />
+            ))}
+          </ul>
+        </div>
+      </details>
+      {base.sectionId && (
+        <a class="api-logs-link" href={apiLogsUrl(base.sectionId)} target="_blank" rel="noreferrer">
+          DY’s API logs for section {base.sectionId} <ExternalIcon />
+        </a>
+      )}
+    </section>
+  );
+}
+
+function timings(calls: ApiCall[]): string {
+  const ms = calls.filter((c) => c.tEnd !== null).map((c) => Math.round(c.tEnd! - c.t));
+  if (!ms.length) return '';
+  const lo = Math.min(...ms);
+  const hi = Math.max(...ms);
+  return lo === hi ? `, ${lo} ms` : `, ${lo} to ${hi} ms`;
+}
+
+function Chevron() {
+  return (
+    <svg class="fold-chevron" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 6l6 6-6 6" />
+    </svg>
+  );
+}
+
+/** An earlier page in one line: its path, what was called, the time. */
+function PageLine({ p, onOpen }: { p: ApiPageView; onOpen: () => void }) {
+  const st = worst([...p.checks.map((c) => c.status), ...p.calls.flatMap(callStatuses), ...p.clicks.map((c) => (c.reported ? 'ok' : 'unknown') as CheckStatus)]);
+  return (
+    <button type="button" class={`api-line api-line--${st}`} onClick={onOpen}>
+      <Led kind={LED[st]} />
+      <span class="api-line-text">
+        <span class="api-line-path dsi-mono">{p.url ? pathOf(p.url) : 'Before a page load'}</span>
+        <span class="api-line-what">{pageSummary(p)}</span>
+      </span>
+      <span class="api-line-time dsi-mono">{clock(p.t)}</span>
+      <Chevron />
+    </button>
+  );
+}
+
+function callStatuses(c: ApiCall): CheckStatus[] {
+  return [succeeded(c) || (c.status === null && !c.error) ? 'ok' : 'differs', ...c.idRows.map((x) => x.status), ...c.cookieRows.map((x) => x.status), ...c.engagementRows.map((x) => x.status)];
+}
+
+function pageSummary(p: ApiPageView): string {
+  const parts: string[] = [];
+  const chooses = p.calls.filter((c) => c.kind === 'choose');
+  for (const c of chooses.slice(0, 2)) parts.push(`Choose, ${answerShort(c)}`);
+  if (chooses.length > 2) parts.push(`${chooses.length - 2} more Choose`);
+  const reported = p.clicks.filter((c) => c.reported).length;
+  if (p.clicks.length) parts.push(reported === p.clicks.length ? `your click${p.clicks.length === 1 ? '' : 's'} reported` : `${p.clicks.length - reported} click${p.clicks.length - reported === 1 ? '' : 's'} not reported`);
+  const loose = p.calls.filter((c) => c.kind === 'engagement' && !p.clicks.some((k) => k.reported?.call === c)).length;
+  if (loose) parts.push(`${loose} engagement${loose === 1 ? '' : 's'}`);
+  if (p.server.length) parts.push(`${p.server.length} chosen on the server`);
+  const others = p.calls.filter((c) => c.kind === 'other').length;
+  if (others) parts.push(`${others} other call${others === 1 ? '' : 's'}`);
+  const differs = p.checks.filter((c) => c.status === 'differs');
+  if (differs.length) parts.unshift(differs[0].label);
+  return parts.join(' · ') || 'No calls';
+}
+
+/** "8 recs" or "2 campaigns": what a Choose answer held, in a few words. */
+function answerShort(c: ApiCall): string {
+  const choices = c.answer?.choices ?? [];
+  if (!c.answer) return failedText(c) ?? 'no answer read';
+  if (!choices.length) return 'no campaigns';
+  if (choices.length > 1) return `${choices.length} campaigns`;
+  const kind = campaignKind(choices[0]);
+  const v = choices[0].variations[0];
+  if (kind === 'recs' && v?.slotCount) return `${v.slotCount} recs`;
+  return returnedText(choices[0]);
+}
+
+function failedText(c: ApiCall): string | null {
+  return succeeded(c) ? null : c.error ?? (c.status !== null ? `status ${c.status}` : null);
+}
+
+/** One page's calls: the load's checks, then each Choose, your clicks with what reported them, the rest. */
+function PageCalls({ load, heading }: { load: ApiPageView; heading: 'This page' | 'path' }) {
   const chooses = load.calls.filter((c) => c.kind === 'choose');
-  const engagements = load.calls.filter((c) => c.kind === 'engagement');
+  const clicks = load.clicks;
+  const byClick = new Set(clicks.map((c) => c.reported?.call).filter((c): c is ApiCall => !!c));
+  const engagements = load.calls.filter((c) => c.kind === 'engagement' && !byClick.has(c));
   const others = load.calls.filter((c) => c.kind === 'other');
   const path = load.url ? pathOf(load.url) : 'Before a page load';
+  const meta = `${load.first ? SETUP_SHORT[load.setup] : 'no reload'}${load.first && load.server.length ? ' + server' : ''} · ${load.full || load.moved ? clock(load.t) : 'start not in the log'}`;
   return (
-    <section class="api-load" aria-label={`API calls on ${path}`}>
-      <div class="api-load-head">
-        <span class="api-load-path dsi-mono" title={load.url}>
+    <>
+      <div class="block-head api-page-head">
+        {heading === 'This page' ? <h2>This page</h2> : <span class="api-load-path dsi-mono">{path}</span>}
+        <span class="api-load-meta dsi-mono">{meta}</span>
+      </div>
+      {heading === 'This page' && (
+        <span class="api-page-path dsi-mono" title={load.url}>
           {path}
         </span>
-        <span class="api-load-meta dsi-mono">
-          {load.first ? SETUP_SHORT[load.setup] : 'no reload'}
-          {load.first && load.server.length ? ' + server' : ''} · {load.full || load.moved ? clock(load.t) : 'start not in the log'}
-        </span>
-      </div>
+      )}
       {load.checks.length > 0 && (
-        <ul class="checks api-load-checks">
+        <ul class="checks api-load-checks card">
           {load.checks.map((c) => (
             <CheckRow key={c.id} c={c} />
           ))}
@@ -111,16 +286,17 @@ function LoadCalls({ load }: { load: ApiPageView }) {
       {chooses.map((c) => (
         <ChooseCard key={c.id} call={c} />
       ))}
-      {load.clicks.length > 0 && <ClicksCard clicks={load.clicks} />}
+      {clicks.map((c) => (
+        <ClickCard key={c.t} click={c} />
+      ))}
       {engagements.length > 0 && <EngagementCard calls={engagements} />}
       {others.map((c) => (
         <OtherCard key={c.id} call={c} />
       ))}
-    </section>
+    </>
   );
 }
 
-/** recs or custom code, with DY's own type (such as RECS_DECISION) under it. */
 export function KindName({ choice }: { choice: Choice }) {
   const kind = campaignKind(choice);
   return (
@@ -230,125 +406,192 @@ function prettyMasked(text: string, json: <T>(v: T) => T): string {
 }
 
 function ChooseCard({ call }: { call: ApiCall }) {
-  const [open, setOpen] = useState(false);
   const mask = useMask();
-  const what = asked(call);
   const choices = call.answer?.choices ?? [];
+  const ids = idSummary(call.idRows);
+  const cookies = cookieSummary(call.cookieRows);
+  const [open, setOpen] = useState(false);
   const requestText = call.entry.body ? (call.entry.body.format === 'json' ? JSON.stringify(mask.json(call.entry.body.value), null, 2) : mask.text(call.entry.body.text)) : '';
   const size = (call.entry.body?.bytes ?? 0) + (call.answerBytes ?? 0);
+  const names = choices.length ? choices.map((c) => c.name || 'No name') : call.request?.names ?? [];
   return (
     <section class="api-card" aria-label="Choose call">
       <div class="api-head">
         <div class="api-title-row">
           <span class="dsi-tag dsi-tag--api">choose</span>
-          <span class="api-title">Choose</span>
+          <span class="api-title api-names">{names.length ? (names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', ')) : 'Choose'}</span>
           <CallStatus call={call} />
-          <span class="api-time dsi-mono">{timing(call)}</span>
+          <span class="api-time dsi-mono">{call.tEnd !== null ? `${Math.round(call.tEnd - call.t)} ms` : clock(call.t)}</span>
         </div>
-        <span class="api-url dsi-mono">{endpoint(call)}</span>
-        {what && <span class="api-asked">{what}</span>}
+        <span class="api-asked">{answered(call)}</span>
       </div>
-
-      <div class="api-part">
-        <h3 class="api-h">Identity sent</h3>
-        <IdTable rows={call.idRows} />
-      </div>
-
-      <div class="api-part">
-        <h3 class="api-h">Campaigns returned</h3>
-        {choices.length ? (
-          <table class="dsi-table api-table api-campaigns">
-            <thead>
-              <tr>
-                <th scope="col">Campaign</th>
-                <th scope="col">Type</th>
-                <th scope="col">Returned</th>
-              </tr>
-            </thead>
-            <tbody>
-              {choices.map((c, i) => {
-                const text = returnedText(c);
-                return (
-                  <tr key={`${c.name}:${i}`}>
-                    <th scope="row">
-                      {c.name || 'No name'}
-                      {c.id && <span class="api-val">{c.id}</span>}
-                    </th>
-                    <td class="dsi-mono api-type">
-                      <KindName choice={c} />
-                    </td>
-                    <td class={text === 'nothing' ? 'muted' : undefined}>{text}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        ) : (
-          <p class="note">
-            {call.answer
-              ? 'Choose returned no campaigns.'
-              : call.answerCut
-                ? 'The answer was cut short in this log, so its campaigns can’t be read. Builds from 0.3.0 keep whole answers.'
-                : call.status === null && !call.error
-                  ? 'Waiting for the answer…'
-                  : 'The answer isn’t in the log.'}
-          </p>
+      <ul class="checks api-lines">
+        <li class={`check check--line check--${ids.status}`}>
+          <StatusIcon status={ids.status} size={11} />
+          <span class="check-label">{ids.text}</span>
+        </li>
+        {ids.status === 'differs' && (
+          <li class="api-inline">
+            <IdTable rows={call.idRows} />
+          </li>
+        )}
+        {cookies && (
+          <li class={`check check--line check--${cookies.status}`}>
+            <StatusIcon status={cookies.status} size={11} />
+            <span class="check-label">{cookies.text}</span>
+          </li>
+        )}
+        {cookies?.status === 'differs' && (
+          <li class="api-inline">
+            <CookieTable rows={call.cookieRows} />
+          </li>
         )}
         {(call.answer?.warnings ?? []).map((w) => (
-          <p key={w} class="api-warn">
-            DY warned: {w}
-          </p>
+          <li key={w} class="check check--line check--differs">
+            <StatusIcon status="differs" size={11} />
+            <span class="check-label">DY warned: {w}</span>
+          </li>
         ))}
-      </div>
-
-      {call.cookieRows.length > 0 && (
-        <div class="api-part">
-          <h3 class="api-h">Cookies returned</h3>
-          <table class="dsi-table api-table">
-            <thead>
-              <tr>
-                <th scope="col">Cookie</th>
-                <th scope="col">On the page after</th>
-              </tr>
-            </thead>
-            <tbody>
-              {call.cookieRows.map((r) => (
-                <tr key={r.cookie.name}>
-                  <th scope="row" class="dsi-mono">
-                    {r.cookie.name}
-                    {r.cookie.maxAge !== null && <span class="api-val">maxAge {lifeLabel(r.cookie.maxAge * 1000)}</span>}
-                  </th>
-                  <td>
-                    <span class={`inline-check inline-check--${r.status}`}>
-                      <StatusIcon status={r.status} size={11} />
-                      <span>{r.text}</span>
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      <div class="api-foot">
-        <button type="button" class="link" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? 'Hide' : 'Show'} request and response
-        </button>
-        {size > 0 && <span class="api-size dsi-mono">{sizeLabel(size)}</span>}
-      </div>
-      {open && (
-        <div class="api-raw">
-          <h4 class="detail-label">Request</h4>
-          <pre class="dsi-code">{requestText || 'No body was read.'}</pre>
-          <h4 class="detail-label">Response</h4>
-          <pre class="dsi-code">{call.answerText ? (mask.on ? prettyMasked(call.answerText, mask.json) : pretty(call.answerText)) : 'Not in the log.'}</pre>
-          {call.answerText && call.answerBytes !== null && call.answerBytes > call.answerText.length && (
-            <p class="note">The first {sizeLabel(call.answerText.length)} of {sizeLabel(call.answerBytes)}. The checks read all of it as it arrived.</p>
-          )}
-        </div>
-      )}
+      </ul>
+      <details class="fold api-more" onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+        <summary>
+          <Chevron />
+          <span class="fold-title">Campaigns, IDs, cookies, request and response</span>
+          {size > 0 && <span class="fold-aside dsi-mono">{sizeLabel(size)}</span>}
+        </summary>
+        {open && (
+          <div class="fold-body api-raw">
+            <span class="api-url dsi-mono">{endpoint(call)}</span>
+            {asked(call) && <span class="api-asked">{asked(call)}</span>}
+            <h3 class="api-h">Campaigns returned</h3>
+            {choices.length ? <CampaignTable choices={choices} /> : <p class="note">{noCampaigns(call)}</p>}
+            <h3 class="api-h">Identity sent</h3>
+            <IdTable rows={call.idRows} />
+            {call.cookieRows.length > 0 && (
+              <>
+                <h3 class="api-h">Cookies returned</h3>
+                <CookieTable rows={call.cookieRows} />
+              </>
+            )}
+            <h4 class="detail-label">Request</h4>
+            <pre class="dsi-code">{requestText || 'No body was read.'}</pre>
+            <h4 class="detail-label">Response</h4>
+            <pre class="dsi-code">{call.answerText ? (mask.on ? prettyMasked(call.answerText, mask.json) : pretty(call.answerText)) : 'Not in the log.'}</pre>
+            {call.answerText && call.answerBytes !== null && call.answerBytes > call.answerText.length && (
+              <p class="note">The first {sizeLabel(call.answerText.length)} of {sizeLabel(call.answerBytes)}. The checks read all of it as it arrived.</p>
+            )}
+          </div>
+        )}
+      </details>
     </section>
+  );
+}
+
+/** "Recs, 8 products · context PRODUCT 123": what came back, and for what. */
+function answered(call: ApiCall): string {
+  const parts: string[] = [];
+  const choices = call.answer?.choices ?? [];
+  if (!call.answer) parts.push(failedText(call) ?? (call.answerCut ? 'Answer cut short in this log' : call.status === null && !call.error ? 'Waiting for the answer…' : 'Answer not in the log'));
+  else if (!choices.length) parts.push('No campaigns returned');
+  else if (choices.length === 1) {
+    const kind = campaignKind(choices[0]);
+    parts.push(`${kind ? kind[0].toUpperCase() + kind.slice(1) : 'No decision'}, ${returnedText(choices[0])}`);
+  } else parts.push(`${choices.length} campaigns: ${choices.map((c) => `${c.name || 'No name'} (${returnedText(c)})`).join(', ')}`);
+  const q = call.request;
+  if (q?.pageType) parts.push(`context ${q.pageType}${q.pageData.length ? ` ${q.pageData.slice(0, 2).join(', ')}${q.pageData.length > 2 ? '…' : ''}` : ''}`);
+  return parts.join(' · ');
+}
+
+function noCampaigns(call: ApiCall): string {
+  return call.answer
+    ? 'Choose returned no campaigns.'
+    : call.answerCut
+      ? 'The answer was cut short in this log, so its campaigns can’t be read. Builds from 0.3.0 keep whole answers.'
+      : call.status === null && !call.error
+        ? 'Waiting for the answer…'
+        : 'The answer isn’t in the log.';
+}
+
+/** The IDs a call sent, in one line: all as the cookies, or the first that isn't. */
+export function idSummary(rows: IdRow[]): { status: CheckStatus; text: string } {
+  const sent = rows.filter((r) => r.sent);
+  const st = worst(rows.map((r) => r.status));
+  if (!sent.length) return { status: st, text: st === 'differs' ? rows.find((r) => r.status === 'differs')!.text : 'Sent no IDs' };
+  if (st === 'ok') return { status: 'ok', text: sent.length === rows.length ? 'Sent the visitor’s IDs, the same as the cookies' : `Sent ${sent.map((r) => r.field).join(', ')}, the same as the cookies` };
+  const off = rows.find((r) => r.status === st)!;
+  return { status: st, text: `${off.field}: ${off.text}` };
+}
+
+/** The cookies a Choose answer returned, in one line. */
+export function cookieSummary(rows: CookieRow[]): { status: CheckStatus; text: string } | null {
+  if (!rows.length) return null;
+  const judged = rows.filter((r) => r.status !== 'na');
+  const left = rows.filter((r) => r.status === 'na').map((r) => r.cookie.name);
+  const tail = left.length ? `. ${left.join(', ')} is DY’s script’s to keep, as it ran first` : '';
+  if (!judged.length) return { status: 'na', text: SESSION_BY_SCRIPT };
+  const st = worst(judged.map((r) => r.status));
+  if (st === 'ok') return { status: 'ok', text: `${judged.length === 1 ? `${judged[0].cookie.name} was` : `The ${judged.length} cookies it returned were`} set, with ${judged.length === 1 ? 'its' : 'their'} maxAge${tail}` };
+  const off = judged.find((r) => r.status === st)!;
+  return { status: st, text: `${off.cookie.name}: ${off.text}${tail}` };
+}
+
+function CampaignTable({ choices }: { choices: Choice[] }) {
+  return (
+    <table class="dsi-table api-table api-campaigns">
+      <thead>
+        <tr>
+          <th scope="col">Campaign</th>
+          <th scope="col">Type</th>
+          <th scope="col">Returned</th>
+        </tr>
+      </thead>
+      <tbody>
+        {choices.map((c, i) => {
+          const text = returnedText(c);
+          return (
+            <tr key={`${c.name}:${i}`}>
+              <th scope="row">
+                {c.name || 'No name'}
+                {c.id && <span class="api-val">{c.id}</span>}
+              </th>
+              <td class="dsi-mono api-type">
+                <KindName choice={c} />
+              </td>
+              <td class={text === 'nothing' ? 'muted' : undefined}>{text}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function CookieTable({ rows }: { rows: CookieRow[] }) {
+  return (
+    <table class="dsi-table api-table">
+      <thead>
+        <tr>
+          <th scope="col">Cookie</th>
+          <th scope="col">On the page after</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.cookie.name}>
+            <th scope="row" class="dsi-mono">
+              {r.cookie.name}
+              {r.cookie.maxAge !== null && <span class="api-val">maxAge {lifeLabel(r.cookie.maxAge * 1000)}</span>}
+            </th>
+            <td>
+              <span class={`inline-check inline-check--${r.status}`}>
+                <StatusIcon status={r.status} size={11} />
+                <span>{r.text}</span>
+              </span>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -464,40 +707,76 @@ function ServerCard({ choices }: { choices: ServerChoice[] }) {
   );
 }
 
-/** The TAM's clicks on content Choose picked, and whether a CLICK or SLOT_CLICK followed. */
-function ClicksCard({ clicks }: { clicks: DyClick[] }) {
+/** Your click on content Choose picked, with the CLICK or SLOT_CLICK that reported it. */
+function ClickCard({ click: c }: { click: DyClick }) {
+  const mask = useMask();
+  const [open, setOpen] = useState(false);
+  const call = c.reported?.call ?? null;
+  const row = call?.engagementRows.find((r) => r.item.type === c.reported?.type) ?? call?.engagementRows[0] ?? null;
+  const idIssue = call?.idRows.find((r) => r.status === 'differs');
+  const slot = row ? /slot (\d+) \(SKU ([^)]+)\)/.exec(row.text) : null;
+  const what = c.opened ? `You opened ${c.opened}` : slot ? `You clicked slot ${slot[1]}, SKU ${slot[2]}` : c.text ? `You clicked “${c.text}”` : 'You clicked content Choose picked';
+  const where = c.where ? (c.opened ? `from a slot in ${c.where}` : `in ${c.where}`) : '';
+  const status: CheckStatus = c.reported ? 'ok' : 'unknown';
+  const text = c.reported
+    ? `${c.reported.type} left the browser ${Math.max(0, Math.round(c.reported.call.t - c.t))} ms later${row?.campaign ? `, naming ${row.campaign}` : ''}`
+    : c.server
+      ? 'No CLICK or SLOT_CLICK from the browser: the customer’s server may report it'
+      : 'No CLICK or SLOT_CLICK from the browser';
   return (
-    <section class="api-card" aria-label="Your clicks on content Choose picked">
-      <div class="api-head api-head--row">
-        <span class="api-title">Your clicks on it</span>
-        <span class="api-time dsi-mono">
-          {clicks.length} click{clicks.length === 1 ? '' : 's'}
+    <section class="api-card" aria-label="Your click on content Choose picked">
+      <div class="api-head">
+        <div class="api-title-row">
+          <span class="dsi-tag dsi-tag--api">{c.reported?.type ?? 'click'}</span>
+          <span class="api-title">Your click</span>
+          {call && <CallStatus call={call} />}
+          <span class="api-time dsi-mono">{clock(c.t)}</span>
+        </div>
+        <span class="api-asked">
+          {what}
+          {where && <span class="api-where dsi-mono">{where.trim()}</span>}
         </span>
       </div>
-      <div class="eng">
-        {clicks.map((c) => {
-          const status = c.reported ? 'ok' : 'unknown';
-          const text = c.reported
-            ? `${c.reported.type} went out from the browser ${Math.max(0, Math.round(c.reported.call.t - c.t))} ms later`
-            : c.server
-              ? 'No CLICK or SLOT_CLICK from the browser: the customer’s server may report it'
-              : 'No CLICK or SLOT_CLICK from the browser';
-          return (
-            <div class="eng-row" key={c.t}>
-              <div class="eng-line">
-                <span class="dsi-tag dsi-tag--api">click</span>
-                <span class="eng-target">{c.opened ? `Opened ${c.opened}` : c.text ? `“${c.text}”` : 'A click'}</span>
-                <span class="api-time dsi-mono">{clock(c.t)}</span>
-              </div>
-              <span class={`inline-check inline-check--${status}`}>
-                <StatusIcon status={status} size={11} />
-                <span>{text}</span>
-              </span>
-              {c.where && <span class="srv-where dsi-mono">{c.opened ? `a slot in ${c.where} named it` : c.where}</span>}
+      <ul class="checks api-lines">
+        <li class={`check check--line check--${status}`}>
+          <StatusIcon status={status} size={11} />
+          <span class="check-label">{text}</span>
+        </li>
+        {row && row.status !== 'ok' && (
+          <li class={`check check--line check--${row.status}`}>
+            <StatusIcon status={row.status} size={11} />
+            <span class="check-label">{row.text}</span>
+          </li>
+        )}
+        {idIssue && (
+          <li class="check check--line check--differs">
+            <StatusIcon status="differs" size={11} />
+            <span class="check-label">
+              {idIssue.field}: {idIssue.text}
+            </span>
+          </li>
+        )}
+      </ul>
+      {call && (
+        <details class="fold api-more" onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+          <summary>
+            <Chevron />
+            <span class="fold-title">What it reported, and the request</span>
+          </summary>
+          {open && (
+            <div class="fold-body api-raw">
+              {row && (
+                <span class={`inline-check inline-check--${row.status}`}>
+                  <StatusIcon status={row.status} size={11} />
+                  <span>{row.text}</span>
+                </span>
+              )}
+              <IdTable rows={call.idRows} />
+              <pre class="dsi-code api-raw-one">{call.entry.body ? (call.entry.body.format === 'json' ? JSON.stringify(mask.json(call.entry.body.value), null, 2) : mask.text(call.entry.body.text)) : 'No body was read.'}</pre>
             </div>
-          );
-        })}
-      </div>
+          )}
+        </details>
+      )}
     </section>
   );
 }

@@ -164,11 +164,25 @@ export function labelOf(el: Element): string {
   if (el instanceof HTMLInputElement) {
     text = ['submit', 'button', 'reset'].includes(el.type) ? el.value : '';
   } else if (!(el instanceof HTMLTextAreaElement) && !(el instanceof HTMLSelectElement)) {
-    text = el.textContent ?? '';
+    text = textOutsideCode(el);
   }
   if (!text.trim()) text = el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.getAttribute('alt') ?? '';
   text = text.replace(/\s+/g, ' ').trim();
   return text.length > 60 ? `${text.slice(0, 59)}…` : text;
+}
+
+/** An element's text without what sits in its <style>, <script>, <noscript> or <template>. */
+function textOutsideCode(el: Element): string {
+  const skip = new Set(['STYLE', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE']);
+  let out = '';
+  const walk = (node: Node) => {
+    for (let n = node.firstChild; n && out.length < 400; n = n.nextSibling) {
+      if (n.nodeType === 3) out += ` ${(n as Text).data}`;
+      else if (n.nodeType === 1 && !skip.has((n as Element).tagName)) walk(n);
+    }
+  };
+  walk(el);
+  return out;
 }
 
 /** Whether the element takes up space on the page; a hidden one may ignore a scripted click. */

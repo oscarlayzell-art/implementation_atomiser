@@ -814,3 +814,55 @@ button { font: inherit; }
 .title-row:has(.title-aside) h1 { white-space: nowrap; }
 .title-aside { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
 .block-head--share { align-items: center; }
+/* ---- 0.6.7: the API page: the visit in one card, this page first, earlier pages one line each ---- */
+.api-setup-tag { flex: 0 1 auto; min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
+.api-visit { gap: 10px; }
+.api-counts { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fact-dot--unknown { background: #6b716a; }
+.api-all-checks { margin: 0 -14px -12px; border-top: 1px solid var(--line); }
+.api-all-checks .fold-body .checks { padding: 2px 0; border: 0; background: none; border-radius: 0; }
+.api-logs-link { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; font-size: 12px; text-decoration: none; }
+.api-logs-link:hover { text-decoration: underline; }
+.api-all-checks[open] + .api-logs-link, .api-all-checks + .api-logs-link { margin-top: 20px; }
+.api-shown { gap: 8px; }
+.api-back { align-self: flex-start; min-height: 32px; font-size: 12.5px; text-decoration: none; }
+.api-arrived { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-radius: 10px; background: rgba(165, 163, 255, 0.10);
+  border: 1px solid rgba(165, 163, 255, 0.28); font-size: 12px; color: #c4c3ff; }
+.api-arrived i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.api-arrived span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.api-arrived .link { flex: none; font-weight: 600; text-decoration: none; }
+.api-page-head { padding: 0 2px; }
+.api-page-head h2 { flex: none; }
+.api-page-head .api-load-meta { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.api-load-checks.card { gap: 0; padding: 4px 12px; }
+.api-names { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.api-card .api-head { padding: 10px 12px 8px; }
+.api-lines { padding: 0 12px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; }
+.api-lines .check--line + .check--line { border-top: 1px solid var(--line); }
+.api-lines .check--line.check--differs { color: #ffc27a; }
+.api-lines .check--line.check--unknown, .api-lines .check--line.check--na { color: var(--ink-2); }
+.api-inline { padding: 0 0 10px; list-style: none; }
+.api-more { border-top: 1px solid var(--line); }
+.api-more summary { min-height: 40px; padding: 8px 12px; }
+.api-more .fold-title { font-size: 12px; color: var(--ink-2); }
+.api-more .fold-body { gap: 8px; }
+.api-list-head .muted-2 { font-size: 11px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.api-list { display: flex; flex-direction: column; gap: 6px; }
+.api-line { display: flex; align-items: center; gap: 9px; min-height: 52px; box-sizing: border-box; padding: 8px 11px; border-radius: 11px; background: var(--surface);
+  border: 1px solid var(--line); color: var(--ink); font: inherit; text-align: left; cursor: pointer; width: 100%; }
+.api-line:hover { background: var(--surface-hover); }
+.api-line:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.api-line--differs { border-color: rgba(255, 176, 84, 0.30); }
+.api-line-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.api-line-path { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.api-line-what { font-size: 11.5px; line-height: 1.35; color: var(--ink-2); }
+.api-line--differs .api-line-what { color: #ffc27a; }
+.api-line-time { flex: none; font-size: 10.5px; color: var(--ink-3); }
+.api-line .fold-chevron { flex: none; color: var(--ink-3); }
+.api-quiet { margin: 0; padding: 0 4px; font-size: 11.5px; color: var(--ink-3); }
+.api-page-path { margin-top: -4px; padding: 0 2px; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.api-where { display: block; margin-top: 2px; font-size: 11px; color: var(--ink-3); overflow-wrap: anywhere; }
+.api-page-head { flex-wrap: wrap; row-gap: 2px; }
+.api-page-head .api-load-meta { white-space: normal; overflow-wrap: anywhere; }
+.api-page-head .api-load-meta { flex: 0 1 auto; }
+.api-page-head .api-load-path { flex: 1 1 auto; min-width: 0; }

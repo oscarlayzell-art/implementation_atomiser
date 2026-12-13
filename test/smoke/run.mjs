@@ -257,7 +257,8 @@ try {
       await panel.evaluate(() => { window.scrollTo(0, 0); for (const el of document.querySelectorAll('main, .content, .page')) el.scrollTop = 0; });
       await wait(200);
       const overflow = await panel.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      check(overflow <= 0, `${name} fits ${width}px without sideways scrolling${overflow > 0 ? ` (${overflow}px too wide)` : ''}`);
+      const widest = overflow > 0 ? await panel.evaluate(() => [...document.querySelectorAll('main *')].filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1).map((el) => `${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0]}`).slice(-3).join(', ')) : '';
+      check(overflow <= 0, `${name} fits ${width}px without sideways scrolling${overflow > 0 ? ` (${overflow}px too wide: ${widest})` : ''}`);
       await panel.screenshot({ path: join(out, `${name}-${width}.png`), fullPage: true });
     }
     await panel.setViewportSize({ width: 440, height: 1100 });
@@ -326,7 +327,7 @@ try {
   for (const name of ['Home', 'API', 'Events', 'Identity', 'Log']) {
     await openPage(name);
     if (name === 'Log') await panel.getByRole('button', { name: /^All/ }).click();
-    if (name === 'API') await panel.locator('.api-foot .link').first().click();
+    if (name === 'API') for (const sum of await panel.locator('.api-more > summary').all()) await sum.click();
     await wait(200);
     const t = await panel.locator('main').innerText();
     if (t.includes(DYID) || t.includes(JSESSION)) shown.push(name);
@@ -426,31 +427,49 @@ try {
   check(/\d+ events on 2 pages since \d\d:\d\d:\d\d\./.test(text), 'Events footer counts events and pages');
   await shots('events');
 
-  // API calls: script first, each Choose with its identity and campaigns, the Engagement IDs found in
-  // Choose's answers, and the checks across the visit.
+  // API calls (0.6.7 layout): the visit in one card with every check folded, the newest page with
+  // calls, earlier pages one line each. Each Choose reads as a few lines; its tables and raw bodies fold.
   await openPage('API');
   text = await panel.locator('main').innerText();
-  const facts = (await panel.locator('.facts .dsi-fact').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
-  check(facts.join('|') === 'choose 2|engagement 2|failed 0', `API calls counts (${facts.join(' | ')})`);
-  check((await panel.locator('.setup-row .dsi-tag').innerText()) === 'script + API · script first' && text.includes('On both page loads with Choose, the first Choose went out after DY\u2019s script ran. See the identity flow'), 'API calls: setup found, script first');
-  const apiChecks = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', '')]));
+  const counts2 = (await panel.locator('.api-counts').innerText()).replace(/\s+/g, ' ');
+  check(counts2 === '2 choose · 2 engagement · 0 failed', `API calls counts (${counts2})`);
+  check((await panel.locator('.api-setup-tag').innerText()) === 'script + API · script first', 'API calls: setup found, script first');
+  check(text.includes('Every call named one visitor') && /IDs\s+Sent on all \d+ calls, the same as the cookies/.test(text), `API calls: the visit card's headline and IDs line (${(/This visit[\s\S]{0,200}/.exec(text) ?? [''])[0].replace(/\s+/g, ' ')})`);
+  check((await panel.locator('.api-logs-link').getAttribute('href')) === 'https://adm.dynamicyield.com/r?redirectToSectionId=8765432#/r/api/logs', 'API calls: a link to DY’s API logs for the section');
+  await panel.locator('.api-all-checks > summary').click();
+  await wait(150);
+  text = await panel.locator('main').innerText();
+  check(text.includes('On both page loads with Choose, the first Choose went out after DY\u2019s script ran. See the identity flow'), 'API calls: the folded checks open to the setup found');
+  const apiChecks = await panel.locator('.api-all-checks .checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', '')]));
   const apiState = (label) => apiChecks.find(([l]) => l === label)?.[1];
   check(['Calls send the IDs whenever the cookies exist', 'IDs sent match the DY cookies on the page', 'Every call sends the same device identification', 'Cookies returned by Choose are set on the page', 'Engagements report a decision or slot Choose returned', 'Every API call gets a successful answer'].every((l) => apiState(l) === 'ok'),
     `API calls: identity, cookies and engagement checks pass (${apiChecks.map((c) => c.join('=')).join(', ')})`);
   // The shop's server sets _dyid_server on a first visit, which only a Choose on the server could give it.
   // A check that isn't ok or differs keeps its detail folded: read it from the row.
-  const signs = await panel.locator('.check', { hasText: 'Signs that Choose runs on the customer' }).first().locator('.check-detail').textContent();
+  const signs = await panel.locator('.api-all-checks .check', { hasText: 'Signs that Choose runs on the customer' }).first().locator('.check-detail').textContent();
   check(apiState('Signs that Choose runs on the customer\u2019s server') === 'unknown' && (signs ?? '').includes('On a first visit (no DY cookies sent), the page response set _dyid_server'), `API calls: the shop's first-visit _dyid_server shows as a sign of Choose on the server (${signs})`);
-  const card = await panel.locator('.api-card', { hasText: 'Identity sent' }).first().innerText();
-  check(/user\.dyid[\s\S]*Same as _dyid[\s\S]*user\.dyid_server[\s\S]*Same as _dyid_server[\s\S]*session\.dy[\s\S]*Same as _dyjsession/.test(card), 'Choose card: every ID the same as the page\'s cookie');
-  check(/PDP Hero[\s\S]*custom code[\s\S]*Variation B/.test(card) && /PDP Recs[\s\S]*recs[\s\S]*2 products/.test(card) && /Free delivery bar[\s\S]*NO_DECISION[\s\S]*nothing/.test(card), 'Choose card: the campaigns returned');
-  check(/_dyid_server[\s\S]*Set on the page, with its maxAge[\s\S]*_dyjsession[\s\S]*Set on the page, with its maxAge/.test(card), `Choose card: both cookies written back (${(/Cookies returned[\s\S]*/.exec(card) ?? [''])[0].replace(/\s+/g, ' ').slice(0, 200)})`);
-  const eng = await panel.locator('.api-card', { hasText: 'Engagement' }).first().innerText();
-  check(eng.includes('decisionId matches the Choose response for PDP Hero') && eng.includes('slotId matches the Choose response for PDP Recs, slot 2 (SKU SKU-2)'), 'Engagement: the click and the slot click match Choose');
-  await panel.locator('.api-foot .link').first().click();
-  await wait(200);
-  const raw = await panel.locator('.api-raw').first().innerText();
+  // The product page's Choose: open it from the list when a later page has calls too.
+  if (!(await panel.locator('.api-card', { hasText: 'PDP Hero' }).count())) {
+    await panel.locator('.api-line', { hasText: '/product/socks' }).first().click();
+    await wait(150);
+  }
+  const card = await panel.locator('.api-card', { hasText: 'PDP Hero' }).first();
+  const lines = await card.innerText();
+  check(lines.includes('Sent the visitor\u2019s IDs, the same as the cookies') && lines.includes('The 2 cookies it returned were set, with their maxAge') && /3 campaigns: PDP Hero \(Variation B\), PDP Recs \(2 products\), Free delivery bar \(nothing\)/.test(lines),
+    `Choose card: IDs and cookies in a line each, campaigns in the summary (${lines.replace(/\s+/g, ' ').slice(0, 260)})`);
+  check(!(await card.locator('.api-raw').count()), 'Choose card: tables and raw bodies folded');
+  await card.locator('.api-more > summary').click();
+  await wait(150);
+  const cardOpen = await card.innerText();
+  check(/user\.dyid[\s\S]*Same as _dyid[\s\S]*user\.dyid_server[\s\S]*Same as _dyid_server[\s\S]*session\.dy[\s\S]*Same as _dyjsession/.test(cardOpen), 'Choose card: every ID the same as the page\'s cookie');
+  check(/PDP Hero[\s\S]*custom code[\s\S]*Variation B/.test(cardOpen) && /PDP Recs[\s\S]*recs[\s\S]*2 products/.test(cardOpen) && /Free delivery bar[\s\S]*NO_DECISION[\s\S]*nothing/.test(cardOpen), 'Choose card: the campaigns returned');
+  check(/_dyid_server[\s\S]*Set on the page, with its maxAge[\s\S]*_dyjsession[\s\S]*Set on the page, with its maxAge/.test(cardOpen), `Choose card: both cookies written back (${(/Cookies returned[\s\S]*/.exec(cardOpen) ?? [''])[0].replace(/\s+/g, ' ').slice(0, 200)})`);
+  const raw = await card.locator('.api-raw').innerText();
   check(raw.includes('"selector"') && raw.includes('"decisionId": "dec-hero"'), 'Choose card opens to its request and response');
+  for (const sum of await panel.locator('.api-more:not([open]) > summary').all()) await sum.click();
+  await wait(150);
+  const eng = await panel.locator('main').innerText();
+  check(eng.includes('decisionId matches the Choose response for PDP Hero') && eng.includes('slotId matches the Choose response for PDP Recs, slot 2 (SKU SKU-2)'), 'Engagement: the click and the slot click match Choose');
   await shots('api');
 
   // Experiences: what DY's script and Choose served on the product page, the bucket, and dyexps.
@@ -622,11 +641,11 @@ try {
 
   await openPage('API');
   text = await panel.locator('main').innerText();
-  const facts2 = (await panel.locator('.facts .dsi-fact').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
-  check(facts2.includes('chosen on the server 2') && (await panel.locator('.setup-row .dsi-tag').innerText()) === 'script + API · script first · server too', `API calls: two decisions chosen on the server, and the setup says so (${facts2.join(' | ')})`);
+  const facts2 = (await panel.locator('.api-counts').innerText()).replace(/\s+/g, ' ');
+  check(facts2.endsWith('· 2 on the server') && (await panel.locator('.api-setup-tag').innerText()) === 'script + API · script first · server too', `API calls: two decisions chosen on the server, and the setup says so (${facts2})`);
   const serverCard = await panel.locator('.api-card', { hasText: 'Chosen on the server' }).first().innerText();
   check(/Variation 3003[\s\S]*3 products: SKU-31, SKU-32, SKU-888[\s\S]*#recs … div\.tile/.test(serverCard) && /Variation 4004[\s\S]*answer \/api\/banner/.test(serverCard), `API calls: the server card names the variations, SKUs and places (${serverCard.replace(/\s+/g, ' ').slice(0, 200)})`);
-  const clicksCard = await panel.locator('.api-card', { hasText: 'Your clicks on it' }).first().innerText();
+  const clicksCard = await panel.locator('.api-card[aria-label="Your click on content Choose picked"]').first().innerText();
   check(clicksCard.includes('No CLICK or SLOT_CLICK from the browser: the customer\u2019s server may report it'), `API calls: the click on a recommendation, with no Engagement from the browser (${clicksCard.replace(/\s+/g, ' ').slice(0, 160)})`);
   const signs2 = await panel.locator('.check', { hasText: 'Signs that Choose runs on the customer' }).first().locator('.check-detail').textContent();
   check((signs2 ?? '').startsWith('The page held IDs of 2 Choose decisions (3 products) that no Choose in the browser returned, in #recs … div.tile and #page-data and in the site\u2019s own answer from /api/banner'), `API calls: the page's IDs are the first sign of Choose on the server (${signs2})`);
@@ -651,8 +670,15 @@ try {
   const appIds = groupByPage(log).at(-2)?.entries.filter((e) => e.k === 'note' && e.kind === 'dy-ids').flatMap((e) => e.data.items).filter((x) => x.sku === 'SKU-888') ?? [];
   check(appIds.length === 1 && appIds[0].kind === 'slot', `the slot in the page's data is found (${appIds.map((x) => `${x.kind} ${x.sku} ${x.where}`).join(' | ')})`);
   await openPage('API');
-  const opened = (await panel.locator('.api-card', { hasText: 'Your clicks on it' }).allInnerTexts()).join(' ').replace(/\s+/g, ' ');
-  check(/Opened SKU-888 .*SLOT_CLICK went out from the browser \d+ ms later/.test(opened), `API calls: the tile click counts by the product it opened (${opened.slice(0, 220)})`);
+  // The click sits on the page it happened on: look through this page, then each earlier one.
+  const clickCards = async () => (await panel.locator('.api-card[aria-label="Your click on content Choose picked"]').allInnerTexts()).join(' ').replace(/\s+/g, ' ');
+  let opened = await clickCards();
+  for (let i = 0; !opened.includes('SKU-888') && i < (await panel.locator('.api-line').count()); i++) {
+    await panel.locator('.api-line').nth(i).click();
+    await wait(150);
+    opened = await clickCards();
+  }
+  check(/You opened SKU-888 .*SLOT_CLICK left the browser \d+ ms later/.test(opened), `API calls: the tile click counts by the product it opened (${opened.slice(0, 220)})`);
   const clickCheck2 = await panel.locator('.check', { hasText: 'Clicks on content Choose picked are reported' }).first().locator('.check-detail').textContent();
   check((clickCheck2 ?? '').includes('after 1 of the 2 clicks on content Choose picked (\u201cAdd\u201d in #recs … div.tile)') && (clickCheck2 ?? '').includes('The click that opened SKU-888 counts by that product'),
     `API calls: the click check names how the tile click was placed (${clickCheck2})`);

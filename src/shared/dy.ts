@@ -123,6 +123,12 @@ export function adminUrl(sectionId: string): string {
   return `https://${domain}/bridge#/sites/${sectionId}/features`;
 }
 
+/** DY's API logs for a section, where its Experience API calls show (Oscar, 2026-12-13). */
+export function apiLogsUrl(sectionId: string): string {
+  const domain = regionOfSection(sectionId) === 'EU' ? 'adm.dynamicyield.eu' : 'adm.dynamicyield.com';
+  return `https://${domain}/r?redirectToSectionId=${sectionId}#/r/api/logs`;
+}
+
 /**
  * The cookies that identify the visitor and the session. The log keeps every change to these;
  * other DY cookies (such as _dy_soct, rewritten hundreds of times a page) once per page.

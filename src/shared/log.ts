@@ -423,22 +423,37 @@ export function sinceStart(e: LogEntry, page: PageEntry | null): string {
  * Cookie reads that came back empty though the site had DY cookies: the page request just before
  * sent some, or Chrome had reported one set and not removed. Chrome answers a read from another
  * cookie store (an incognito tab's cookies live in their own) or without the site's access with
- * nothing at all, and an empty read must not wipe out the cookies Chrome reported. Returns the
- * times of those reads.
+ * nothing at all, and an empty read must not wipe out the cookies Chrome reported.
+ *
+ * Also a read that names another value for an ID cookie (_dyid, _dyid_server, _dyjsession) than
+ * the one Chrome reported setting more than 200 ms before: before 0.6.2 the reads came from the
+ * profile's own store while an incognito tab's cookies changed in its own, so the read shows an
+ * older visit's IDs. Returns the times of those reads.
  */
 export function blindCookieReads(log: LogEntry[]): Set<number> {
   const sorted = [...log].sort((a, b) => a.t - b.t);
   const live = new Set<string>();
   const key = (c: CookieInfo) => `${c.name}|${c.domain.replace(/^\./, '')}|${c.path}`;
+  /** The value Chrome last reported setting for each ID cookie, and when. */
+  const changed = new Map<string, { v: string; t: number }>();
   let sent: string[] = [];
   const blind = new Set<number>();
   for (const e of sorted) {
     if (e.k === 'page' && !e.speculative && e.from !== 'har') sent = e.sentDyCookies ?? [];
     else if (e.k === 'cookie-change') {
-      if (e.removed) live.delete(key(e.cookie));
-      else live.add(key(e.cookie));
+      if (e.removed) {
+        live.delete(key(e.cookie));
+        changed.delete(key(e.cookie));
+      } else {
+        live.add(key(e.cookie));
+        if (READ_CHECKED.has(e.cookie.name)) changed.set(key(e.cookie), { v: e.cookie.value, t: e.t });
+      }
     } else if (e.k === 'cookies') {
-      if (!e.cookies.length && (live.size > 0 || sent.length > 0)) blind.add(e.t);
+      const stale = e.cookies.some((c) => {
+        const last = changed.get(key(c));
+        return !!last && last.v !== c.value && e.t - last.t > 200;
+      });
+      if (stale || (!e.cookies.length && (live.size > 0 || sent.length > 0))) blind.add(e.t);
       else {
         live.clear();
         for (const c of e.cookies) live.add(key(c));
@@ -447,6 +462,8 @@ export function blindCookieReads(log: LogEntry[]): Set<number> {
   }
   return blind;
 }
+
+const READ_CHECKED: ReadonlySet<string> = new Set(['_dyid', '_dyid_server', '_dyjsession']);
 
 /** The newest cookie read came back empty though the site had DY cookies: see blindCookieReads. */
 export function cookiesUnread(log: LogEntry[]): boolean {
