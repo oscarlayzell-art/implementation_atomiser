@@ -13,6 +13,7 @@ import { apiLogsUrl } from '../shared/dy.ts';
 import { decisionHash } from '../shared/dyids.ts';
 import type { ShowOnPageResult, ToBackground } from '../shared/messages.ts';
 import { placeKey, type Placed } from '../shared/placement.ts';
+import { dyidAt, LOG_MARKS_KEY, logMarkKey, readLogMarks, type LogMark } from './log-marks.ts';
 import type { LogEntry, NoteEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { lifeLabel, sizeLabel } from '../shared/text.ts';
@@ -35,9 +36,6 @@ const hasContent = (l: ApiPageView) => l.calls.length > 0 || l.checks.length > 0
 
 // ---- What the live tab adds: where campaigns sit, the clock, and the TAM's marks -----------------
 
-/** A click checked in DY's API logs: found there (reported, likely by the server) or not. */
-export type LogMark = 'found' | 'missing';
-const MARKS_KEY = 'ia.api-log-marks';
 
 interface Live {
   /** The tab, when the page is watching one: Show on page needs it. */
@@ -56,16 +54,8 @@ interface Live {
 const LiveContext = createContext<Live>({ tabId: null, now: 0, placed: [], site: '', dyidAt: () => null, marks: {}, setMark: () => undefined, campaignOf: () => null });
 
 /** A click's mark is kept by site, the visitor's dyid and the click's time. */
-const markKey = (live: Live, c: DyClick) => `${live.site}|${live.dyidAt(c.t) ?? ''}|${Math.round(c.t)}`;
-
-function readMarks(): Record<string, LogMark> {
-  try {
-    const v = JSON.parse(localStorage.getItem(MARKS_KEY) ?? '{}') as unknown;
-    return v && typeof v === 'object' ? (v as Record<string, LogMark>) : {};
-  } catch {
-    return {};
-  }
-}
+const markKey = (live: Live, c: DyClick) => logMarkKey(live.site, live.dyidAt(c.t), c.t);
+const readMarks = readLogMarks;
 
 function useMarks(): [Record<string, LogMark>, (key: string, v: LogMark | null) => void] {
   const [marks, setMarks] = useState(readMarks);
@@ -78,7 +68,7 @@ function useMarks(): [Record<string, LogMark>, (key: string, v: LogMark | null) 
     for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete next[k];
     setMarks(next);
     try {
-      localStorage.setItem(MARKS_KEY, JSON.stringify(next));
+      localStorage.setItem(LOG_MARKS_KEY, JSON.stringify(next));
     } catch {
       // Not kept; fine for this session.
     }
@@ -101,10 +91,7 @@ export function ApiPage({ log, report, onNavigate, tabId, now }: { log: LogEntry
     placed,
     site: host ? siteOf(host) : '',
     // The dyid of the last call before that moment, else of the first after it.
-    dyidAt: (t) => {
-      const sent = r.calls.filter((c) => c.ids.dyid);
-      return (sent.filter((c) => c.t <= t).at(-1) ?? sent.find((c) => c.t > t))?.ids.dyid ?? null;
-    },
+    dyidAt: (t) => dyidAt(r.calls, t),
     marks,
     setMark,
     campaignOf: (c) => {

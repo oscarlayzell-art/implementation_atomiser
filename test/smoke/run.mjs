@@ -839,9 +839,31 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await wait(300);
   const steps2 = await qaSteps();
   const engagementStep = (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  check(/^No CLICK or SLOT_CLICK left the browser within 10 s of your click on .+ check DY’s API logs for this visitor’s dyid\.$/.test(engagementStep), `QA: the optional engagement step says what to check (${engagementStep})`);
+  check(/^No CLICK or SLOT_CLICK left the browser within 10 s of your click on .+ check DY’s API logs for this visitor’s dyid, then mark it on the API page\.$/.test(engagementStep), `QA: the optional engagement step says what to check (${engagementStep})`);
   check(stepState(steps2, 'Login or signup') === 'na' && (await qaMark()) === '3/8' && (await panel.locator('.page-header .capsule').first().innerText().catch(() => '')).includes('3 of 8'),
     `QA: a skipped step leaves the count (${await qaMark()})`);
+  // The click marked on the API page: found in DY's API logs ticks the step, not there makes it differ.
+  const markClick = async (cls) => {
+    await openPage('API');
+    const card = panel.locator('.api-card[aria-label="Your click on content Choose picked"]').first();
+    // The click was on an earlier page: open it from the list.
+    if (!(await card.count())) {
+      await panel.locator('.api-line', { hasText: 'not reported' }).first().click();
+      await wait(150);
+    }
+    if (cls) await card.locator(cls).click();
+    else await card.locator('.api-undo').click();
+    await wait(150);
+    await openPage('QA');
+    return [stepState(await qaSteps(), 'API engagement'), (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' '), await qaMark()];
+  };
+  const [foundState, foundText, foundMark] = await markClick('.api-mark-found');
+  check(foundState === 'ok' && /^(Your click on .+ reached DY from outside the browser: you found it|1 of 2 clicks was followed by SLOT_CLICK naming it; you found the other one) in DY’s API logs\.$/.test(foundText) && foundMark === '4/8', `QA: a click found in DY's API logs ticks the engagement step (${foundState}, ${foundMark}: ${foundText})`);
+  await markClick(null);
+  const [goneState, goneText] = await markClick('.api-mark-missing');
+  check(goneState === 'differs' && goneText.includes('as not in DY’s API logs: DY never heard about it'), `QA: a click not in DY's API logs makes the step differ (${goneState}: ${goneText})`);
+  const [backState, , backMark] = await markClick(null);
+  check(backState === 'missed' && backMark === '3/8', `QA: Undo on the API page puts the step back (${backState}, ${backMark})`);
   // Share: the checklist as plain text, as before; then the fix list for the site's team.
   const share = async (item) => {
     await panel.locator('main .share-btn').first().click();

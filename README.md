@@ -67,7 +67,7 @@ load.
 **QA** is the go-live journey. Clear the site's cookies in Chrome, click **Start the QA journey**,
 then browse: the home page, a category, a product you add to the cart, the cart, a test order and a
 login. It watches only: you browse and place the test order yourself. Eight steps tick as the
-tool sees each pass, and only what happens after the start counts:
+tool sees each pass, plus an optional ninth, and only what happens after the start counts:
 
 - **Home, Category, Product, Cart, Confirmation, Login or signup:** the context, events and
   checks each of those pages is judged by on its own page (a product page wants an Add to Cart
@@ -77,6 +77,11 @@ tool sees each pass, and only what happens after the start counts:
   and about a year to run.
 - **Consent:** `DY.userActiveConsent` set before `api_static.js`, and `_dyid_server` gone after
   consent is withdrawn in the site's banner.
+- **API engagement** (optional, from 0.7.1): a click on content a Choose call picked, followed
+  within 10 seconds by a CLICK or SLOT_CLICK naming it. It counts only once you've tried it. With
+  no Engagement from the browser it reads **Tried, DY saw nothing** and asks you to check DY's API
+  logs for the visitor's dyid; mark the click on the API page (found there or not) and the step
+  ticks or differs to match.
 
 A step that differs says what, with a link to the page load that showed it. A step you tried that
 DY saw nothing of reads **Tried, DY saw nothing** rather than **Not seen yet**, and says whether
@@ -90,6 +95,19 @@ most). A step that doesn't
 apply (a site without logins, say) can be skipped and leaves the count. **Copy the checklist**
 copies every step and what differs as plain text, for the go-live sign-off. The journey stays with
 the tab until **End the journey**, and its progress shows on Home.
+
+From 0.7.1, **End the journey** keeps the run: its steps, its fix list and which checks it saw
+pass, for the site, in Chrome's local storage (the last 10 runs, incognito included). QA then shows
+the run with **Start the next run**, and **Runs on this site** opens an earlier one. QA has two
+tabs, **Steps** and **Fixes**. On Fixes the account manager sets each fix's priority (High,
+Medium, Low; none until you set one), marks it **Done**, or **Leaves it out** of what is shared;
+**Open again** and **Include again** undo them. These choices are kept per site.
+
+A run started after a saved one is compared with it as it goes: a fix is **Fixed** only when this
+run saw its check pass (on the same page, for a page's context or page views) and the fix is gone;
+**Still there**, **New in this run**, or **Not re-tested yet** (with what to do to re-test it)
+otherwise. A fixed fix is marked done by itself; a done fix seen again opens again. The code is
+`src/checks/qa-runs.ts` (pure) and `src/panel/qa-store.ts`.
 
 **Errors** is about the page load shown, with counts for the earlier ones in the tab:
 
@@ -486,6 +504,12 @@ fix list for the site's team. There are no integrations, so everything goes by c
   rules, one task per fix with acceptance criteria, open questions and a JSON block), also as a
   `.md` or `.json` download.
 - **Copy as plain text**: on QA, the checklist as before.
+
+Every output follows the account manager's choices on QA's Fixes tab: high-priority fixes first,
+with their priority; left-out fixes nowhere; done ones under **Fixed since our last check** (or
+**Done**, when no re-test confirmed them yet), with the date. After a re-test the email and the
+report open with how many fixes are confirmed since the last check, and the report shows a
+**Since our last check** card (fixed against still to do).
 
 **Add a note for their team** puts your note at the top of the email and the report. On QA the
 list covers the journey since it started; on Home, everything in the tab or the file. DY's IDs,

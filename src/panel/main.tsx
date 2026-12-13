@@ -31,6 +31,7 @@ import { IdentityPage } from './identity-page.tsx';
 import { FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { saveRun, setTriage } from './qa-store.ts';
+import { logMarkOf, readLogMarks } from './log-marks.ts';
 import { RecheckPage, useStored } from './recheck-page.tsx';
 import { clearPageStorage, clearSite, storeOfTab } from './reset.ts';
 import { SetupPage } from './setup-page.tsx';
@@ -1050,7 +1051,9 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   // The whole file is the journey, so the QA steps read it from its first entry (a visit's QA run, from its start).
   const first = useMemo(() => log.reduce((m, e) => Math.min(m, e.t), Infinity), [log]);
   const qaSince = file.visit?.qa?.since ?? (Number.isFinite(first) ? first : 0);
-  const qaRun = useMemo(() => qaReport(log, qaSince, skipped), [log, qaSince, skipped]);
+  // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
+  const logMarks = useMemo(readLogMarks, [page]);
+  const qaRun = useMemo(() => qaReport(log, qaSince, skipped, logMarkOf(reports.api, logMarks)), [log, qaSince, skipped, reports, logMarks]);
   // Share: the fix list, built on the click, with the account manager's choices for the site. The
   // whole file is the journey, so QA shares the same list.
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
@@ -1261,7 +1264,9 @@ function App() {
 
   // The go-live QA journey, if one is running in this tab.
   const [qa, setQa] = useTabValue<QaState>(tabId === null ? null : qaKey(tabId));
-  const qaRun = useMemo(() => (qa ? qaReport(log, qa.since, qa.skipped as QaStepId[]) : null), [log, qa]);
+  // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
+  const logMarks = useMemo(readLogMarks, [page]);
+  const qaRun = useMemo(() => (qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMarkOf(reports.api, logMarks)) : null), [log, qa, reports, logMarks]);
   // Runs kept for this site, and the account manager's choices on its fixes (src/checks/qa-runs.ts).
   const qaRuns = useStored<QaRun[]>('local', site ? qaRunsKey(site) : null) ?? NO_RUNS;
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;

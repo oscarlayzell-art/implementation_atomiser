@@ -395,7 +395,7 @@ function loginTried(j: Journey): QaStep | null {
  * Optional: a click on content Choose picked (in the browser or on the site's server) should be
  * reported to DY with a CLICK or SLOT_CLICK Engagement call. From the API page's own checks.
  */
-function engagementStep(j: Journey, r: Reports): QaStep {
+function engagementStep(j: Journey, r: Reports, logMark: LogMarkOf): QaStep {
   const a = r.api;
   const clicks = a.checks.find((c) => c.id === 'api.clicks') ?? null;
   const ids = a.checks.find((c) => c.id === 'api.engagement-ids') ?? null;
@@ -406,30 +406,51 @@ function engagementStep(j: Journey, r: Reports): QaStep {
   if (ids?.status === 'differs') return step('engagement', 'differs', ids.detail, checks, pageAt(a.calls.find((c) => c.kind === 'engagement')?.t ?? j.now));
   // Wait 10 s after the last click: the Engagement call often leaves from the next page.
   const waiting = a.clicks.filter((c) => !c.reported && j.now - c.t < ATTEMPT_WAIT_MS);
-  const missed = a.clicks.filter((c) => !c.reported && j.now - c.t >= ATTEMPT_WAIT_MS);
+  const unreported = a.clicks.filter((c) => !c.reported && j.now - c.t >= ATTEMPT_WAIT_MS);
+  // The TAM's marks from the API page, once they've looked in DY's API logs.
+  const found = unreported.filter((c) => logMark(c.t) === 'found');
+  const notThere = unreported.filter((c) => logMark(c.t) === 'missing');
+  const missed = unreported.filter((c) => !logMark(c.t));
   const name = (c: (typeof a.clicks)[number]) => (c.opened ? `the product ${c.opened}` : `“${c.text.replace(/\s+/g, ' ').trim().slice(0, 40) || c.where}”`);
+  const more = (xs: unknown[]) => (xs.length > 1 ? ` (and ${xs.length - 1} more)` : '');
+  if (notThere.length) {
+    const c = notThere.at(-1)!;
+    return step('engagement', 'differs', `You marked your click on ${name(c)}${more(notThere)} as not in DY’s API logs: DY never heard about it. Report each click with a CLICK or SLOT_CLICK Engagement call, from the browser or the site’s server.`, checks, pageAt(c.t));
+  }
   if (missed.length) {
     const c = missed.at(-1)!;
     const server = missed.some((x) => x.server);
     return step(
       'engagement',
       'missed',
-      `No CLICK or SLOT_CLICK left the browser within 10 s of your click on ${name(c)}${missed.length > 1 ? ` (and ${missed.length - 1} more)` : ''}. ${server ? 'A Choose on the site’s server picked it, so the server may report the click: check' : 'If the site’s server reports clicks, check'} DY’s API logs for this visitor’s dyid.`,
+      `No CLICK or SLOT_CLICK left the browser within 10 s of your click on ${name(c)}${more(missed)}. ${server ? 'A Choose on the site’s server picked it, so the server may report the click: check' : 'If the site’s server reports clicks, check'} DY’s API logs for this visitor’s dyid, then mark it on the API page.`,
       checks,
       pageAt(c.t),
     );
   }
   if (waiting.length) return step('engagement', 'todo', `Waiting up to 10 s for the Engagement call after your click on ${name(waiting.at(-1)!)}.`, checks, pageAt(waiting.at(-1)!.t));
-  if (a.clicks.length && clicks?.status === 'ok') {
-    const types = [...new Set(a.clicks.map((c) => c.reported!.type))];
+  if (a.clicks.length && a.clicks.every((c) => c.reported || found.includes(c))) {
+    const types = [...new Set(a.clicks.flatMap((c) => (c.reported ? [c.reported.type] : [])))];
     const c = a.clicks.at(-1)!;
-    return step('engagement', 'ok', `${a.clicks.length === 1 ? `Your click on ${name(c)} was` : `All ${a.clicks.length} clicks on content Choose picked were`} followed by ${types.join(' and ')} naming it.`, checks, pageAt(c.t));
+    const text = !found.length
+      ? `${a.clicks.length === 1 ? `Your click on ${name(c)} was` : `All ${a.clicks.length} clicks on content Choose picked were`} followed by ${types.join(' and ')} naming it.`
+      : found.length === a.clicks.length
+        ? `${a.clicks.length === 1 ? `Your click on ${name(c)}` : `All ${a.clicks.length} clicks on content Choose picked`} reached DY from outside the browser: you found ${a.clicks.length === 1 ? 'it' : 'them'} in DY’s API logs.`
+        : (() => {
+            const n = a.clicks.length - found.length;
+            return `${n} of ${a.clicks.length} clicks ${n === 1 ? 'was' : 'were'} followed by ${types.join(' and ')} naming ${n === 1 ? 'it' : 'them'}; you found the other ${found.length === 1 ? 'one' : found.length} in DY’s API logs.`;
+          })();
+    return step('engagement', 'ok', text, checks, pageAt(c.t));
   }
   return step('engagement', 'todo', 'Click a product or banner that a Choose call picked (the API page lists them). It ticks when a CLICK or SLOT_CLICK naming it reaches DY.', checks);
 }
 
 /** The journey from `since`, with the steps the TAM skipped. */
-export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = []): QaReport {
+/** The TAM's mark on a click checked in DY's API logs (the API page sets it), by the click's time. */
+export type LogMarkOf = (t: number) => 'found' | 'missing' | undefined;
+const NO_MARKS: LogMarkOf = () => undefined;
+
+export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = [], logMark: LogMarkOf = NO_MARKS): QaReport {
   const journey = log.filter((e) => e.t >= since);
   const groups = groupByPage(journey);
   const loads: Load[] = groups.filter((g) => g.page).map((group) => ({ group, ctxs: contextsOf(group) }));
@@ -445,7 +466,7 @@ export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = [
     eventStep('login', loads, r, ['login-v1', 'signup-v1'], 'Login', 'Log in or sign up with a test account.', () => loginTried(j)),
     identityStep(loads, r),
     consentStep(j, r),
-    engagementStep(j, r),
+    engagementStep(j, r, logMark),
   ].map((s) => (skipped.includes(s.id) && s.status !== 'ok' ? { ...s, status: 'na' as const, skipped: true, text: 'Skipped: doesn’t apply to this site.' } : s));
   // An optional step counts once it's tried.
   const applies = steps.filter((s) => s.status !== 'na' && !(s.optional && s.status === 'todo'));
