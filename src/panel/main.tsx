@@ -5,8 +5,9 @@
 // dropped anywhere on the panel), reads a HAR or a saved log instead of the tab, until Close.
 
 import { render, type ComponentChildren } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { dashboardReport } from '../checks/dashboard.ts';
+import { fixList, type FixList } from '../checks/fixes.ts';
 import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } from '../checks/findings.ts';
 import type { NoteContext } from '../checks/notes.ts';
 import { qaReport, type QaStepId } from '../checks/qa.ts';
@@ -25,7 +26,7 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, useMask, useRemembered, type OpenedFile, type PageId } from './parts.tsx';
+import { FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { RecheckPage, useStored } from './recheck-page.tsx';
 import { clearSite } from './reset.ts';
@@ -1038,6 +1039,8 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   // The whole file is the journey, so the QA steps read it from its first entry.
   const first = useMemo(() => log.reduce((m, e) => Math.min(m, e.t), Infinity), [log]);
   const qaRun = useMemo(() => qaReport(log, Number.isFinite(first) ? first : 0, skipped), [log, first, skipped]);
+  // Share: the fix list, built on the click. The whole file is the journey, so QA shares the same list.
+  const share = useCallback((): FixList => fixList(log, { version: VERSION, reports, source: noteBase.source }), [log, reports, noteBase]);
   // "How long ago" reads from the end of the file, not from today.
   const now = file.summary.last ?? Date.now();
 
@@ -1088,6 +1091,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
     <FileContext.Provider value={file}>
     <MaskContext.Provider value={mask}>
     <NoteBase.Provider value={noteBase}>
+    <ShareContext.Provider value={share}>
     <div class="shell">
       <Rail
         page={page}
@@ -1104,7 +1108,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         {props.notice}
         <FileBanner file={file} onClose={props.onClose} />
         {page === 'home' && (
-          <DashboardPage d={dash} site={site} now={now} masked={masked} onMask={setMasked} onNavigate={setPage} qa={{ done: qaRun.done, total: qaRun.total }} />
+          <DashboardPage d={dash} site={site} now={now} masked={masked} onMask={setMasked} onNavigate={setPage} qa={{ done: qaRun.done, total: qaRun.total }} share={share} />
         )}
         {page === 'qa' && (
           <QaPage
@@ -1113,6 +1117,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             onStart={() => undefined}
             onStop={() => undefined}
             onSkip={(id, skip) => setSkipped((prev) => (skip ? [...new Set([...prev, id])] : prev.filter((x) => x !== id)))}
+            share={share}
           />
         )}
         {page === 'setup' && (current ? <SetupPage group={current} report={reports.setup} /> : empty)}
@@ -1146,6 +1151,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         )}
       </main>
     </div>
+    </ShareContext.Provider>
     </NoteBase.Provider>
     </MaskContext.Provider>
     </FileContext.Provider>
@@ -1234,6 +1240,12 @@ function App() {
   // The go-live QA journey, if one is running in this tab.
   const [qa, setQa] = useTabValue<QaState>(tabId === null ? null : qaKey(tabId));
   const qaRun = useMemo(() => (qa ? qaReport(log, qa.since, qa.skipped as QaStepId[]) : null), [log, qa]);
+  // Share: the fix list, built on the click. Home shares everything in the tab; QA only its journey.
+  const share = useCallback((): FixList => fixList(log, { version: VERSION, reports }), [log, reports]);
+  const qaShare = useMemo(() => {
+    if (!qa) return null;
+    return (): FixList => fixList(log.filter((e) => e.t >= qa.since), { version: VERSION });
+  }, [log, qa]);
 
   useEffect(() => {
     if (!status) return;
@@ -1413,6 +1425,7 @@ function App() {
     return (
       <MaskContext.Provider value={mask}>
       <NoteBase.Provider value={noteBase}>
+      <ShareContext.Provider value={share}>
       <div class="shell">
         <Rail
           page={page}
@@ -1439,6 +1452,7 @@ function App() {
               onMask={setMasked}
               onNavigate={setPage}
               qa={qaRun ? { done: qaRun.done, total: qaRun.total } : null}
+              share={share}
             />
           )}
           {page === 'qa' && (
@@ -1448,6 +1462,7 @@ function App() {
               onStart={() => setQa({ since: Date.now(), skipped: [] })}
               onStop={() => setQa(undefined)}
               onSkip={(id, skip) => qa && setQa({ ...qa, skipped: skip ? [...new Set([...qa.skipped, id])] : qa.skipped.filter((x) => x !== id) })}
+              share={qaShare}
             />
           )}
           {page === 'setup' &&
@@ -1487,6 +1502,7 @@ function App() {
         </main>
       </div>
       {extras}
+      </ShareContext.Provider>
       </NoteBase.Provider>
       </MaskContext.Provider>
     );

@@ -25,6 +25,7 @@ const FIX_SYNC = 'Fire sync-cart-v1 on every page load';
 const FIX_TWICE = 'Look for a duplicate listener or a second tag';
 const FIX_CUID = 'Send the CUID, with one CUID type across the section';
 const FIX_VIEWS = 'Check the scripts load once per page, and the context changes once per route';
+const FIX_NO_VIEW = 'Check that DY’s scripts run on this page and that it sets a context with a type: without them, DY counts no page view';
 const FIX_RELOAD = 'Find what loads the page again right after it loaded (a reload or a redirect in the page’s code), and let DY’s script run only on the page the visitor stays on';
 
 /** The same event again within this time is counted as sent twice. */
@@ -525,10 +526,17 @@ export function eventsReport(log: LogEntry[]): EventsReport {
           : burstText,
       ].filter(Boolean);
       const fixes = [reload ? FIX_RELOAD : '', tooMany ? FIX_VIEWS : burst ? FIX_BURST : ''].filter(Boolean);
+      // With active cookie consent, DY collects nothing for a visitor who hasn't consented, page views included.
+      const consents = notesOf(group.entries, 'consent').map((n) => (dataOf(n.data).value as { accepted?: unknown } | null)?.accepted);
+      const declined = consents.length > 0 && consents.includes(false);
       loadChecks.push(!uia.length && har && group === lastHar
         ? check('event.views', VIEWS, 'unknown', 'No uia page view on this page load, but it’s the last in the HAR, which may end before DY sent one.')
+        : !uia.length && declined && !consents.includes(true)
+        ? check('event.views', VIEWS, 'na', 'No page view, as expected: the page set DY.userActiveConsent to accepted: false, and DY collects nothing until the visitor consents.')
+        : !uia.length && declined
+        ? check('event.views', VIEWS, 'unknown', 'No page view. The visitor consented during this page load, after DY.userActiveConsent was accepted: false; DY may count its first page view on the next load.')
         : !uia.length
-        ? check('event.views', VIEWS, 'differs', 'No uia page view on this page load.', FIX_VIEWS)
+        ? check('event.views', VIEWS, 'differs', 'No uia page view on this page load.', FIX_NO_VIEW)
         : har && burst && !reload && !tooMany
           ? check('event.views', VIEWS, 'unknown', `${burstText.replace(', with no click between them', '')} A HAR doesn’t show clicks, so whether the visitor clicked between them isn’t known.`, FIX_BURST)
         : parts.length

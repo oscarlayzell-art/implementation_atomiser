@@ -172,6 +172,14 @@ try {
   await wait(200);
   const note = await panel.evaluate(() => window.copied.at(-1) ?? '');
   check(note.includes(`Read from: ${harName}, a HAR saved by Playwright`), `a copied note names the file (${note.split('\n').find((l) => l.startsWith('Read from')) ?? note.slice(0, 120)})`);
+  // Share reads the file too, and says so.
+  await openPage('Home');
+  await panel.locator('main .share-btn').first().click();
+  await panel.locator('.share-menu').getByRole('menuitem', { name: /^Copy for an AI assistant/ }).click();
+  await wait(300);
+  const brief = await panel.evaluate(() => window.copied.at(-1) ?? '');
+  check(brief.startsWith('# Dynamic Yield fixes for localhost\n') && brief.includes(`from ${harName}, a HAR saved by Playwright`) && brief.includes('(a recording of the live site) on '),
+    `Share on a file: the AI brief names the file (${brief.split('\n')[2]?.slice(0, 200)})`);
   text = await openPage('Log');
   check(text.includes(`${harName} · Implementation Atomiser ${version}`) && (await panel.getByRole('button', { name: 'Clear log' }).count()) === 0 && (await panel.getByRole('button', { name: 'Download log' }).count()) === 1,
     'Log: the file\'s entries, Copy and Download, no Clear');

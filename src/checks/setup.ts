@@ -261,6 +261,8 @@ export interface Adder {
   inline: boolean;
   /** The tag manager on the stack, such as "Google Tag Manager (GTM-ABC1234)". */
   manager: string | null;
+  /** The code that added it: "gtm.js from sgtm.example.com (line 1233)". Absent when no stack was kept. */
+  where?: string;
 }
 
 /** Tag managers, known by the URL of their script. */
@@ -274,7 +276,7 @@ const MANAGERS: Array<{ test: RegExp; name: string; id?: RegExp }> = [
 ];
 
 /** The tag manager anywhere on a stack, with its container ID when its URL names one. */
-function managerOn(stack: string[]): string | null {
+export function managerOn(stack: string[]): string | null {
   for (const frame of stack) {
     const url = frame.replace(/:\d+:\d+$/, '');
     const m = MANAGERS.find((x) => x.test.test(url));
@@ -294,7 +296,7 @@ function adderOf(inserted: unknown, pageUrl: string): Adder | null | undefined {
   const manager = managerOn(stack);
   // A tag manager's own code, or a script it ran (a custom HTML tag runs as an inline script).
   const label = !manager ? top : managerOn([stack[0]]) ? `by ${manager}` : `${top}, run by ${manager}`;
-  return { label, inline: !manager && top.startsWith('by an inline script'), manager };
+  return { label, inline: !manager && top.startsWith('by an inline script'), manager, where: top.replace(/^by /, '') };
 }
 
 /** Why scripts aren't plain tags, with files that share a reason said once: "a.js and b.js both run async, because …". */

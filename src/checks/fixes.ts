@@ -1,0 +1,497 @@
+// One fix list from every check, for the customer's team: the fixes in the order to do them, the
+// questions only they can answer, and what already works. The Share menu renders it three ways
+// (share.ts): the business review, a ticket per fix, and a brief for a coding assistant. Fixes
+// the pilot wrote up (fixes-catalogue.ts) merge their checks into one; every other check that
+// differs becomes a fix of its own, in the check's own words. Pure, so it's tested in Node.
+
+import { siteOf } from '../shared/site.ts';
+import type { LogEntry, PageGroup } from '../shared/log.ts';
+import { hostText, lifeLabel } from '../shared/text.ts';
+import type { EventRow } from './events.ts';
+import {
+  GROUP_OF_PAGE, OUTCOME_OF_PAGE, WORKING, serverCookieFix, serverQuestion, snippetFix, summaryText, valueFix,
+  type ServerCookieFacts, type SnippetFacts, type ValueFacts,
+} from './fixes-catalogue.ts';
+import { reportsOf, rowFindings, type FindingPage, type Reports } from './findings.ts';
+import { isKnownLoad, managerOn, notesOf, setByPage, setupReport, type SetupReport } from './setup.ts';
+import { dataOf, type Check } from './types.ts';
+
+export interface Code {
+  lang: string;
+  text: string;
+}
+
+export interface FixItem {
+  /** Stable: 'snippet', 'add-to-cart-value', 'dyid-server', or the check's own ID. */
+  id: string;
+  /** The checks it closes. */
+  checks: string[];
+  /** For a fix made from one check: that check's label, to find it from the check. */
+  checkLabel?: string;
+  page: FindingPage;
+  /** The business version's heading. */
+  group: string;
+  /** What fixing it gives, for the summary: "complete your basket data". */
+  outcome: string | null;
+  business: { title: string; why: string; seen: string; who: string; done: string; effort: string | null };
+  developer: {
+    title: string;
+    seen: string;
+    who: string;
+    effort: string | null;
+    why: string;
+    saw: string[];
+    evidence: Code | null;
+    sawAfter: string | null;
+    expects: string;
+    docs: { title: string; url: string } | null;
+    /** How to fix: paragraphs, each with code after it when it has some. */
+    fix: Array<{ text?: string; code?: Code }>;
+    watch: string[];
+    where: string;
+    /** DevTools lines, then the Atomiser's line. */
+    done: string[];
+  };
+  ai: {
+    title: string;
+    evidence: string[];
+    table: { head: string[]; rows: string[][] } | null;
+    evidenceCode: Code | null;
+    expected: string;
+    where: string;
+    change: Array<{ text?: string; code?: Code }>;
+    humanSteps: string[];
+    donts: string[];
+    acceptance: string[];
+  };
+}
+
+export interface FixQuestion {
+  id: string;
+  checks: string[];
+  title: string;
+  business: string;
+  developer: string[];
+  ai: string;
+  /** One line, for the JSON. */
+  ask: string;
+}
+
+export interface FixList {
+  /** The host checked: www.example.com. */
+  host: string | null;
+  sectionId: string | null;
+  region: 'EU' | 'US' | null;
+  tool: string;
+  from: number | null;
+  to: number | null;
+  loads: number;
+  /** "checkout.har, a HAR saved by Chrome", when it was read from a file. */
+  source: string | null;
+  summary: string;
+  working: string[];
+  fixes: FixItem[];
+  questions: FixQuestion[];
+  /** "Google Tag Manager", when one adds DY's scripts. */
+  tagManager: string | null;
+  /** Every page load, oldest first, for the report's appendix. */
+  pages: Array<{ t: number; path: string; type: string | null; received: string }>;
+  /** The visitor IDs at the end. Not masked: they aren't sensitive (decided 13 Dec 2026). */
+  ids: Array<{ name: string; value: string; domain: string; expiry: string; by: string | null }>;
+}
+
+export interface FixOptions {
+  version: string;
+  /** For clock times in the business and developer versions; the AI version is in UTC. */
+  timeZone?: string;
+  source?: string | null;
+  reports?: Reports;
+}
+
+const PAGE_NAME: Record<FindingPage, string> = {
+  setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls', identity: 'Identity', errors: 'Errors', recheck: 'Re-check',
+};
+const PAGE_ORDER: FindingPage[] = ['setup', 'context', 'events', 'api', 'identity', 'errors'];
+const TYPE_NAME: Record<string, string> = { HOMEPAGE: 'home', CATEGORY: 'category', PRODUCT: 'product', CART: 'cart' };
+
+export function clockText(t: number, timeZone?: string): string {
+  return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone }).format(t);
+}
+
+function pathOfUrl(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url.split(/[?#]/)[0];
+  }
+}
+
+/** Top-level keys one per line, values compact: how the pilot shows an event's props. */
+export function prettyTop(v: unknown): string {
+  const o = dataOf(v);
+  const keys = Object.keys(o);
+  if (!keys.length) return JSON.stringify(v);
+  const spaced = (x: unknown) => JSON.stringify(x).replace(/,(?=["{[\d-]|true|false|null)/g, ', ').replace(/":/g, '": ').replace(/\{"/g, '{ "').replace(/\}/g, ' }').replace(/\{ \}/g, '{}');
+  return `{\n${keys.map((k, i) => `  ${JSON.stringify(k)}: ${spaced(o[k])}${i < keys.length - 1 ? ',' : ''}`).join('\n')}\n}`;
+}
+
+/** A context as JSON with type, data and lng first, as DY's docs write it. */
+function ctxJson(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  const o = dataOf(v);
+  const ordered: Record<string, unknown> = {};
+  for (const k of ['type', 'data', 'lng']) if (k in o) ordered[k] = o[k];
+  for (const k of Object.keys(o)) if (!(k in ordered)) ordered[k] = o[k];
+  try {
+    return JSON.stringify(Object.keys(o).length ? ordered : v);
+  } catch {
+    return null;
+  }
+}
+
+function propsOf(row: EventRow): Record<string, unknown> | null {
+  const v = dataOf(row.entry?.body?.value);
+  const raw = v.props ?? dataOf(row.entry?.params).props;
+  if (typeof raw === 'string') {
+    try {
+      return dataOf(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+  }
+  return raw && typeof raw === 'object' ? dataOf(raw) : null;
+}
+
+function money(n: string | null, currency: string | null): string | null {
+  if (!n || !currency) return null;
+  try {
+    return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(Number(n));
+  } catch {
+    return `${n} ${currency}`;
+  }
+}
+
+interface Occurrence {
+  page: FindingPage;
+  check: Check;
+  path: string | null;
+}
+
+/** Every differing check, with the page load it was seen on, oldest first. */
+function occurrences(r: Reports, setups: Array<{ group: PageGroup; report: SetupReport }>): Occurrence[] {
+  const out: Occurrence[] = [];
+  for (const { group, report } of setups) for (const c of report.checks) out.push({ page: 'setup', check: c, path: group.page ? pathOfUrl(group.page.url) : null });
+  for (const c of [...r.context.timing, ...r.context.format, ...r.context.signals]) out.push({ page: 'context', check: c, path: r.context.url ? pathOfUrl(r.context.url) : null });
+  for (const c of r.events.checks) out.push({ page: 'events', check: c, path: null });
+  for (const g of [...r.events.groups].reverse()) {
+    for (const c of g.checks) out.push({ page: 'events', check: c, path: g.path });
+    for (const row of g.rows) for (const c of rowFindings(row)) out.push({ page: 'events', check: c, path: g.path });
+  }
+  for (const c of r.api.checks) out.push({ page: 'api', check: c, path: null });
+  for (const l of r.api.loads) for (const c of l.checks) out.push({ page: 'api', check: c, path: l.group.page ? pathOfUrl(l.group.page.url) : null });
+  if (r.api.device) out.push({ page: 'api', check: r.api.device, path: null });
+  for (const c of [...r.identity.checks, ...r.identity.consent.checks]) out.push({ page: 'identity', check: c, path: null });
+  for (const c of r.errors.checks) out.push({ page: 'errors', check: c, path: null });
+  return out;
+}
+
+function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixItem {
+  const c = same[0].check;
+  const paths = [...new Set(same.map((o) => o.path).filter((p): p is string => !!p))];
+  const n = same.length;
+  const perLoad = same.every((o) => o.path);
+  const seenDev = page === 'setup' ? `Seen on ${n} of ${loads} page loads` : perLoad ? `Seen on ${n} page ${n === 1 ? 'load' : 'loads'}` : n > 1 ? `Seen ${n} times` : 'Seen once';
+  const seenBiz = page === 'setup' && n === loads ? `Seen on every page (${n} of ${loads} loads)` : perLoad ? `Seen on ${n} page ${n === 1 ? 'load' : 'loads'}` : n > 1 ? `Seen ${n} times on this visit` : 'Seen on this visit';
+  // The Identity table's rows are about _dyid_server without saying so: a ticket has to.
+  const subject = page === 'identity' && !['identity.present', 'identity.match'].includes(c.id) && !c.id.startsWith('consent.') ? '_dyid_server' : null;
+  // DY expects the site's server to write _dyid_server, so its fixes are the back end's.
+  const server = page === 'api' || !!subject;
+  const label = subject ? `${subject}: ${c.label}` : c.label;
+  // A table cell's detail can be one word ("No"): out of its table it needs its label.
+  const stop = (t: string) => (/[.!?]$/.test(t) ? t : `${t}.`);
+  const said = (d: string) => stop(d.split(/\s+/).length <= 3 ? `${c.label}: ${d.replace(/\.$/, '')}${subject ? ` (${subject})` : ''}` : d);
+  const details = [...new Set(same.map((o) => said(o.check.detail)))];
+  const saw = [details[0], ...(details.length > 1 ? [`${details.length - 1} more like it.`] : [])];
+  if (paths.length) saw.push(`Pages: ${paths.slice(0, 5).map((p) => `\`${p}\``).join(', ')}${paths.length > 5 ? ` and ${paths.length - 5} more` : ''}.`);
+  const done = `Atomiser: ${PAGE_NAME[page]} › "${c.label}" is OK.`;
+  // A next step can run long ("Add what DY lists to the policy: https://…"): the title is its first clause or sentence, the steps have all of it.
+  const lead = c.fix?.split(': ')[0].split('. ')[0];
+  const fixTitle = lead && subject ? `${lead} (${subject})` : lead;
+  return {
+    id: c.id,
+    checks: [c.id],
+    checkLabel: c.label,
+    page,
+    group: GROUP_OF_PAGE[page] ?? 'Other',
+    outcome: OUTCOME_OF_PAGE[page] ?? null,
+    business: {
+      title: label,
+      // A one-word detail says little to a business reader: the next step says more.
+      why: c.detail.split(/\s+/).length <= 3 && c.fix ? stop(c.fix) : details[0],
+      seen: seenBiz,
+      who: server ? 'Fixed by your back-end developers' : 'Fixed by your web developers',
+      done: `the Atomiser shows "${c.label}" as OK.`,
+      effort: null,
+    },
+    developer: {
+      title: fixTitle ?? label,
+      seen: seenDev,
+      who: server ? 'Back-end developers' : 'Web developers',
+      effort: null,
+      why: '',
+      saw,
+      evidence: null,
+      sawAfter: null,
+      expects: `${label}.`,
+      docs: null,
+      fix: c.fix ? [{ text: stop(c.fix) }] : [],
+      watch: [],
+      where: '',
+      done: [done],
+    },
+    ai: {
+      title: fixTitle ?? label,
+      evidence: saw,
+      table: null,
+      evidenceCode: null,
+      expected: `${label}.`,
+      where: '',
+      change: c.fix ? [{ text: stop(c.fix) }] : [],
+      humanSteps: [],
+      donts: [],
+      acceptance: [`The Atomiser's check "${c.label}" (${c.id}) is OK.`],
+    },
+  };
+}
+
+export function fixList(log: LogEntry[], opts: FixOptions): FixList {
+  const r = opts.reports ?? reportsOf(log);
+  const tz = opts.timeZone;
+  const groups = [...r.groups].filter((g) => g.page && isKnownLoad(g));
+  const setups = groups.map((g) => ({ group: g, report: setupReport(g) }));
+  const withScripts = setups.filter((s) => s.report.scripts.length);
+  const firstUrl = groups[0]?.page?.url ?? null;
+  const host = firstUrl ? hostText(firstUrl) : null;
+  const sectionId = setups.find((s) => s.report.sectionId)?.report.sectionId ?? null;
+  const region = setups.find((s) => s.report.region)?.report.region ?? null;
+  const times = log.map((e) => e.t).filter((t) => Number.isFinite(t));
+  const all = occurrences(r, setups);
+  const differs = all.filter((o) => o.check.status === 'differs');
+  const absorbed = new Set<Occurrence>();
+  const fixes: FixItem[] = [];
+  const has = (id: string) => differs.some((o) => o.check.id === id);
+  let tagManager: { name: string; container: string | null } | null = null;
+
+  // ---- Fix 1: the snippet, when a script such as a tag manager added it --------------------------
+  const ownDiffers = setups.filter((s) => s.report.checks.some((c) => c.id === 'setup.own-code' && c.status === 'differs'));
+  if (ownDiffers.length) {
+    const scripts = ownDiffers.flatMap((s) => s.report.scripts);
+    const adder = scripts.map((s) => s.copies.find((c) => c && !c.inline)).find((a) => a) ?? null;
+    const m = adder?.manager ? /^(.*?)(?: \(([^)]+)\))?$/.exec(adder.manager) : null;
+    const managerName = m?.[1] ?? 'another script';
+    const container = m?.[2] ?? null;
+    if (m) tagManager = { name: managerName, container };
+    const loose = [...new Set(scripts.flatMap((s) => (s.attrs.length ? s.attrs : s.runsAsync ? ['async'] : [])))];
+    const contexts = new Map<string, string | null>();
+    let contextByManager = false;
+    for (const g of groups) {
+      const path = pathOfUrl(g.page!.url);
+      const notes = notesOf(g.entries, 'context').filter(setByPage);
+      const last = notes.at(-1);
+      let json: string | null = null;
+      json = last ? ctxJson(dataOf(last.data).value) : null;
+      if (!contexts.has(path) || json) contexts.set(path, json);
+      for (const n of notes) {
+        const by = dataOf(n.data).by;
+        if (adder?.manager && Array.isArray(by) && managerOn(by.map(String)) === adder.manager) contextByManager = true;
+      }
+    }
+    const cartSku = [...r.events.groups].reverse().filter((g) => g.type === 'CART')
+      .flatMap((g) => g.rows.flatMap((row) => row.props.filter((p) => p.key === 'data' && p.status === 'differs')))
+      .map((p) => /strings: ([^\s.,]+)/.exec(p.check)?.[1] ?? null).find((x) => x) ?? null;
+    const preconnect = ownDiffers.flatMap((s) => s.report.checks).find((c) => c.id === 'setup.preconnect' && c.status === 'differs');
+    const facts: SnippetFacts = {
+      managerName,
+      container,
+      where: adder?.where ?? null,
+      loose,
+      loads: ownDiffers.length,
+      of: withScripts.length,
+      pages: ownDiffers.map((s) => pathOfUrl(s.group.page!.url)),
+      contextByManager,
+      contexts: [...contexts].map(([path, json]) => ({ path, json })).slice(0, 8),
+      skuNumber: cartSku,
+      sectionId,
+      region,
+      preconnectNote: preconnect ? `${preconnect.detail}` : null,
+    };
+    // The cart's SKU as a number is the snippet's watch-out, not a fix of its own: on the cart's page
+    // view (Events) and, when the cart is the page in view, in its context (Context).
+    const skuChecks = new Set<string>();
+    for (const o of differs) {
+      if (o.page === 'setup' && (o.check.id === 'setup.own-code' || o.check.id === 'setup.plain')) absorbed.add(o);
+      const sku = (o.page === 'events' && o.check.id === 'event.data') || (o.page === 'context' && o.check.id === 'context.data');
+      if (cartSku && sku && `${o.check.detail} ${o.check.fix ?? ''}`.includes(cartSku)) {
+        absorbed.add(o);
+        skuChecks.add(o.check.id);
+      }
+    }
+    const checks = ['setup.own-code', ...(has('setup.plain') ? ['setup.plain'] : []), ...skuChecks];
+    fixes.push({ ...snippetFix(facts, checks), page: 'setup' });
+  }
+
+  // ---- Fix 2: Add to Cart's value ---------------------------------------------------------------
+  const carts: Array<{ row: EventRow; path: string }> = [];
+  for (const g of [...r.events.groups].reverse()) for (const row of g.rows) if (row.dyType === 'add-to-cart-v1' || row.name === 'Add to Cart') carts.push({ row, path: g.path });
+  const noValue = carts.filter((x) => x.row.props.some((p) => p.key === 'value' && p.status === 'differs'));
+  if (noValue.length) {
+    const { row, path } = noValue[0];
+    const prop = row.props.find((p) => p.key === 'value')!;
+    const nums = /([\d.]+) × ([\d.]+) = ([\d.]+)/.exec(`${prop.check} ${prop.fix ?? ''}`);
+    const props = propsOf(row);
+    const currency = typeof props?.currency === 'string' ? props.currency : null;
+    const expected = nums?.[3] ?? /here ([\d.]+)/.exec(prop.fix ?? '')?.[1] ?? null;
+    const facts: ValueFacts = {
+      at: clockText(row.t, tz),
+      atUtc: `${clockText(row.t, 'UTC')} UTC`,
+      path,
+      props: props ? prettyTop(props) : null,
+      sent: prop.sent,
+      price: nums?.[1] ?? null,
+      quantity: nums?.[2] ?? (typeof props?.quantity === 'number' ? String(props.quantity) : null),
+      expected,
+      currency,
+      productId: typeof props?.productId === 'string' ? props.productId : null,
+      count: noValue.length,
+      of: carts.length,
+      money: money(expected, currency),
+    };
+    fixes.push({ ...valueFix(facts), page: 'events' });
+    for (const o of differs) if (o.page === 'events' && o.check.id === 'event.value' && /^Add to Cart: value$/.test(o.check.label)) absorbed.add(o);
+  }
+
+  // ---- Fix 3: _dyid_server from the server ------------------------------------------------------
+  if (has('identity.server')) {
+    const id = r.identity;
+    const set = id.serverSets.find((s) => s.name === '_dyid_server' && s.how === 'script' && !s.byDy && !s.deleted) ?? null;
+    const writer = set?.by.replace(/^by /, '') ?? id.dyidServerBy?.replace(/^(written )?by /, '') ?? null;
+    const cookieHost = id.dyidServer?.domain ?? host ?? '';
+    const every = /(\d+) of (\d+)/.exec(id.checks.find((c) => c.id === 'identity.every-load')?.detail ?? '');
+    const setLoads = every ? Number(every[1]) : new Set(id.serverSets.filter((s) => s.name === '_dyid_server' && !s.deleted).map((s) => s.load)).size;
+    const optOut = differs.find((o) => o.check.id === 'identity.opt-out')?.check.detail ?? null;
+    const ok = (cid: string) => id.checks.find((c) => c.id === cid && c.status === 'ok');
+    const right = [
+      ok('identity.match') ? 'it matches _dyid' : null,
+      ok('identity.secure') ? 'is Secure' : null,
+      ok('identity.expiry') ? `runs for ${ok('identity.expiry')!.detail}` : null,
+      ok('identity.every-load') ? `was set on ${ok('identity.every-load')!.detail}` : null,
+    ].filter((x): x is string => !!x);
+    const serverAt = /at \+([\d,]+) ms/.exec(differs.find((o) => o.check.id === 'identity.server')?.check.detail ?? '');
+    const facts: ServerCookieFacts = {
+      writer,
+      writerOutside: !!writer && (/ from /.test(writer) || /gtm\.js|gtag|utag|launch-|tiqcdn|adobedtm/i.test(writer)),
+      at: serverAt ? Number(serverAt[1].replace(/,/g, '')) : set?.at ?? null,
+      hostOnly: !!id.dyidServer && !id.dyidServer.domain.startsWith('.'),
+      host: cookieHost.replace(/^\./, ''),
+      root: siteOf(cookieHost.replace(/^\./, '') || 'example.com'),
+      maxAge: set?.maxAge ?? null,
+      setLoads,
+      ofLoads: every ? Number(every[2]) : setLoads,
+      right,
+      optOut: optOut ? `${optOut.charAt(0).toUpperCase()}${optOut.slice(1)}${/[.]$/.test(optOut) ? '' : '.'}` : null,
+      // The tag manager that adds DY's scripts also writes the cookie when its script is the writer.
+      container: writer && tagManager?.container && /gtm\.js/.test(writer) && /Google Tag Manager/.test(tagManager.name) ? tagManager.container : null,
+      scope: has('identity.scope'),
+      consent: has('identity.opt-out'),
+    };
+    const checks = ['identity.server', ...(facts.scope ? ['identity.scope'] : []), ...(facts.consent ? ['identity.opt-out'] : [])];
+    fixes.push({ ...serverCookieFix(facts, checks), page: 'identity' });
+    for (const o of differs) if (o.page === 'identity' && checks.includes(o.check.id)) absorbed.add(o);
+  }
+
+  // ---- Every other check that differs: a fix of its own --------------------------------------------
+  const byKey = new Map<string, Occurrence[]>();
+  for (const o of differs) {
+    if (absorbed.has(o)) continue;
+    const key = `${o.page}:${o.check.id}:${o.check.label}`;
+    byKey.set(key, [...(byKey.get(key) ?? []), o]);
+  }
+  for (const same of byKey.values()) fixes.push(genericFix(same[0].page, same, withScripts.length || groups.length));
+  fixes.sort((a, b) => PAGE_ORDER.indexOf(a.page) - PAGE_ORDER.indexOf(b.page));
+
+  // ---- Questions only the customer's team can answer ------------------------------------------------
+  const questions: FixQuestion[] = [];
+  const unknownApi = all.filter((o) => o.page === 'api' && (o.check.id === 'api.server' || o.check.id === 'api.clicks') && o.check.status === 'unknown');
+  if (r.api.server.length && unknownApi.length) {
+    const clicks = unknownApi.map((o) => /(\d+) clicks/.exec(o.check.detail)?.[1]).find((x) => x);
+    const answer = r.api.server.flatMap((s) => s.answers)[0] ?? null;
+    questions.push(serverQuestion({
+      decisions: r.api.server.length,
+      products: r.api.server.reduce((n, s) => n + s.slots.length, 0),
+      endpoint: answer ? pathOfUrl(answer) : null,
+      clicks: clicks ? Number(clicks) : null,
+    }, [...new Set(unknownApi.map((o) => o.check.id))]));
+  }
+
+  // ---- What works ---------------------------------------------------------------------------------
+  const working: string[] = [];
+  const allOk = (id: string, of = withScripts) => of.length > 0 && of.every((s) => s.report.checks.some((c) => c.id === id && c.status === 'ok'));
+  // "On every page" only when every page load had DY's scripts.
+  const installed = withScripts.length === groups.length && allOk('setup.found') && allOk('setup.loaded');
+  if (installed) working.push(WORKING.loaded(withScripts.length));
+  const typesOk: string[] = [];
+  for (const type of Object.keys(TYPE_NAME)) {
+    const loads = setups.filter((s) => notesOf(s.group.entries, 'context').filter(setByPage).some((n) => dataOf(dataOf(n.data).value).type === type));
+    if (!loads.length || !allOk('setup.context-first', loads)) continue;
+    const badView = r.events.groups.some((g) => g.type === type && g.rows.some((row) => row.props.some((p) => ['type', 'data'].includes(p.key) && p.status === 'differs')));
+    if (!badView) typesOk.push(TYPE_NAME[type]);
+  }
+  if (typesOk.length) working.push(WORKING.types(typesOk));
+  const consent = r.identity.consent.checks;
+  if (consent.some((c) => c.id === 'consent.timing' && c.status === 'ok') && consent.some((c) => c.id === 'consent.wait' && c.status === 'ok')) working.push(WORKING.consent);
+  const basketOk = carts.length > 0 && carts.every((x) => ['productId', 'quantity', 'currency'].every((k) => x.row.props.some((p) => p.key === k && p.status === 'ok')));
+  if (basketOk) working.push(WORKING.basket);
+
+  const installedText = installed ? `DY is installed on every page${typesOk.length ? `, and your ${typesOk.length >= 4 ? 'pages' : `${typesOk.length > 1 ? `${typesOk.slice(0, -1).join(', ')} and ${typesOk.at(-1)}` : typesOk[0]} pages`} tell DY what they are` : ''}.` : null;
+  const outcomes = [...new Set(fixes.map((f) => f.outcome).filter((o): o is string => !!o))];
+
+  const pages = groups.map((g) => {
+    const t = g.page!.t;
+    const ctx = notesOf(g.entries, 'context').filter(setByPage).map((n) => dataOf(dataOf(n.data).value).type).filter((x): x is string => typeof x === 'string');
+    const rows = r.events.groups.filter((e) => e.load === t).flatMap((e) => e.rows.map((row) => row.label ?? row.name));
+    const received = [...new Set(rows)];
+    return { t, path: pathOfUrl(g.page!.url), type: ctx.at(-1) ?? null, received: received.length ? received.join(', ') : 'nothing' };
+  });
+  const now = times.length ? Math.max(...times) : 0;
+  const ids = [r.identity.dyid ? { c: r.identity.dyid, by: r.identity.dyidBy } : null, r.identity.dyidServer ? { c: r.identity.dyidServer, by: r.identity.dyidServerBy } : null]
+    .filter((x): x is NonNullable<typeof x> => !!x)
+    .map(({ c, by }) => ({ name: c.name, value: c.value, domain: c.domain, expiry: c.expires ? lifeLabel(c.expires - now) : 'session', by: by?.replace(/^(written |set )?by /, '') ?? null }));
+
+  return {
+    host,
+    sectionId,
+    region,
+    tool: `Implementation Atomiser ${opts.version}`,
+    from: times.length ? Math.min(...times) : null,
+    to: times.length ? Math.max(...times) : null,
+    loads: groups.length,
+    source: opts.source ?? null,
+    summary: summaryText(installedText, outcomes, fixes.length, questions.length),
+    working,
+    fixes,
+    questions,
+    tagManager: tagManager?.name ?? null,
+    pages,
+    ids,
+  };
+}
+
+/** The fix that closes a check, for a finding's Copy as ticket. */
+export function fixForCheck(list: FixList, check: Pick<Check, 'id' | 'label'>): FixItem | null {
+  const named = list.fixes.filter((f) => f.checks.includes(check.id));
+  // A merged fix (the snippet, _dyid_server) closes the check wherever it shows.
+  const merged = named.find((f) => f.id !== check.id);
+  if (merged) return merged;
+  // One check can give several fixes, one per event: an event's row shows the label without the event's name.
+  return named.find((f) => f.checkLabel === check.label) ?? named.find((f) => f.checkLabel?.endsWith(`: ${check.label}`)) ?? (named.length === 1 ? named[0] : null);
+}

@@ -233,7 +233,12 @@ try {
     Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'visible', configurable: true });
     Object.defineProperty(Document.prototype, 'hidden', { get: () => false, configurable: true });
     window.copied = [];
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => void window.copied.push(t) }, configurable: true });
+    // Copy for email writes rich text and plain text: the plain text is kept with the rest, the HTML beside it.
+    const write = async (items) => {
+      window.copiedHtml = await (await items[0].getType('text/html')).text();
+      window.copied.push(await (await items[0].getType('text/plain')).text());
+    };
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => void window.copied.push(t), write }, configurable: true });
   });
   await panel.setViewportSize({ width: 440, height: 1100 });
   await panel.goto(`chrome-extension://${extId}/panel.html`);
@@ -722,13 +727,51 @@ try {
   const steps2 = await qaSteps();
   check(stepState(steps2, 'Login or signup') === 'na' && (await qaMark()) === '3/7' && (await panel.locator('.page-header .capsule').first().innerText().catch(() => '')).includes('3 of 7'),
     `QA: a skipped step leaves the count (${await qaMark()})`);
-  await panel.getByRole('button', { name: 'Copy the checklist' }).click();
-  await wait(200);
+  // Share: the checklist as plain text, as before; then the fix list for the site's team.
+  const share = async (item) => {
+    await panel.locator('main .share-btn').first().click();
+    await panel.locator('.share-menu').getByRole('menuitem', { name: item }).click();
+    await wait(300);
+  };
+  await share(/^Copy the checklist as plain text/);
   const checklist = await lastCopied();
   check(/^Go-live QA on localhost, started \d{1,2} \w{3} \d{4}, \d\d:\d\d:\d\d: 3 of 7 steps seen pass\n/.test(checklist) && checklist.includes('\n✓ Product: Add to Cart: ') && checklist.includes('\n✓ Confirmation: Purchase: ')
     && checklist.includes('\n✕ Identity: ') && /\n {4}Secure: .+Next step: /.test(checklist) && checklist.includes('\n– Login or signup: Skipped') && checklist.includes('\n○ Home: '),
     `QA: the checklist copies every step (${checklist.replace(/\n/g, ' ⏎ ').slice(0, 400)})`);
   await shots('qa');
+  // Share's outputs for this journey: _dyid_server without Secure is a fix, and the server's Choose a question.
+  await share(/^Copy fixes as tickets/);
+  const tickets = await lastCopied();
+  check(tickets.startsWith('# DY implementation fixes: localhost\n') && tickets.includes('\n## [DY] Add Secure to the Set-Cookie header (_dyid_server)\n')
+    && /\nFix \d of \d · Closes identity\.secure · /.test(tickets) && tickets.includes('\n## Question before any change to server calls\n') && tickets.includes(`Implementation Atomiser ${manifest.version}`),
+    `Share: Copy fixes as tickets gives one ticket per fix, then the question (${tickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
+  await share(/^Copy for email/);
+  const emailPlain = await lastCopied();
+  const emailRich = await panel.evaluate(() => window.copiedHtml ?? '');
+  check(emailPlain.startsWith('Dynamic Yield implementation review: localhost\n') && emailPlain.includes('\nWHAT TO FIX\n') && emailPlain.includes('\nQUESTION FOR YOUR TEAM\n')
+    && emailRich.includes('Dynamic Yield implementation review: localhost') && !emailRich.includes('<style'),
+    `Share: Copy for email puts the review on the clipboard as rich and plain text (${emailPlain.split('\n').slice(0, 4).join(' ⏎ ')})`);
+  await share(/^Copy for an AI assistant/);
+  const brief = await lastCopied();
+  check(brief.startsWith('# Dynamic Yield fixes for localhost\n') && brief.includes('\n## DY rules that apply to every task\n') && brief.includes('```json\n'),
+    `Share: Copy for an AI assistant gives the brief with its JSON (${brief.split('\n')[2]?.slice(0, 160)})`);
+  const [download] = await Promise.all([panel.waitForEvent('download', { timeout: 5000 }).catch(() => null), share(/^Download report/)]);
+  const reportPath = download ? await download.path().catch(() => null) : null;
+  const report = reportPath ? readFileSync(reportPath, 'utf8') : '';
+  check(/^dy-review-localhost-\d{4}-\d\d-\d\d\.html$/.test(download?.suggestedFilename() ?? '') && /^<!doctype html>/i.test(report) && report.includes('Details for your developers'),
+    `Share: Download report saves one HTML file (${download?.suggestedFilename() ?? 'no download'}, ${report.length} bytes)`);
+  const status = (await panel.locator('.share-status').innerText().catch(() => '')).trim();
+  check(status.startsWith('Saved dy-review-localhost-'), `Share: says what it did (${status})`);
+  // A finding's own ticket, from the Identity step.
+  await panel.locator('.qa-step', { hasText: 'Identity' }).locator('.check', { hasText: 'Secure' }).getByRole('button', { name: /^Copy as ticket/ }).click();
+  await wait(200);
+  const ticket = await lastCopied();
+  check(ticket.startsWith('## [DY] Add Secure to the Set-Cookie header (_dyid_server)\n') && !ticket.includes('## Question'), `Copy as ticket: the finding's own fix (${ticket.split('\n').slice(0, 3).join(' ⏎ ')})`);
+  await panel.locator('main .share-btn').first().click();
+  await panel.locator('.share-add-note').click();
+  await panel.locator('.share-note textarea').fill('Here is what we found on the go-live check.');
+  await shots('qa-share');
+  await panel.keyboard.press('Escape');
 
   // A page whose Content Security Policy leaves out DY's API host: its Choose is blocked.
   await shop.click('#gloves');
@@ -754,6 +797,15 @@ try {
   await openPage('Home');
   const broken = (await panel.locator('.answers .answer', { hasText: 'Is anything broken?' }).innerText()).replace(/\s+/g, ' ');
   check(broken.includes('1 DY request failed') && broken.includes('Choose: blocked by the page\u2019s Content Security Policy'), `Home: the blocked request is what's broken (${broken})`);
+  // Share on Home: everything in the tab, so the blocked Choose's policy is a fix too.
+  await share(/^Copy fixes as tickets/);
+  const homeTickets = await lastCopied();
+  const homeTitles = homeTickets.split('\n').filter((x) => x.startsWith('## '));
+  check(homeTickets.startsWith('# DY implementation fixes: localhost\n') && homeTitles.includes('## [DY] Add Secure to the Set-Cookie header (_dyid_server)') && homeTitles.some((x) => /Content Security Policy|policy/.test(x)),
+    `Share on Home: the tab's fixes, the page's policy among them (${homeTitles.join(' | ')})`);
+  await panel.locator('main .share-btn').first().click();
+  await shots('home-share');
+  await panel.keyboard.press('Escape');
 
   // The dots and the toolbar count agree; ending the journey puts QA back as it was.
   const dots2 = await dots();

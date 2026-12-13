@@ -7,7 +7,9 @@ import type { CheckStatus } from '../checks/types.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { formatMs } from '../shared/text.ts';
 import { stampOf } from '../checks/notes.ts';
+import type { FixList } from '../checks/fixes.ts';
 import { ExternalIcon, FileIcon, Led, MaskButton, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
+import { ShareMenu } from './share-menu.tsx';
 import { pathOf } from './view.ts';
 
 const LED: Record<CheckStatus, LedKind> = { ok: 'ok', differs: 'differs', unknown: 'none', na: 'none' };
@@ -87,6 +89,8 @@ export function DashboardPage(props: {
   onMask: (on: boolean) => void;
   onNavigate: (page: PageId) => void;
   qa: QaSummary | null;
+  /** The fix list for everything in the log, for Share. */
+  share: (() => FixList) | null;
 }) {
   const { d, now } = props;
   const mask = useMask();
@@ -189,8 +193,10 @@ export function DashboardPage(props: {
       )}
 
       <section class="block answers" aria-label="At a glance">
-        <div class="block-head">
+        <div class="block-head block-head--share">
           <h2>At a glance</h2>
+          {/* Beside the answers rather than in the header, where the site's name needs the room. */}
+          {props.share && d.sectionId && <ShareMenu list={props.share} />}
         </div>
         {d.answers.map((a) => (
           <AnswerCard key={a.id} a={a} onOpen={() => props.onNavigate(a.page)} />

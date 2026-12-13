@@ -5,7 +5,10 @@ A Chrome side panel for Dynamic Yield TAMs that shows how DY runs on a customer 
 This is phase 2. Since 0.6.0, **Open** reads a customer's HAR (or a log the Atomiser saved) in
 the panel, so every page reads a site you can't browse yourself, and from 0.6.3 the panel offers a
 one-page guide that tells the site's developers how to record one; see
-[Opening a HAR or a saved log](#opening-a-har-or-a-saved-log). It comes on top of milestone 5:
+[Opening a HAR or a saved log](#opening-a-har-or-a-saved-log). From 0.6.6, **Share** on Go-live
+QA and Home hands the results to the site's team as an email, tickets, a report or a brief for
+their AI coding assistant; see [Sharing results with the site's team](#sharing-results-with-the-sites-team).
+It comes on top of milestone 5:
 **Re-check**, which records your browsing on a site, replays it later in a
 window of its own (a quick check of pages, or a full check with Add to Cart and the site's test
 login) and shows only what changed since the good run; with **New visitor**, which clears the
@@ -415,6 +418,38 @@ A log the Atomiser saved (**Download log**) opens the same way and reads as it d
 **Download log** on a file's Log page saves it in the Atomiser's own format (with the file it came
 from), which is smaller than the HAR and easier to hand to other tools. Files up to 200 MB open;
 the file stays in the panel only, never stored, and closing the panel drops it.
+
+## Sharing results with the site's team
+
+**Share** (top right of Go-live QA, and beside the site's name on Home) turns what differs into a
+fix list for the site's team. There are no integrations, so everything goes by clipboard or file:
+
+- **Copy for email**: the review for the site's team (summary, what's working, the fixes grouped
+  by what they give, questions, next steps), as rich text for Outlook, Gmail or Google Docs, with a
+  plain-text copy beside it.
+- **Copy fixes as tickets**: Markdown, one ticket per fix in the order to do them (why it matters,
+  what was seen, what DY expects, how to fix with example code, where to look, done when), then
+  the questions. For Jira Cloud, GitHub or Linear. Each finding that differs also has **Copy as
+  ticket**, beside Copy note, for its own ticket.
+- **Download report**: the same review as one HTML file, with each fix's developer details and
+  the pages visited and visitor IDs at the end. It opens in any browser and prints to PDF.
+- **Copy for an AI assistant**: Markdown for the developers' coding assistant (their job, DY's
+  rules, one task per fix with acceptance criteria, open questions and a JSON block), also as a
+  `.md` or `.json` download.
+- **Copy as plain text**: on QA, the checklist as before.
+
+**Add a note for their team** puts your note at the top of the email and the report. On QA the
+list covers the journey since it started; on Home, everything in the tab or the file. DY's IDs,
+such as `_dyid`, are shared as they are (masking is for screen sharing only); the test login
+never is. Times are in your time zone, except in the AI brief, which uses UTC.
+
+The fix list (`src/checks/fixes.ts`) is built from the checks: a group of checks with one cause
+becomes one fix only when its lead check differs (the snippet: Setup's "In the page's HTML";
+`_dyid_server`: Identity's "Set by the server"), the rest one fix each, merged across page loads.
+Lines that depend on the log (the context set by the same tag manager, a host-only cookie to
+expire, the cart SKU sent as a number) print only when the log shows them. The wording of the
+pilot fixes (the snippet, the Add to Cart value, `_dyid_server`, and the question about server
+calls) is in `src/checks/fixes-catalogue.ts`; other checks use their own detail and next step.
 
 ## What it reads, and where that goes
 

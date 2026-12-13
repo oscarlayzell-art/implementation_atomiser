@@ -189,6 +189,17 @@ test('page views: one per page load and context, none missing', () => {
   const none = eventsReport(productLoad([], { views: [] }));
   assert.equal(none.groups[0].checks.find((c) => c.id === 'event.views')?.detail, 'No uia page view on this page load.');
 
+  // Before the visitor consents, DY collects nothing: no page view is expected.
+  const declined = eventsReport(productLoad([], { views: [], consentValue: { accepted: false } })).groups[0].checks.find((c) => c.id === 'event.views');
+  assert.equal(declined?.status, 'na');
+  assert.match(declined?.detail ?? '', /^No page view, as expected: the page set DY\.userActiveConsent to accepted: false/);
+  // Consent given during the load: whether DY counts that page isn't known.
+  const consented = eventsReport(productLoad([], {
+    views: [], consentValue: { accepted: false },
+    extra: [(t0) => note(t0 + 4000, 'consent', { value: { accepted: true }, by: [`${SITE}/p/sku-1:9:1`], script: { src: null, inHead: false } }, `${SITE}/p/sku-1`)],
+  })).groups[0].checks.find((c) => c.id === 'event.views');
+  assert.equal(consented?.status, 'unknown');
+
   // A page request Chrome replaced before it loaded has no watcher and no page views: not a load.
   const replaced = eventsReport([page(T0 - 100, `${SITE}/p/sku-1`), ...productLoad([])]);
   assert.equal(replaced.groups.length, 1);

@@ -4,6 +4,8 @@
 import { createContext, type ComponentChildren } from 'preact';
 import { useContext, useEffect, useState } from 'preact/hooks';
 import { noteText, type Evidence, type NoteContext } from '../checks/notes.ts';
+import { fixForCheck, type FixList } from '../checks/fixes.ts';
+import { ticketMarkdown } from '../checks/share.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
 import type { FileSummary } from '../shared/har.ts';
 import type { LogEntry } from '../shared/log.ts';
@@ -29,6 +31,9 @@ export interface OpenedFile {
 
 /** The file open in the panel, or null while it follows the tab. */
 export const FileContext = createContext<OpenedFile | null>(null);
+
+/** The fix list for Share and a finding's Copy as ticket, built on the click. */
+export const ShareContext = createContext<(() => FixList) | null>(null);
 export const useFile = (): OpenedFile | null => useContext(FileContext);
 
 /** Where the pages' counts come from, in a few words: "watched", or "in this HAR". */
@@ -148,7 +153,7 @@ export function MaskButton(props: { on: boolean; onToggle: (on: boolean) => void
   );
 }
 
-async function writeClipboard(text: string): Promise<boolean> {
+export async function writeClipboard(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
@@ -199,6 +204,23 @@ export function CopyNote({ c, evidence, label }: { c: { label: string; status: C
   const mask = useMask();
   const base = useContext(NoteBase);
   return <CopyButton label={label} text={() => mask.text(noteText(c, { ...base, evidence: evidence ?? base.evidence ?? null }))} />;
+}
+
+/** A finding's fix as a ticket in Markdown, the same ticket Share's Copy fixes as tickets gives. */
+export function CopyTicket({ c }: { c: Check }) {
+  const list = useContext(ShareContext);
+  if (!list || c.status !== 'differs') return null;
+  return (
+    <CopyButton
+      label="Copy as ticket"
+      title="Copy this fix as a ticket in Markdown, for Jira, GitHub or Linear"
+      text={() => {
+        const l = list();
+        const fix = fixForCheck(l, c);
+        return fix ? ticketMarkdown(l, fix, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }) : noteText(c, { sectionId: l.sectionId, version: l.tool.replace(/^\D+/, ''), page: null });
+      }}
+    />
+  );
 }
 
 const STATUS_WORDS: Record<CheckStatus, string> = { ok: 'As expected', differs: 'Differs', unknown: 'Not known yet', na: "Doesn't apply" };
@@ -267,6 +289,7 @@ export function CheckRow({ c, label, evidence }: { c: Check; label?: ComponentCh
         {copyable(c) && (
           <p class="check-copy">
             <CopyNote c={c} evidence={evidence} />
+            <CopyTicket c={c} />
           </p>
         )}
       </details>
@@ -287,6 +310,7 @@ export function CheckResult({ c, evidence }: { c: Check; evidence?: Evidence | n
       {c.status === 'differs' && (
         <span class="result-copy">
           <CopyNote c={c} evidence={evidence} />
+          <CopyTicket c={c} />
         </span>
       )}
     </div>

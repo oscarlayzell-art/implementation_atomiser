@@ -4,7 +4,9 @@
 import { useState } from 'preact/hooks';
 import { stampOf } from '../checks/notes.ts';
 import { QA_STATUS_WORDS, QA_STEPS, qaNote, type QaReport, type QaStatus, type QaStep, type QaStepId } from '../checks/qa.ts';
-import { Capsule, CheckRow, CopyButton, PageHeader, StatusIcon, useFile, useMask } from './parts.tsx';
+import type { FixList } from '../checks/fixes.ts';
+import { Capsule, CheckRow, PageHeader, ShareContext, StatusIcon, useFile, useMask } from './parts.tsx';
+import { ShareMenu } from './share-menu.tsx';
 import { clock, pathOf } from './view.ts';
 
 function StepIcon({ status }: { status: QaStatus }) {
@@ -63,6 +65,8 @@ export function QaPage(props: {
   onStart: () => void;
   onStop: () => void;
   onSkip: (id: QaStepId, skip: boolean) => void;
+  /** The fix list for this journey only, for Share and each finding's Copy as ticket. */
+  share: (() => FixList) | null;
 }) {
   const q = props.report;
   const mask = useMask();
@@ -95,12 +99,18 @@ export function QaPage(props: {
     );
   }
   const complete = q.total > 0 && q.done === q.total;
+  const checklist = () => mask.text(qaNote(q, props.site, stampOf));
   return (
-    <>
+    <ShareContext.Provider value={props.share}>
       <PageHeader
         title="Go-live QA"
         where={file ? `${file.name} · ${q.loads} page ${q.loads === 1 ? 'load' : 'loads'}` : `Started ${clock(q.since)} · ${q.loads} page ${q.loads === 1 ? 'load' : 'loads'}`}
-        aside={<Capsule kind={q.steps.some((s) => s.status === 'differs' || s.status === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{q.done} of {q.total}</Capsule>}
+        aside={
+          <span class="title-aside">
+            <Capsule kind={q.steps.some((s) => s.status === 'differs' || s.status === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{q.done} of {q.total}</Capsule>
+            {props.share && <ShareMenu list={props.share} plainText={checklist} plainLabel="Copy the checklist as plain text" />}
+          </span>
+        }
       >
         {file
           ? 'The journey in this file, step by step. A step it doesn’t cover says what to do when recording one.'
@@ -114,14 +124,13 @@ export function QaPage(props: {
           <Step key={s.id} s={s} onSkip={(skip) => props.onSkip(s.id, skip)} />
         ))}
       </ol>
-      <div class="actions qa-actions">
-        <CopyButton class="btn" label="Copy the checklist" text={() => mask.text(qaNote(q, props.site, stampOf))} title="Copy every step and what differs, for the go-live sign-off" />
-        {!file && (
+      {!file && (
+        <div class="actions qa-actions">
           <button type="button" class="btn" onClick={props.onStop}>
             End the journey
           </button>
-        )}
-      </div>
-    </>
+        </div>
+      )}
+    </ShareContext.Provider>
   );
 }
