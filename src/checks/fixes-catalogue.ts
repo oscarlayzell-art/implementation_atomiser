@@ -41,8 +41,6 @@ export interface SnippetFacts {
   contextByManager: boolean;
   /** Contexts the pages set, newest of each path, for the example and the AI table. */
   contexts: Array<{ path: string; json: string | null }>;
-  /** A SKU the cart's context sends as a number (event.data differs on CART). */
-  skuNumber: string | null;
   sectionId: string | null;
   region: 'EU' | 'US' | null;
   preconnectNote: string | null;
@@ -90,7 +88,6 @@ export function snippetFix(f: SnippetFacts, checks: string[]): Omit<FixItem, 'pa
   }
   const watch: string[] = [];
   if (f.contextByManager) watch.push(`Move the context with the scripts. If only the scripts move, they run before ${f.managerName} sets the context, and "Context set before the scripts run" fails.`);
-  if (f.skuNumber) watch.push(`Send SKUs as strings: today the basket's context sends \`${f.skuNumber}\` as a number.`);
   const effort = f.contextByManager ? 'medium' : 'small';
   const who = `Web developers${/tag manager|GTM|Tealium|Adobe|Commanders|Ensighten|Google tag/i.test(f.managerName) ? ` and the ${f.managerName === 'Google Tag Manager' ? 'GTM' : 'tag manager'} admin` : ''}`;
   return {
@@ -248,6 +245,93 @@ export function valueFix(f: ValueFacts): Omit<FixItem, 'page'> {
         'Adding 2 of an item sends twice the unit price.',
         '`dyType`, `productId` (a string), `quantity`, `currency` and `cart` are unchanged.',
       ],
+    },
+  };
+}
+
+// ---- SKUs sent as numbers in a page context's data ------------------------------------------------
+
+export interface SkuFacts {
+  /** The context type, such as CART, and the pages it was seen on. */
+  type: string;
+  paths: string[];
+  /** One SKU sent as a number, as sent: 100245. */
+  sku: string;
+  /** The context as the page set it, compact JSON. */
+  json: string | null;
+  /** The tag manager that set it, such as "Google Tag Manager (GTM-ABC1234)". */
+  manager: string | null;
+  loads: number;
+  /** The snippet fix's number, when it moves the context into the template. */
+  snippetFix: number | null;
+}
+
+const PAGE_WORD: Record<string, string> = { CART: 'basket page', PRODUCT: 'product pages', CATEGORY: 'category pages', HOMEPAGE: 'home page', OTHER: 'pages' };
+
+export function skuFix(f: SkuFacts, checks: string[]): Omit<FixItem, 'page'> {
+  const word = PAGE_WORD[f.type] ?? `${f.type} pages`;
+  const pages = list(f.paths.map((p) => `\`${p}\``));
+  const cart = f.type === 'CART';
+  const before = f.json ?? `{"type":"${f.type}","data":[${f.sku}]}`;
+  const after = before.replace(/"data":\[([^\]]*)\]/, (_m, inner: string) => `"data":[${inner.split(',').map((x) => (/^-?\d+(\.\d+)?$/.test(x.trim()) ? `"${x.trim()}"` : x)).join(',')}]`);
+  const js = (j: string) => j.replace(/"(\w+)":/g, '$1: ').replace(/,(?=\S)/g, ', ').replace(/^\{/, '{ ').replace(/\}$/, ' }');
+  const managerName = f.manager?.replace(/ \(.*\)$/, '') ?? null;
+  const watch = [
+    ...(f.snippetFix ? [`If fix ${f.snippetFix} moves the context into the page template, send the SKUs as strings there.`] : []),
+    cart ? 'An empty basket sends `data: []`.' : null,
+  ].filter((x): x is string => !!x);
+  return {
+    id: 'skus-as-numbers',
+    checks,
+    group: 'Telling DY about each page',
+    outcome: cart ? 'tell DY what is in the basket' : 'tell DY which products are on the page',
+    business: {
+      title: `The ${word} send${f.type === 'CART' || f.type === 'HOMEPAGE' ? 's' : ''} product codes to DY as numbers`,
+      fixed: `The ${word} now send${f.type === 'CART' || f.type === 'HOMEPAGE' ? 's' : ''} product codes to DY as text`,
+      why: `${cart ? 'On the basket page, your site tells DY which products are in the basket' : `On the ${word}, your site tells DY which products the page shows`}, so recommendations can build on them. It sends the product codes as numbers (${f.sku}), where DY expects them as text that matches your product feed.`,
+      seen: `Seen on ${plural(f.loads, 'page load')} (${list(f.paths)})`,
+      who: f.manager ? 'Fixed by your web developers, or your tag manager admin' : 'Fixed by your web developers',
+      done: `the ${word} send${f.type === 'CART' || f.type === 'HOMEPAGE' ? 's' : ''} each product code as text, as in your product feed.`,
+      effort: 'small',
+    },
+    developer: {
+      title: `${f.type} context: send each SKU in data as a string`,
+      seen: `Seen on ${plural(f.loads, 'page load')}`,
+      who: f.manager ? 'Web developers, or the tag manager admin while the tag manager sets the context' : 'Web developers',
+      effort: 'small',
+      why: `The ${f.type} context's data lists the SKUs ${cart ? 'in the basket' : 'on the page'}, and they must match the SKUs in the product feed. DY's examples send them as strings.`,
+      saw: [`On ${pages}${f.manager ? `, ${f.manager} set the context` : ', the page set the context'}:`],
+      evidence: { lang: 'json', text: before },
+      sawAfter: `\`${f.sku}\` is a number.`,
+      expects: `\`data\` is an array of SKU strings, the same as in the product feed${cart ? ", and `[]` when the basket is empty" : ''}.`,
+      docs: { title: 'Page Context for Web', url: 'https://dy.dev/docs/page-context' },
+      fix: [
+        {
+          code: {
+            lang: 'diff',
+            text: [`- DY.recommendationContext = ${js(before)};`, `+ DY.recommendationContext = ${js(after)};`].join('\n'),
+          },
+        },
+        { text: cart ? 'Build data with `String(sku)` for each basket line.' : 'Build data with `String(sku)`.' },
+      ],
+      watch,
+      where: `Where \`DY.recommendationContext\` is set on ${pages}${f.manager ? `; in ${f.manager}, the rule that sets it there` : ''}.`,
+      done: [
+        `Open \`${f.paths[0]}\`${cart ? ' with a product in the basket' : ''}. In Network, filter on uia: the request's ctx has \`"data":[${JSON.stringify(f.sku)}]\`, each SKU in quotes.`,
+        `Atomiser: Context › data is OK on ${pages}${cart ? ", and QA's Cart step passes" : ''}.`,
+      ],
+    },
+    ai: {
+      title: `Send the ${f.type} context's SKUs as strings`,
+      evidence: [`on ${pages} the context was set${managerName ? ` by ${managerName}` : ''} as:`],
+      table: null,
+      evidenceCode: { lang: 'json', text: before },
+      expected: `\`DY.recommendationContext.data\` on ${f.type} pages is an array of SKU strings that match the product feed${cart ? ' (`[]` for an empty basket)' : ''}. Here: \`${after.match(/"data":\[[^\]]*\]/)?.[0] ?? `"data":["${f.sku}"]`}\`.`,
+      where: `the code that sets \`DY.recommendationContext\` on ${pages}${managerName ? `. If ${managerName} sets it and that isn't in this codebase, list the change as a human step` : ''}.`,
+      change: [{ text: 'Convert each SKU with `String(sku)` when building `data`.' }],
+      humanSteps: f.manager && !f.snippetFix ? [`In ${f.manager}, make the rule that sets the ${f.type} context send each SKU as a string.`] : [],
+      donts: ['Don’t change the SKUs themselves: only their type.'],
+      acceptance: [`Every ${f.type} context sends \`data\` as strings only.`, 'The values are unchanged: the same SKUs, in quotes.'],
     },
   };
 }

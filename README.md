@@ -123,6 +123,25 @@ tab closed (or Chrome quit) before End is kept from that tab's earlier visit, an
 the next time the panel shows the site. The code is `src/checks/qa-runs.ts` (pure) and
 `src/panel/qa-store.ts`.
 
+From 0.7.6, QA's Share menu has **Copy validation ticket**, for DY's QA team: the implementation
+validation request as `* Field: value` lines, the format pasted into a Jira description (rich text
+pastes as a list). What the run shows is filled in: section and its admin link, site, locale,
+script implementation (GTM with its container, direct in head, or DY's Shopify app, recognised by
+its theme extension or its `_dy_minicart` settings), standard events, SPA, Active Cookie Consent
+(`DYO.sectionFeatures.ACTIVE_CONSENT`, now read on each page), ITP, languages (the context's `lng`
+and the page's hreflang links), environment from the host name, and the QA result. Its best
+readings end with **[check]**; what a run can't show starts with **[Add yourself]** (account
+name, billing, product feed issues, purchase credentials). The site's saved test login goes into
+this ticket only, as it is copied: never into a saved run or any other output. A saved run keeps
+its ticket. The code is `src/checks/validation-ticket.ts`.
+
+The **Login or signup** step shows the site's test login (the one Re-check keeps; saved from the
+step if there's none) with Copy buttons and **Fill the sign-in form**, which types it into the
+form on the page and leaves the site's own sign-in button to you. **API engagement** now comes
+before **Consent**, as DY sends nothing once consent is withdrawn. A page context that sends
+SKUs as numbers (such as the basket's) is a fix of its own, no longer a watch-out under the
+snippet fix.
+
 **Errors** is about the page load shown, with counts for the earlier ones in the tab:
 
 - **Errors from DY's code:** `console.error` calls from DY's scripts, and uncaught errors and

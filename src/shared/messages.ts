@@ -68,7 +68,8 @@ export type ToBridge =
   /** Re-check: accept the cookie banner of a consent tool this build knows. */
   | { type: 'rc-consent' }
   /** Re-check: fill the site's test login and send the form. */
-  | { type: 'rc-login'; login: { user: Target | null; password: Target | null; submit: Target | null }; user: string; password: string }
+  /** submit false: fill the fields only, and the TAM sends the form (Go-live QA's Fill the sign-in form). */
+  | { type: 'rc-login'; login: { user: Target | null; password: Target | null; submit: Target | null }; user: string; password: string; submit?: boolean }
   /** Re-check: a look at the page: bot checks, payment fields, sold-out wording, sign-in fields, a cookie banner. */
   | { type: 'rc-probe'; consent: Target | null };
 

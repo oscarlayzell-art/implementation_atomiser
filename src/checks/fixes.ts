@@ -9,7 +9,7 @@ import type { LogEntry, PageGroup } from '../shared/log.ts';
 import { hostText, lifeLabel } from '../shared/text.ts';
 import type { EventRow } from './events.ts';
 import {
-  GROUP_OF_PAGE, OUTCOME_OF_PAGE, WORKING, burstFix, clicksFix, clicksQuestion, cspFix, missedStepFix, noViewFix, serverCookieFix, serverQuestion, snippetFix, summaryText, valueFix,
+  GROUP_OF_PAGE, OUTCOME_OF_PAGE, WORKING, burstFix, clicksFix, clicksQuestion, cspFix, missedStepFix, noViewFix, serverCookieFix, serverQuestion, skuFix, snippetFix, summaryText, valueFix,
   type ClickFacts, type CspDirective, type NoViewLoad, type ServerCookieFacts, type SnippetFacts, type ValueFacts,
 } from './fixes-catalogue.ts';
 import { CLICK_WINDOW_MS } from './api.ts';
@@ -359,9 +359,6 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
         if (adder?.manager && Array.isArray(by) && managerOn(by.map(String)) === adder.manager) contextByManager = true;
       }
     }
-    const cartSku = [...r.events.groups].reverse().filter((g) => g.type === 'CART')
-      .flatMap((g) => g.rows.flatMap((row) => row.props.filter((p) => p.key === 'data' && p.status === 'differs')))
-      .map((p) => /strings: ([^\s.,]+)/.exec(p.check)?.[1] ?? null).find((x) => x) ?? null;
     const preconnect = ownDiffers.flatMap((s) => s.report.checks).find((c) => c.id === 'setup.preconnect' && c.status === 'differs');
     const facts: SnippetFacts = {
       managerName,
@@ -373,25 +370,41 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
       pages: ownDiffers.map((s) => pathOfUrl(s.group.page!.url)),
       contextByManager,
       contexts: [...contexts].map(([path, json]) => ({ path, json })).slice(0, 8),
-      skuNumber: cartSku,
       sectionId,
       region,
       preconnectNote: preconnect ? `${preconnect.detail}` : null,
     };
-    // The cart's SKU as a number is the snippet's watch-out, not a fix of its own: on the cart's page
-    // view (Events) and, when the cart is the page in view, in its context (Context).
-    const skuChecks = new Set<string>();
-    for (const o of differs) {
-      if (o.page === 'setup' && (o.check.id === 'setup.own-code' || o.check.id === 'setup.plain')) absorbed.add(o);
-      const sku = (o.page === 'events' && o.check.id === 'event.data') || (o.page === 'context' && o.check.id === 'context.data');
-      if (cartSku && sku && `${o.check.detail} ${o.check.fix ?? ''}`.includes(cartSku)) {
-        absorbed.add(o);
-        skuChecks.add(o.check.id);
-      }
-    }
+    for (const o of differs) if (o.page === 'setup' && (o.check.id === 'setup.own-code' || o.check.id === 'setup.plain')) absorbed.add(o);
     snippetMovesContext = contextByManager;
-    const checks = ['setup.own-code', ...(has('setup.plain') ? ['setup.plain'] : []), ...skuChecks];
+    const checks = ['setup.own-code', ...(has('setup.plain') ? ['setup.plain'] : [])];
     fixes.push({ ...snippetFix(facts, checks), page: 'setup' });
+  }
+
+  // ---- SKUs sent as numbers in a page context's data (the TAM's call, 13 Dec: its own finding, not a
+  // watch-out under the snippet): in the context (Context) and on the page view carrying it (Events).
+  const numeric = (o: Occurrence) => (o.check.id === 'context.data' || o.check.id === 'event.data') && o.check.status === 'differs' ? /numbers, not only strings: ([^\s.,;]+)/.exec(o.check.detail)?.[1] ?? null : null;
+  const skuSeen = differs.filter((o) => numeric(o));
+  if (skuSeen.length) {
+    // The loads whose own context sent a number in data, newest context of each.
+    const loads: Array<{ path: string; type: string; json: string | null; manager: string | null }> = [];
+    for (const g of groups) {
+      const ctx = notesOf(g.entries, 'context').filter(setByPage).at(-1);
+      const value = ctx ? dataOf(dataOf(ctx.data).value) : null;
+      if (!value || !Array.isArray(value.data) || !value.data.some((x) => typeof x === 'number')) continue;
+      const by = dataOf(ctx!.data).by;
+      loads.push({ path: pathOfUrl(g.page!.url), type: String(value.type ?? 'OTHER').toUpperCase(), json: ctxJson(value), manager: Array.isArray(by) ? managerOn(by.map(String)) : null });
+    }
+    const first = loads[0] ?? null;
+    const type = first?.type ?? 'CART';
+    const same = loads.filter((l) => l.type === type);
+    const paths = [...new Set(same.length ? same.map((l) => l.path) : skuSeen.map((o) => o.path).filter((x): x is string => !!x))];
+    for (const o of skuSeen) absorbed.add(o);
+    const checks = [...new Set(skuSeen.map((o) => o.check.id))].sort((a, b) => (a === 'context.data' ? -1 : b === 'context.data' ? 1 : 0));
+    fixes.push({
+      ...skuFix({ type, paths, sku: numeric(skuSeen[0])!, json: first?.json ?? null, manager: first?.manager ?? null, loads: Math.max(same.length, 1), snippetFix: snippetMovesContext && fixes.some((f) => f.id === 'snippet') ? fixes.findIndex((f) => f.id === 'snippet') + 1 : null }, checks),
+      page: 'context',
+      paths,
+    });
   }
 
   // ---- Fix 2: Add to Cart's value ---------------------------------------------------------------

@@ -32,12 +32,14 @@ test('tickets: one per fix in order, each ending with where it came from, then t
   const titles = md.split('\n').filter((x) => x.startsWith('## '));
   assert.deepEqual(titles, [
     "## [DY] Load DY's snippet in the page's `<head>`, not through Google Tag Manager",
+    '## [DY] CART context: send each SKU in data as a string',
     '## [DY] Add to Cart: send value (price × quantity) as a number',
   ]);
   const one = ticketMarkdown(l, l.fixes[0], TZ);
   assert.ok(one.startsWith("## [DY] Load DY's snippet"));
-  assert.match(one, /\nFix 1 of 2 · Closes setup\.own-code, setup\.plain, context\.data and event\.data · Seen on 3 of 3 page loads · /);
-  for (const h of ['**Why it matters.**', '**What we saw**', '**What DY expects.**', '**How to fix**', '**Watch out**', '**Where to look.**', '**Done when**']) assert.ok(one.includes(h), h);
+  assert.match(one, /\nFix 1 of 3 · Closes setup\.own-code and setup\.plain · Seen on 3 of 3 page loads · /);
+  for (const h of ['**Why it matters.**', '**What we saw**', '**What DY expects.**', '**How to fix**', '**Where to look.**', '**Done when**']) assert.ok(one.includes(h), h);
+  assert.ok(ticketMarkdown(l, l.fixes[1], TZ).includes('\n**Watch out**\n'));
   assert.match(one, /\n---\nFound by the DY implementation review of www\.example\.com, 10 Dec 2026, 12:00 to 12:02 GMT · DY section 9876543 \(EU\) · Implementation Atomiser 0\.6\.6\n?$/);
 });
 
@@ -53,20 +55,21 @@ test('email: rich text with inline styles, and the same review as plain text', (
   assert.ok(text.startsWith('Hi team <b>all</b>,\nhere is the review.'));
   for (const h of ['SUMMARY', 'WHAT’S WORKING', 'WHAT TO FIX', 'NEXT STEPS']) assert.ok(text.includes(`\n${h}\n`), h);
   assert.ok(text.includes('\n1. DY is loaded through your tag manager, not the page itself\n'));
-  assert.ok(text.includes('\n2. Basket adds reach DY without their value\n'));
+  assert.ok(text.includes('\n2. The basket page sends product codes to DY as numbers\n'));
+  assert.ok(text.includes('\n3. Basket adds reach DY without their value\n'));
 });
 
 test('AI brief: Markdown with the rules and tasks, and JSON that matches it', () => {
   const l = list();
   const md = aiMarkdown(l);
   assert.ok(md.startsWith('# Dynamic Yield fixes for www.example.com\n'));
-  assert.ok(md.includes('from a check of the live site on 10 Dec 2026, 12:00 to 12:02 UTC (3 page loads). Two tasks.'));
+  assert.ok(md.includes('from a check of the live site on 10 Dec 2026, 12:00 to 12:02 UTC (3 page loads). Three tasks.'));
   assert.ok(md.includes('\n## Your job\n') && md.includes('\n## DY rules that apply to every task\n'));
   assert.ok(md.includes('Keep the section ID `9876543` and the EU hosts `cdn-eu.dynamicyield.com`, `st-eu.dynamicyield.com` and `rcom-eu.dynamicyield.com` exactly as they are.'));
-  assert.ok(md.includes('\n## Task 1: ') && md.includes('\n## Task 2: '));
+  assert.ok(md.includes('\n## Task 1: ') && md.includes('\n## Task 2: ') && md.includes('\n## Task 3: '));
   const json = aiJson(l);
   assert.equal(json.format, 'implementation-atomiser-fixes/0.1');
-  assert.deepEqual((json.tasks as Array<{ id: number; checks: string[] }>).map((t) => [t.id, t.checks[0]]), [[1, 'setup.own-code'], [2, 'event.value']]);
+  assert.deepEqual((json.tasks as Array<{ id: number; checks: string[] }>).map((t) => [t.id, t.checks[0]]), [[1, 'setup.own-code'], [2, 'context.data'], [3, 'event.value']]);
   assert.deepEqual(json.checked, { from: '2026-12-10T12:00:00Z', to: (json.checked as { to: string }).to, pageLoads: 3, tool: 'Implementation Atomiser 0.6.6' });
   // A file names itself as the source.
   assert.ok(aiMarkdown(list('shop.har, a HAR saved by Chrome')).includes('from shop.har, a HAR saved by Chrome (a recording of the live site) on '));

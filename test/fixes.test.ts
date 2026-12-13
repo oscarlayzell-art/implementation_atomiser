@@ -32,28 +32,37 @@ test('a clean journey: nothing to fix, and what works is said', () => {
   assert.equal(l.tool, 'Implementation Atomiser 0.6.6');
 });
 
-test('the snippet through a tag manager is one fix, and absorbs the cart SKU sent as a number', () => {
+test('the snippet through a tag manager is one fix; the cart SKU sent as a number is its own', () => {
   const cart = [LINE('100245')];
   const l = fixList([
     ...viaGtm(0, '/', { type: 'HOMEPAGE', data: [''] }, [SYNC([])]),
     ...viaGtm(MINUTE, '/p/100245', { type: 'PRODUCT', data: ['100245'] }, [SYNC([]), [1500, 'Add to Cart', { ...ADD('100245', cart), value: null }]]),
     ...viaGtm(2 * MINUTE, '/basket', { type: 'CART', data: [100245] }, [SYNC(cart)]),
   ], O);
-  assert.deepEqual(l.fixes.map((f) => f.id), ['snippet', 'add-to-cart-value']);
-  const [snippet, value] = l.fixes;
-  // Setup's lead check, the plain-tags check, and the cart's SKU as a number on Context and Events.
-  assert.deepEqual(snippet.checks, ['setup.own-code', 'setup.plain', 'context.data', 'event.data']);
+  assert.deepEqual(l.fixes.map((f) => f.id), ['snippet', 'skus-as-numbers', 'add-to-cart-value']);
+  const [snippet, sku, value] = l.fixes;
+  // Setup's lead check and the plain-tags check.
+  assert.deepEqual(snippet.checks, ['setup.own-code', 'setup.plain']);
   assert.equal(snippet.developer.title, "Load DY's snippet in the page's `<head>`, not through Google Tag Manager");
   assert.match(snippet.developer.saw[0], /^On every load \(3 of 3\), Google Tag Manager container GTM-TEST1 \(gtm\.js served from www\.googletagmanager\.com, line 1\) inserted api_dynamic\.js and api_static\.js with async\.$/);
-  // Log-dependent lines: the context moves with the scripts, since the same tag manager sets it; the SKU line names the number.
+  // Log-dependent lines: the context moves with the scripts, since the same tag manager sets it.
   assert.ok(snippet.developer.watch.some((w) => w.startsWith('Move the context with the scripts.')));
-  assert.ok(snippet.developer.watch.includes('Send SKUs as strings: today the basket’s context sends `100245` as a number.') || snippet.developer.watch.some((w) => w.includes('`100245` as a number')));
+  assert.ok(!snippet.developer.watch.some((w) => w.includes('100245')));
+  // The cart's SKU as a number, on Context and on the page view that carried it: a fix with the context as set.
+  assert.deepEqual(sku.checks, ['context.data', 'event.data']);
+  assert.deepEqual(sku.paths, ['/basket']);
+  assert.equal(sku.business.title, 'The basket page sends product codes to DY as numbers');
+  assert.equal(sku.developer.title, 'CART context: send each SKU in data as a string');
+  assert.equal(sku.developer.saw[0], 'On `/basket`, Google Tag Manager (GTM-TEST1) set the context:');
+  assert.equal(sku.developer.evidence?.text, '{"type":"CART","data":[100245]}');
+  assert.equal(sku.developer.fix[0].code?.text, '- DY.recommendationContext = { type: "CART", data: [100245] };\n+ DY.recommendationContext = { type: "CART", data: ["100245"] };');
+  assert.ok(sku.developer.watch.includes('If fix 1 moves the context into the page template, send the SKUs as strings there.'));
   assert.equal(snippet.developer.effort, 'medium');
   assert.equal(value.developer.title, 'Add to Cart: send value (price × quantity) as a number');
   assert.deepEqual(value.checks, ['event.value']);
-  assert.equal(l.summary, 'DY is installed on every page, and your home and product pages tell DY what they are. Two fixes will make personalisation show cleanly and complete your basket data.');
+  assert.equal(l.summary, 'DY is installed on every page, and your home and product pages tell DY what they are. Three fixes will make personalisation show cleanly, tell DY what is in the basket and complete your basket data.');
   // A finding's Copy as ticket finds the merged fix from any check it closes.
-  assert.equal(fixForCheck(l, { id: 'event.data', label: 'data' })?.id, 'snippet');
+  assert.equal(fixForCheck(l, { id: 'event.data', label: 'data' })?.id, 'skus-as-numbers');
   assert.equal(fixForCheck(l, { id: 'setup.plain', label: 'Plain script tags' })?.id, 'snippet');
 });
 
@@ -61,7 +70,10 @@ test('with the snippet in the page, the SKU sent as a number is a fix of its own
   const cart = [LINE('100245')];
   const l = fixList([...shopLoad(0, '/basket', { type: 'CART', data: [100245] }, [SYNC(cart)])], O);
   assert.ok(!l.fixes.some((f) => f.id === 'snippet'));
-  assert.ok(l.fixes.some((f) => f.checks.includes('context.data') || f.checks.includes('event.data')));
+  const sku = l.fixes.find((f) => f.id === 'skus-as-numbers');
+  assert.ok(sku);
+  assert.equal(sku.developer.saw[0], 'On `/basket`, the page set the context:');
+  assert.equal(sku.developer.watch.length, 1);
 });
 
 test('_dyid_server written by a script: one fix, with the host-only cookie to expire', () => {

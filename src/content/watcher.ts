@@ -308,10 +308,24 @@ import { siteOf } from '../shared/site.ts';
     }
   }
 
-  /** DY's objects as they stand: whether DY and DYO exist, DY's keys and DY's other globals (names only). */
-  function objectsNow(): { hasDY: boolean; hasDYO: boolean; dyKeys: string[]; globals: string[] } {
+  /**
+   * DY's objects as they stand: whether DY and DYO exist, DY's keys and DY's other globals (names
+   * only); with them, for the validation ticket, whether the section has Active Cookie Consent on
+   * (DYO.sectionFeatures.ACTIVE_CONSENT), the country DY placed the visit in, and DY's language.
+   */
+  function objectsNow(): { hasDY: boolean; hasDYO: boolean; dyKeys: string[]; globals: string[]; activeConsent?: boolean; geo?: string; userLang?: string } {
     const dy = w.DY as Record<string, unknown> | undefined;
-    return { hasDY: !!dy, hasDYO: !!w.DYO, dyKeys: dy ? Object.keys(dy).slice(0, 40) : [], globals: globalNames() };
+    const out: ReturnType<typeof objectsNow> = { hasDY: !!dy, hasDYO: !!w.DYO, dyKeys: dy ? Object.keys(dy).slice(0, 40) : [], globals: globalNames() };
+    try {
+      const features = (w.DYO as { sectionFeatures?: Record<string, unknown> } | undefined)?.sectionFeatures;
+      if (features && typeof features === 'object') out.activeConsent = features.ACTIVE_CONSENT === true;
+      // The country only, never the city or coordinates.
+      if (dy && typeof dy.geoCode === 'string') out.geo = dy.geoCode.slice(0, 8);
+      if (dy && typeof dy.userLang === 'string') out.userLang = dy.userLang.slice(0, 20);
+    } catch {
+      // nothing to add
+    }
+    return out;
   }
   // A tag manager can add DY's scripts after the page's load event, when the look at load comes too
   // early: look again shortly after each of DY's two scripts runs (soon, as a visitor can leave fast).
@@ -473,12 +487,14 @@ import { siteOf } from '../shared/site.ts';
     }
   }
 
-  /** The page's own facts, shown for reference only: <html lang> and the breadcrumb. */
-  function pageFacts(): { lang: string; breadcrumb: string[]; csp?: string[] } {
+  /** The page's own facts, shown for reference only: <html lang>, the breadcrumb, the other languages it lists. */
+  function pageFacts(): { lang: string; breadcrumb: string[]; csp?: string[]; hreflang?: string[] } {
     let lang = '';
     let csp: string[] = [];
+    let hreflang: string[] = [];
     try {
       lang = (document.documentElement.getAttribute('lang') || '').slice(0, 20);
+      hreflang = [...new Set([...document.querySelectorAll('link[rel="alternate"][hreflang]')].map((l) => (l.getAttribute('hreflang') || '').slice(0, 20)).filter(Boolean))].slice(0, 40);
       // A policy can also come in a <meta> tag, which the headers don't show.
       csp = [...document.querySelectorAll('meta[http-equiv]')]
         .filter((m) => (m.getAttribute('http-equiv') || '').toLowerCase() === 'content-security-policy')
@@ -487,7 +503,7 @@ import { siteOf } from '../shared/site.ts';
     } catch {
       // nothing to add
     }
-    return { lang, breadcrumb: breadcrumb(), ...(csp.length ? { csp } : {}) };
+    return { lang, breadcrumb: breadcrumb(), ...(csp.length ? { csp } : {}), ...(hreflang.length ? { hreflang } : {}) };
   }
 
   document.addEventListener('DOMContentLoaded', () => note('dom-ready', { head: headMap(), page: pageFacts() }), { once: true });

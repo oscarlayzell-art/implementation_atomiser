@@ -56,13 +56,14 @@ export const QA_STEPS: Array<{ id: QaStepId; title: string; wants: string; optio
   { id: 'confirmation', title: 'Confirmation', wants: 'purchase-v1 with a uniqueTransactionId, cart lines that match the items added, and a numeric value' },
   { id: 'login', title: 'Login or signup', wants: 'A Login or Signup event with a CUID' },
   { id: 'identity', title: 'Identity', wants: '_dyid_server set by the server on every page load, Secure, with _dyid’s value and about a year to run' },
-  { id: 'consent', title: 'Consent', wants: 'DY.userActiveConsent set before api_static.js, and _dyid_server removed after consent is withdrawn' },
+  // Before Consent (the TAM's call, 13 Dec): the consent step ends with consent withdrawn, and then DY sends nothing.
   {
     id: 'engagement',
     title: 'API engagement',
-    wants: 'A click on content a Choose call picked, then a CLICK or SLOT_CLICK Engagement call naming it, within 10 s',
+    wants: 'A click on content a Choose call picked, then a CLICK or SLOT_CLICK Engagement call naming it, within 10 s, before you opt out',
     optional: true,
   },
+  { id: 'consent', title: 'Consent', wants: 'DY.userActiveConsent set before api_static.js, and _dyid_server removed after consent is withdrawn' },
 ];
 
 const differing = (checks: Check[]) => checks.filter((c) => c.status === 'differs');
@@ -467,8 +468,8 @@ export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = [
     eventStep('confirmation', loads, r, ['purchase-v1'], 'Purchase', 'Place a test order and reach the confirmation page.', () => confirmationTried(j)),
     eventStep('login', loads, r, ['login-v1', 'signup-v1'], 'Login', 'Log in or sign up with a test account.', () => loginTried(j)),
     identityStep(loads, r),
-    consentStep(j, r),
     engagementStep(j, r, logMark),
+    consentStep(j, r),
   ].map((s) => (skipped.includes(s.id) && s.status !== 'ok' ? { ...s, status: 'na' as const, skipped: true, text: 'Skipped: doesn’t apply to this site.' } : s));
   // An optional step counts once it's tried.
   const applies = steps.filter((s) => s.status !== 'na' && !(s.optional && s.status === 'todo'));

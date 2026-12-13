@@ -12,6 +12,7 @@ import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } 
 import type { NoteContext } from '../checks/notes.ts';
 import { qaReport, type QaStepId } from '../checks/qa.ts';
 import { compareRuns, coverageOf, previousRun, qaRunsKey, reviewOf, triageKey, type QaRun, type Triage } from '../checks/qa-runs.ts';
+import { validationTicket, type ValidationTicket } from '../checks/validation-ticket.ts';
 import { goodRun, liveDifferences } from '../checks/recheck.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { MAX_FILE_BYTES, openFile } from '../shared/har.ts';
@@ -1151,6 +1152,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             onOpenRun={() => undefined}
             share={qaShare}
             onOpenApi={() => setPage('api')}
+            ticket={() => validationTicket(log, { version: VERSION, qa: qaRun, reports })}
           />
         )}
         {page === 'setup' && (current ? <SetupPage group={current} report={reports.setup} /> : empty)}
@@ -1312,6 +1314,12 @@ function App() {
     if (!qaFixes) return null;
     return (): FixList => reviewOf(qaFixes(), { triage, comparison, firstSeen: before?.firstSeen });
   }, [qaFixes, triage, comparison, before]);
+  // The validation ticket: from the run going on, or as kept with a saved run (from 0.7.6).
+  const qaTicket = useMemo(() => {
+    if (qaLog && qaRun) return (): ValidationTicket => validationTicket(qaLog, { version: VERSION, qa: qaRun });
+    const kept = savedRun?.ticket;
+    return kept ? (): ValidationTicket => kept : null;
+  }, [qaLog, qaRun, savedRun]);
 
   /** End the journey: the run is kept for the site, and stays on screen. */
   async function endRun(): Promise<void> {
@@ -1570,6 +1578,8 @@ function App() {
               onOpenRun={setShownRun}
               share={qaShare}
               onOpenApi={() => setPage('api')}
+              ticket={qaTicket}
+              tabId={qa ? tab.tabId : null}
             />
           )}
           {page === 'setup' &&

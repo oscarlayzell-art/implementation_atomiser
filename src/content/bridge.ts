@@ -152,7 +152,7 @@ import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDe
         if (msg.type === 'rc-find') sendResponse(findResult(msg.target));
         else if (msg.type === 'rc-act') sendResponse(act(msg.target));
         else if (msg.type === 'rc-consent') sendResponse(acceptConsent());
-        else if (msg.type === 'rc-login') sendResponse(fillLogin(msg.login, msg.user, msg.password));
+        else if (msg.type === 'rc-login') sendResponse(fillLogin(msg.login, msg.user, msg.password, msg.submit !== false));
         else sendResponse(probe(msg.consent));
       } catch (e) {
         sendResponse({ error: String(e) });

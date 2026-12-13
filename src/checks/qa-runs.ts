@@ -7,6 +7,7 @@
 import { closesOf, type CheckSeen, type FixItem, type FixList, type FixQuestion, type FixReview } from './fixes.ts';
 import { summaryText } from './fixes-catalogue.ts';
 import type { QaReport, QaStatus } from './qa.ts';
+import type { ValidationTicket } from './validation-ticket.ts';
 
 export type Priority = 'high' | 'medium' | 'low';
 export const PRIORITIES: Priority[] = ['high', 'medium', 'low'];
@@ -64,6 +65,8 @@ export interface QaRun {
   coverage: Coverage;
   /** When a run first saw each fix, by fix key, carried from run to run. */
   firstSeen: Record<string, number>;
+  /** The implementation validation ticket, as filled from the run (from 0.7.6). */
+  ticket?: ValidationTicket;
 }
 
 export const MAX_RUNS = 10;
@@ -104,6 +107,7 @@ export function snapshotRun(o: {
   coverage: Coverage;
   before: QaRun | null;
   visitId?: string;
+  ticket?: ValidationTicket;
 }): QaRun {
   const firstSeen: Record<string, number> = {};
   for (const f of o.fixes.fixes) {
@@ -126,6 +130,7 @@ export function snapshotRun(o: {
     fixes: o.fixes,
     coverage: o.coverage,
     firstSeen,
+    ...(o.ticket ? { ticket: o.ticket } : {}),
   };
 }
 
@@ -169,6 +174,7 @@ function entriesFor(coverage: Coverage, c: { id: string; label?: string }): Cove
 function retestHint(f: FixItem): string {
   if (f.id === 'add-to-cart-value') return 'Add a product to the basket to re-test it.';
   if (f.id === 'api-clicks') return 'Click content from an API campaign to re-test it.';
+  if (f.id === 'skus-as-numbers' && f.paths?.[0]) return `Open ${f.paths[0]} again${f.checks[0] === 'context.data' && /basket|CART/i.test(f.developer.title) ? ' with a product in the basket' : ''} to re-test it.`;
   const path = f.paths?.[0];
   if (path) return `Open ${path} again to re-test it.`;
   return 'This run hasn’t checked it yet.';

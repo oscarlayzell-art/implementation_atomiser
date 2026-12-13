@@ -5,6 +5,7 @@
 import { checksSeen, fixList, qaSeen } from '../checks/fixes.ts';
 import { reportsOf } from '../checks/findings.ts';
 import { qaReport, type QaReport, type QaStepId } from '../checks/qa.ts';
+import { validationTicket } from '../checks/validation-ticket.ts';
 import { addRun, compareRuns, coverageOf, MAX_RUNS, previousRun, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { visitLogKey, visitsKey, type SiteVisits } from '../shared/visits.ts';
@@ -44,7 +45,9 @@ export async function saveRun(o: {
   const fixes = fixList(o.log, { version: o.version, reports: r, qa: o.report, ...(o.logMark ? { logMark: o.logMark } : {}) });
   const coverage = coverageOf([...checksSeen(o.log, r), ...qaSeen(o.report)]);
   const until = Math.max(o.report.since, ...o.log.map((e) => e.t).filter((t) => Number.isFinite(t)));
-  const run = snapshotRun({ site: o.site, report: o.report, until, endedBy: o.endedBy, skipped: o.skipped, version: o.version, fixes, coverage, before: o.before, ...(o.visitId ? { visitId: o.visitId } : {}) });
+  // The validation ticket is kept with the run, as the log isn't.
+  const ticket = validationTicket(o.log, { version: o.version, qa: o.report, reports: r });
+  const run = snapshotRun({ site: o.site, report: o.report, until, endedBy: o.endedBy, skipped: o.skipped, version: o.version, fixes, coverage, before: o.before, ticket, ...(o.visitId ? { visitId: o.visitId } : {}) });
   const key = qaRunsKey(o.site);
   await chrome.storage.local.set({ [key]: addRun(await read<QaRun[]>(key, []), run) });
   if (o.before) {

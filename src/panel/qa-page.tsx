@@ -8,10 +8,14 @@ import { useState } from 'preact/hooks';
 import { stampOf } from '../checks/notes.ts';
 import { QA_STATUS_WORDS, QA_STEPS, qaNote, type QaReport, type QaStatus, type QaStep, type QaStepId } from '../checks/qa.ts';
 import type { FixList } from '../checks/fixes.ts';
+import type { ValidationTicket } from '../checks/validation-ticket.ts';
 import {
   PRIORITIES, PRIORITY_WORDS, questionKey, triageRows, type Comparison, type QaRun, type QaRunStep, type Triage, type TriageEntry, type TriageRow,
 } from '../checks/qa-runs.ts';
-import { Capsule, CheckRow, PageHeader, ShareContext, StatusIcon, useFile, useMask } from './parts.tsx';
+import { loginKey, type TestLogin } from '../shared/recheck.ts';
+import type { LoginResult, ToBridge } from '../shared/messages.ts';
+import { Capsule, CheckRow, CopyButton, PageHeader, ShareContext, StatusIcon, useFile, useMask } from './parts.tsx';
+import { useStored } from './recheck-page.tsx';
 import { ShareMenu } from './share-menu.tsx';
 import { clock, pathOf } from './view.ts';
 
@@ -28,9 +32,101 @@ function stepWord(status: QaStatus, was: QaStatus | undefined, optional = false)
   return was && was !== status && was !== 'todo' ? `${QA_STATUS_WORDS[status]}, was ${QA_STATUS_WORDS[was]}` : QA_STATUS_WORDS[status];
 }
 
-function Step({ s, was, onSkip }: { s: QaStep; was?: QaStatus; onSkip: (skip: boolean) => void }) {
+/**
+ * The site's test login on the Login step (13 Dec): the same one Re-check keeps, shown
+ * here only. It never goes into Share, the checklist or a saved log. Fill types it into the sign-in
+ * form on the page; the TAM clicks the site's own button, as a visitor would.
+ */
+function QaLogin({ site, tabId }: { site: string; tabId: number | null }) {
+  const key = loginKey(site);
+  const login = useStored<TestLogin>('local', key);
+  const mask = useMask();
+  const [show, setShow] = useState(false);
+  const [form, setForm] = useState<{ user: string; password: string } | null>(null);
+  const [said, setSaid] = useState('');
+  const fillForm = async () => {
+    if (!login || tabId === null) return;
+    const msg: ToBridge = { type: 'rc-login', login: { user: null, password: null, submit: null }, user: login.user, password: login.password, submit: false };
+    const r = (await (chrome.tabs.sendMessage(tabId, msg) as Promise<LoginResult>).catch(() => null)) as LoginResult | null;
+    setSaid(
+      r?.filled
+        ? 'Filled. Now click the site’s own sign-in button.'
+        : r?.error === 'no password field' || r?.error === 'no user field'
+          ? 'No sign-in form showing on this page. Open the login page or its sign-in box, then try again.'
+          : r?.error === 'payment'
+            ? 'This page takes payment details, so nothing was filled.'
+            : 'Couldn’t reach the page. Reload it, then try again.',
+    );
+  };
+  if (!login || form) {
+    const f = form ?? { user: '', password: '' };
+    return (
+      <form
+        class="qa-login"
+        autocomplete="off"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!f.user.trim() || !f.password) return;
+          void chrome.storage.local.set({ [key]: { user: f.user.trim(), password: f.password, saved: Date.now() } satisfies TestLogin }).then(() => setForm(null));
+        }}
+      >
+        <span class="qa-login-head">Test login for {site}</span>
+        <span class="qa-login-note">Save it once and it shows here, ready to fill in. The same one Re-check uses. Kept in this browser only, never in a share.</span>
+        <input type="text" aria-label="Test user or email" placeholder="User or email" value={f.user} autocomplete="off" spellcheck={false} onInput={(e) => setForm({ ...f, user: (e.target as HTMLInputElement).value })} />
+        <input type="text" class="rc-secret" aria-label="Test password" placeholder="Password" value={f.password} autocomplete="off" spellcheck={false} onInput={(e) => setForm({ ...f, password: (e.target as HTMLInputElement).value })} />
+        <span class="qa-login-actions">
+          <button type="submit" class="btn" disabled={!f.user.trim() || !f.password}>
+            Save test login
+          </button>
+          {login && (
+            <button type="button" class="link" onClick={() => setForm(null)}>
+              Cancel
+            </button>
+          )}
+        </span>
+      </form>
+    );
+  }
+  return (
+    <div class="qa-login">
+      <span class="qa-login-head">Test login</span>
+      <div class="rc-login-row">
+        <span class="dsi-label">User</span>
+        <span class="dsi-mono rc-login-value">{mask.on ? '••••••' : login.user}</span>
+        <CopyButton label="Copy" title="Copy the test user" text={() => login.user} />
+      </div>
+      <div class="rc-login-row">
+        <span class="dsi-label">Password</span>
+        <span class="dsi-mono rc-login-value">{show && !mask.on ? login.password : '••••••••'}</span>
+        <button type="button" class="link" aria-pressed={show} onClick={() => setShow(!show)} disabled={mask.on}>
+          {show ? 'Hide' : 'Show'}
+        </button>
+        <CopyButton label="Copy" title="Copy the test password" text={() => login.password} />
+      </div>
+      <span class="qa-login-actions">
+        {tabId !== null && (
+          <button type="button" class="btn" onClick={() => void fillForm()}>
+            Fill the sign-in form
+          </button>
+        )}
+        <button type="button" class="link" onClick={() => setForm({ user: login.user, password: login.password })}>
+          Change
+        </button>
+      </span>
+      {said && (
+        <span class="qa-login-said" role="status">
+          {said}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Step({ s, was, onSkip, site, tabId }: { s: QaStep; was?: QaStatus; onSkip: (skip: boolean) => void; site?: string | null; tabId?: number | null }) {
   const [open, setOpen] = useState(s.status === 'differs' || s.status === 'missed');
   const mask = useMask();
+  // The test login stays in view on the Login step until the step passes.
+  const login = s.id === 'login' && !!site && s.status !== 'ok' && s.status !== 'na';
   return (
     <li class={`qa-step qa-step--${s.status}`}>
       <button type="button" class="qa-step-head" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -43,6 +139,7 @@ function Step({ s, was, onSkip }: { s: QaStep; was?: QaStatus; onSkip: (skip: bo
           <span class="qa-step-text">{mask.text(s.text)}</span>
         </span>
       </button>
+      {login && <QaLogin site={site!} tabId={tabId ?? null} />}
       {open && (
         <div class="qa-step-detail">
           <p class="note">
@@ -379,6 +476,10 @@ export interface QaPageProps {
   share: (() => FixList) | null;
   /** Opens the API page, where clicks are checked in DY's API logs. */
   onOpenApi?: () => void;
+  /** The implementation validation ticket for the run on screen, built on the click. */
+  ticket?: (() => ValidationTicket) | null;
+  /** The watched tab, for the Login step's Fill the sign-in form. */
+  tabId?: number | null;
 }
 
 export function QaPage(props: QaPageProps) {
@@ -387,6 +488,8 @@ export function QaPage(props: QaPageProps) {
   const mask = useMask();
   const file = useFile();
   const [tab, setTab] = useState<'steps' | 'fixes'>('steps');
+  // The saved test login goes into the validation ticket only, never the other outputs.
+  const testLogin = useStored<TestLogin>('local', props.site ? loginKey(props.site) : null);
   const c = props.comparison;
   if (!q && !saved) {
     return (
@@ -436,7 +539,7 @@ export function QaPage(props: QaPageProps) {
         aside={
           <span class="title-aside">
             <Capsule kind={statuses.some((s) => s === 'differs' || s === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{done} of {total}</Capsule>
-            {props.share && <ShareMenu list={props.share} plainText={checklist} plainLabel="Copy the checklist as plain text" />}
+            {props.share && <ShareMenu list={props.share} plainText={checklist} plainLabel="Copy the checklist as plain text" ticket={props.ticket ?? null} ticketLogin={testLogin} />}
           </span>
         }
       >
@@ -488,7 +591,7 @@ export function QaPage(props: QaPageProps) {
       ) : (
         <ol class="qa-steps">
           {q
-            ? q.steps.map((s) => <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={(skip) => props.onSkip(s.id, skip)} />)
+            ? q.steps.map((s) => <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={(skip) => props.onSkip(s.id, skip)} site={file ? null : props.site} tabId={props.tabId ?? null} />)
             : saved!.steps.map((s) => <SavedStep key={s.id} s={s} was={c?.steps[s.id]} />)}
         </ol>
       )}

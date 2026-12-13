@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { FixList } from '../checks/fixes.ts';
 import { aiJson, aiMarkdown, emailHtml, emailText, reportFileName, reportHtml, ticketsMarkdown } from '../checks/share.ts';
+import { validationTicketHtml, validationTicketText, type TicketOptions, type ValidationTicket } from '../checks/validation-ticket.ts';
 import { writeClipboard } from './parts.tsx';
 
 /** Rich text with a plain-text copy, so mail apps keep headings and tickets get clean text. */
@@ -55,6 +56,7 @@ const ICONS = {
   download: '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/>',
   chip: '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/>',
   text: '<path d="M5 6h14M5 10h14M5 14h10M5 18h7"/>',
+  clipboard: '<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9.5 4V3h5v1"/><path d="M9 11.5l2 2 4-4M9 17h6"/>',
 };
 
 const n = (k: number, one: string) => `${k} ${k === 1 ? one : `${one}s`}`;
@@ -65,6 +67,10 @@ export function ShareMenu(props: {
   /** What Copy as plain text copies; the email's plain text when absent. */
   plainText?: () => string;
   plainLabel?: string;
+  /** Go-live QA's implementation validation ticket, for DY's QA team. */
+  ticket?: (() => ValidationTicket) | null;
+  /** The site's saved test login: in the validation ticket only. */
+  ticketLogin?: TicketOptions['login'];
 }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
@@ -145,6 +151,18 @@ export function ShareMenu(props: {
     },
   ];
 
+  const copyTicket = async () => {
+    const t = props.ticket!();
+    const login = props.ticketLogin ?? null;
+    const yours = t.fields.filter((f) => f.source === 'you' && !(f.name === 'Username/Password' && login)).length;
+    const check = t.fields.filter((f) => f.source === 'check').length;
+    const to = { timeZone: tz, login };
+    done(
+      await copyRich(validationTicketHtml(t, to), validationTicketText(t, to)),
+      `Copied for a Jira description: ${t.fields.length - yours} of ${t.fields.length} fields filled${login ? ', the test login included' : ''}. Fill in the ${yours} marked [Add yourself]${check ? `, and confirm the ${check} marked [check]` : ''}.`,
+    );
+  };
+
   const downloadAi = (kind: 'md' | 'json') => {
     const l = props.list();
     const base = reportFileName(l).replace(/^dy-review-/, 'dy-fixes-').replace(/\.html$/, '');
@@ -200,6 +218,21 @@ export function ShareMenu(props: {
             <button type="button" class="link share-add-note" onClick={() => setNoteOpen(true)}>
               {note ? 'Edit your note' : 'Add a note for their team'}
             </button>
+          )}
+          {props.ticket && (
+            <>
+              <span class="share-rule" aria-hidden="true" />
+              <span class="share-head">For DY’s QA team</span>
+              <button type="button" role="menuitem" class="share-item share-item--ticket" onClick={() => void copyTicket()}>
+                <span class="share-icon">
+                  <Icon d={ICONS.clipboard} />
+                </span>
+                <span class="share-words">
+                  <span class="share-title">Copy validation ticket</span>
+                  <span class="share-text">The implementation validation request for a Jira description, filled from this run{props.ticketLogin ? ' and the saved test login' : ''}. Lines marked [Add yourself] are yours to fill in.</span>
+                </span>
+              </button>
+            </>
           )}
           <p class="share-foot">DY IDs such as _dyid are included. The test login never is.</p>
         </div>

@@ -264,7 +264,7 @@ function field(t: Target | null, fallback: () => Element | null): HTMLInputEleme
   return el instanceof HTMLInputElement ? el : null;
 }
 
-export function fillLogin(login: { user: Target | null; password: Target | null; submit: Target | null }, user: string, password: string): LoginResult {
+export function fillLogin(login: { user: Target | null; password: Target | null; submit: Target | null }, user: string, password: string, submit = true): LoginResult {
   if (paymentOnPage()) return { filled: false, submitted: false, error: 'payment' };
   const pw = field(login.password, () => Array.from(document.querySelectorAll('input[type="password"]')).find(visible) ?? null);
   if (!pw) return { filled: false, submitted: false, error: 'no password field' };
@@ -273,9 +273,11 @@ export function fillLogin(login: { user: Target | null; password: Target | null;
   if (!name) return { filled: false, submitted: false, error: 'no user field' };
   fill(name, user);
   fill(pw, password);
-  const submit = login.submit ? findTarget(login.submit) : null;
-  if (submit?.el && submit.sure && !placesOrder(labelOf(submit.el))) {
-    press(submit.el as HTMLElement);
+  // Go-live QA fills only: the TAM clicks the site's own button, as a visitor would.
+  if (!submit) return { filled: true, submitted: false };
+  const button = login.submit ? findTarget(login.submit) : null;
+  if (button?.el && button.sure && !placesOrder(labelOf(button.el))) {
+    press(button.el as HTMLElement);
     return { filled: true, submitted: true };
   }
   if (pw.form) {

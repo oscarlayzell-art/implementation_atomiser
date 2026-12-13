@@ -664,7 +664,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   // The go-live QA journey counts only what happens after it starts: here, from the hat page on.
   await openPage('QA');
   const preview = await panel.locator('.qa-steps--preview .qa-step-title').evaluateAll((els) => els.map((el) => el.firstChild?.textContent));
-  check(preview.join(' | ') === 'Home | Category | Product | Cart | Confirmation | Login or signup | Identity | Consent | API engagement', `QA: the journey's steps before it starts (${preview.join(' | ')})`);
+  check(preview.join(' | ') === 'Home | Category | Product | Cart | Confirmation | Login or signup | Identity | API engagement | Consent', `QA: the journey's steps before it starts (${preview.join(' | ')})`);
   await panel.getByRole('button', { name: 'Start the QA journey' }).click();
   await wait(400);
   const qaMark = async () => (await panel.locator('nav.rail .rail-qa').innerText().catch(() => '')).trim();
@@ -836,8 +836,38 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     `QA: the steps this journey covered (${steps1.map((x) => x.join('=')).join(', ')})${stepState(steps1, 'Consent') === 'todo' ? '' : ` Consent: ${(await panel.locator('.qa-steps .qa-step', { hasText: 'Consent' }).innerText()).replace(/\s+/g, ' ').slice(0, 400)}`}`);
   const identityStep = (await panel.locator('.qa-step', { hasText: 'Identity' }).innerText()).replace(/\s+/g, ' ');
   check(identityStep.includes('Secure') && identityStep.includes('clear this site\u2019s cookies before Home'), `QA: Identity names what differs, and that the journey began with DY's cookies set (${identityStep.slice(0, 240)})`);
-  await panel.locator('.qa-step', { hasText: 'Login or signup' }).locator('.qa-step-head').click();
-  await panel.locator('.qa-step', { hasText: 'Login or signup' }).getByRole('button', { name: 'Skip: doesn\u2019t apply to this site' }).click();
+  // The Login step keeps the site's test login in view (panel only), and fills it into the sign-in form on the page.
+  const loginStep = panel.locator('.qa-step', { hasText: 'Login or signup' });
+  const loginForm = (await loginStep.locator('.qa-login').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(/^test login for localhost/i.test(loginForm), `QA Login: asks for the site's test login once (${loginForm.slice(0, 120)})`);
+  await loginStep.getByLabel('Test user or email').fill('qa-tester@example.com');
+  await loginStep.getByLabel('Test password').fill('Smoke-Pass-77');
+  await loginStep.getByRole('button', { name: 'Save test login' }).click();
+  await wait(300);
+  await loginStep.getByRole('button', { name: 'Fill the sign-in form' }).click();
+  await wait(300);
+  const noForm = (await loginStep.locator('.qa-login-said').innerText().catch(() => '')).trim();
+  // A sign-in form on the page: Fill types the login, and the site's own button is left to the TAM.
+  await shop.evaluate(() => {
+    const f = document.createElement('form');
+    f.id = 'smoke-login';
+    f.innerHTML = '<input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button>';
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      window.smokeSent = true;
+    });
+    document.body.prepend(f);
+  });
+  await loginStep.getByRole('button', { name: 'Fill the sign-in form' }).click();
+  await wait(400);
+  const typed = await shop.evaluate(() => [document.querySelector('#smoke-login [name=email]').value, document.querySelector('#smoke-login [name=password]').value, !!window.smokeSent]);
+  const filled = (await loginStep.locator('.qa-login-said').innerText().catch(() => '')).trim();
+  check(noForm.startsWith('No sign-in form showing on this page') && typed[0] === 'qa-tester@example.com' && typed[1] === 'Smoke-Pass-77' && !typed[2] && filled === 'Filled. Now click the site\u2019s own sign-in button.',
+    `QA Login: Fill types the test login into the page's form and leaves the sending to you (${noForm} | ${typed.join(', ')} | ${filled})`);
+  await shots('qa-login');
+  await shop.evaluate(() => document.querySelector('#smoke-login')?.remove());
+  await loginStep.locator('.qa-step-head').click();
+  await loginStep.getByRole('button', { name: 'Skip: doesn\u2019t apply to this site' }).click();
   await wait(300);
   const steps2 = await qaSteps();
   const engagementStep = (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' ');
@@ -883,6 +913,15 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(/^Go-live QA on localhost, started \d{1,2} \w{3} \d{4}, \d\d:\d\d:\d\d: 3 of 8 steps seen pass\n/.test(checklist) && checklist.includes('\n✓ Product: Add to Cart: ') && checklist.includes('\n✓ Confirmation: Purchase: ')
     && checklist.includes('\n✕ Identity: ') && /\n {4}Secure: .+Next step: /.test(checklist) && checklist.includes('\n– Login or signup: Skipped') && checklist.includes('\n○ Home: '),
     `QA: the checklist copies every step (${checklist.replace(/\n/g, ' ⏎ ').slice(0, 400)})`);
+  check(!checklist.includes('Smoke-Pass-77') && !checklist.includes('qa-tester@example.com'), 'QA: the test login never goes into the checklist');
+  // For DY's QA team: the implementation validation ticket, filled from the run.
+  await share(/^Copy validation ticket/);
+  const vticket = await lastCopied();
+  const tline = (name) => (vticket.split('\n').find((l) => l.startsWith(`* ${name}: `)) ?? '').slice(2);
+  check(vticket.startsWith('* Type of Validation: ') && vticket.split('\n').length === 18 && tline('Full Account Name') === 'Full Account Name: [Add yourself]' && tline('Section Number').startsWith('Section Number: 8765432 + https://adm.dynamicyield.')
+    && /^Additional Events: Add to Cart \(.+; Login \(not seen in this run\)/.test(tline('Additional Events')) && tline('Username/Password') === 'Username/Password: qa-tester@example.com / Smoke-Pass-77'
+    && /^Other Notes: Go-live QA with Implementation Atomiser [\d.]+ on /.test(tline('Other Notes')),
+    `Share: Copy validation ticket fills what the run shows, adds the saved test login, and marks the rest (${vticket.split('\n').slice(0, 18).join(' ⏎ ').slice(0, 900)})`);
   await shots('qa');
   // QA's Fixes: the API clicks with no engagement to check in DY's logs first, and questions that go
   // out only once asked.
