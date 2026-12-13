@@ -2,9 +2,11 @@
 // context can't reach the extension. It runs in Chrome's separate content-script world, and also
 // notes the TAM's own clicks so the panel can offer to repeat one as a scripted click.
 
-import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ToBridge, type UserClick, type WatcherNote } from '../shared/messages.ts';
+import { EV_HELLO, EV_NOTE, EV_PING, type ClickTestResult, type ShowOnPageResult, type ToBridge, type UserClick, type WatcherNote } from '../shared/messages.ts';
 import type { Target } from '../shared/recheck.ts';
+import { isChooseUrl } from '../shared/placement.ts';
 import { PageIdScanner } from './page-ids.ts';
+import { Placer, showSelector } from './placer.ts';
 import { acceptConsent, act, fillLogin, findResult, loginNoteFor, probe, SIGN_IN_WORDS } from './replay.ts';
 import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDeep, roleOf, selectorFor } from './selector.ts';
 
@@ -32,9 +34,17 @@ import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDe
     if (timer === undefined) timer = setTimeout(flush, 100);
   }
 
+  // Where each API campaign shows on the page, from its Choose answer.
+  const placer = new Placer((placed) => add({ kind: 'api-placed', t: performance.timeOrigin + performance.now(), url: location.href, data: placed }));
+
   document.addEventListener(EV_NOTE, (e) => {
     try {
-      add(JSON.parse(String((e as CustomEvent).detail)) as WatcherNote);
+      const n = JSON.parse(String((e as CustomEvent).detail)) as WatcherNote;
+      add(n);
+      if (n.kind === 'fetch-response' || n.kind === 'xhr-response') {
+        const d = n.data as { url?: unknown; body?: unknown; cut?: unknown; status?: unknown } | null;
+        if (d && typeof d.url === 'string' && typeof d.body === 'string' && d.cut !== true && isChooseUrl(d.url)) placer.answer(d.body);
+      }
     } catch {
       // ignore
     }
@@ -146,6 +156,14 @@ import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDe
         else sendResponse(probe(msg.consent));
       } catch (e) {
         sendResponse({ error: String(e) });
+      }
+      return;
+    }
+    if (msg.type === 'show-on-page') {
+      try {
+        sendResponse('key' in msg ? placer.show(msg.key, msg.label) : showSelector(msg.selector, msg.label));
+      } catch (e) {
+        sendResponse({ found: false, error: String(e) } satisfies ShowOnPageResult);
       }
       return;
     }

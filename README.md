@@ -279,6 +279,19 @@ view. Script first, a `_dyjsession` Choose returned that the site leaves alone i
 keep, not a finding. Cookie reads that name other IDs than the ones Chrome reported setting (an
 incognito tab's cookies read from the profile's store, as builds before 0.6.2 did) are left out.
 
+Where each API campaign sits on the page: as a Choose answer arrives, the bridge reads what it
+will show (each recommended product's page, image and name from `productData`; a custom code
+campaign's text of 12 characters or more, its links and images) and looks for them in the page for
+10 seconds. The Choose card then says "On the page: 6 of 8 products, in #recs … div.grid", or what
+text it matched, or that it wasn't found. **Show on page** scrolls the tab to it and outlines it
+for 3 seconds with a box of the extension's own; nothing on the site changes. Any tab can send the
+same `show-on-page` message with a CSS selector instead. A click with no CLICK or SLOT_CLICK from
+the browser waits 10 seconds, then turns amber with how to check DY's API logs (the logs link, the
+visitor's `dyid` with Copy for the filter, the click's time) and **Found it in the logs** / **Not
+in the logs**; the mark is kept in the panel per site, `dyid` and click, and the visit card counts
+clicks still to check. A click on DY's content usually opens the next page, so **Your click on the
+last page** shows its result at the top of the new page until your next click or page.
+
 - **Setup found:** script only; script + API, with Choose first (the first Choose went out before
   DY's script ran) or script first; API only; script + API with Choose not in the browser
   (Engagement calls only); or script + API with Choose on the server (the page held a Choose

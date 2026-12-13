@@ -21,7 +21,7 @@ import {
   type CookieInfo,
   type LogEntry,
 } from '../shared/log.ts';
-import { targetKey, type ClickTestResult, type RecEdit, type ToBackground, type WatcherNote } from '../shared/messages.ts';
+import { targetKey, type ClickTestResult, type RecEdit, type ShowOnPageResult, type ToBackground, type WatcherNote } from '../shared/messages.ts';
 import { recKey, runsKey, RUN_TABS_KEY, type Recording, type SiteRuns } from '../shared/recheck.ts';
 import { hostOf, hostOnSite, patternSite, siteOf } from '../shared/site.ts';
 
@@ -693,6 +693,15 @@ chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) =
         return (recording = recording.then(() => record(msg.tabId)).catch(() => undefined));
       })
       .then(() => sendResponse(true));
+    return true;
+  }
+  if (msg.type === 'show-on-page') {
+    // Only ever when the TAM presses Show on page: the bridge draws a box of its own over the page.
+    const { type: _type, tabId, ...what } = msg;
+    void chrome.tabs
+      .sendMessage(tabId, { type: 'show-on-page', ...what })
+      .catch((e: unknown): ShowOnPageResult => ({ found: false, error: String(e) }))
+      .then((r) => sendResponse(r));
     return true;
   }
   if (msg.type === 'click-test') {

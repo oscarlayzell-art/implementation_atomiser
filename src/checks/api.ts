@@ -522,7 +522,7 @@ export interface DyClick {
 /** Engagements of these types report a click. */
 const CLICK_TYPES = new Set(['CLICK', 'SLOT_CLICK']);
 /** How long after a click its Engagement call may leave. */
-const CLICK_WINDOW_MS = 10_000;
+export const CLICK_WINDOW_MS = 10_000;
 /** A click opened a page when its route change or page request started this soon after it. */
 const NAV_MS = 2000;
 /** ...and that page set a product context this soon after the click. */

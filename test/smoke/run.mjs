@@ -60,7 +60,8 @@ addEventListener('pagehide', () => navigator.sendBeacon('https://async-px.dynami
 </body></html>`;
 const productBody = (title, sku, extra = '') => `<nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/category/socks">Socks</a></li><li>${title}</li></ol></nav>
 <h1>${title}</h1><button id="atc" onclick="addToCart('${sku}')">Add to cart</button>
-<ul class="grid"><li><button class="add" onclick="addToCart('SKU-1')">Add</button></li><li><button class="add" onclick="addToCart('SKU-2')">Add</button></li></ul>
+<p class="promo">Free delivery on every order today</p>
+<ul class="grid"><li><a class="pl" href="/product/rec-one">Rec one</a><button class="add" onclick="addToCart('SKU-1')">Add</button></li><li><a class="pl" href="/product/rec-two">Rec two</a><button class="add" onclick="addToCart('SKU-2')">Add</button></li></ul>
 ${extra}<a id="next" href="/product/hat">Next product</a> <a id="to-cart" href="/cart">Cart</a>`;
 // The cart page's context, from the cart in local storage as the page renders.
 const cartContext = "{ type: 'CART', data: JSON.parse(localStorage.getItem('shop-cart') || '[]').map((x) => x.productId) }";
@@ -156,8 +157,8 @@ const staticJs = `
 // DY's answer to the shop's Choose: a decision, recommendations and a campaign with no decision.
 const chooseAnswer = {
   choices: [
-    { id: 1001, name: 'PDP Hero', type: 'DECISION', decisionId: 'dec-hero', groups: [], variations: [{ id: 2001, payload: { type: 'CUSTOM_JSON', data: { title: 'Hello' } }, analyticsMetadata: { campaignName: 'PDP Hero', variationName: 'Variation B' } }] },
-    { id: 1002, name: 'PDP Recs', type: 'RECS_DECISION', decisionId: 'dec-recs', groups: [], variations: [{ id: 2002, payload: { type: 'RECS', data: { custom: {}, slots: [{ sku: 'SKU-1', slotId: 'slot-one', productData: {} }, { sku: 'SKU-2', slotId: 'slot-two', productData: {} }] } } }] },
+    { id: 1001, name: 'PDP Hero', type: 'DECISION', decisionId: 'dec-hero', groups: [], variations: [{ id: 2001, payload: { type: 'CUSTOM_JSON', data: { title: 'Free delivery on every order today' } }, analyticsMetadata: { campaignName: 'PDP Hero', variationName: 'Variation B' } }] },
+    { id: 1002, name: 'PDP Recs', type: 'RECS_DECISION', decisionId: 'dec-recs', groups: [], variations: [{ id: 2002, payload: { type: 'RECS', data: { custom: {}, slots: [{ sku: 'SKU-1', slotId: 'slot-one', productData: { url: 'https://shop.example/product/rec-one', name: 'Rec one' } }, { sku: 'SKU-2', slotId: 'slot-two', productData: { url: 'https://shop.example/product/rec-two', image_url: 'https://cdn.example/rec-two-front.jpg' } }] } } }] },
     { id: 1003, name: 'Free delivery bar', type: 'NO_DECISION', groups: [], variations: [] },
   ],
   cookies: [{ name: '_dyid_server', value: DYID, maxAge: 31536000 }, { name: '_dyjsession', value: JSESSION, maxAge: 1800 }],
@@ -472,6 +473,16 @@ try {
   const lines = await card.innerText();
   check(lines.includes('Sent the visitor\u2019s IDs, the same as the cookies') && lines.includes('The 2 cookies it returned were set, with their maxAge') && /3 campaigns: PDP Hero \(Variation B\), PDP Recs \(2 products\), Free delivery bar \(nothing\)/.test(lines),
     `Choose card: IDs and cookies in a line each, campaigns in the summary (${lines.replace(/\s+/g, ' ').slice(0, 260)})`);
+  check(/On the page: 2 of 2 products, in ul\.grid/.test(lines) && lines.includes('PDP Hero: On the page, matched by its text \u201cFree delivery on every order today\u201d, in p.promo'),
+    `Choose card: where each campaign sits on the page (${(/PDP Hero: On[^\n]*|On the page[^\n]*/.exec(lines) ?? ['none'])[0]})`);
+  await card.locator('.api-show').first().click();
+  await wait(400);
+  const outlined = await shop.evaluate(() => !!document.getElementById('__atomiser_outline__'));
+  const gone = (await card.innerText()).includes('Not on the page now');
+  check(shop.url().includes('/product/socks') ? outlined : gone, `Show on page: outlined in the tab, or not on the page now (${shop.url()}, outlined ${outlined})`);
+  await card.locator('.api-show').nth(1).click();
+  await wait(400);
+  await shop.screenshot({ path: join(out, 'show-on-page.png') });
   check(!(await card.locator('.api-raw').count()), 'Choose card: tables and raw bodies folded');
   await card.locator('.api-more > summary').click();
   await wait(150);
@@ -660,8 +671,24 @@ try {
   check(facts2.endsWith('· 2 on the server') && (await panel.locator('.api-setup-tag').innerText()) === 'script + API · script first · server too', `API calls: two decisions chosen on the server, and the setup says so (${facts2})`);
   const serverCard = await panel.locator('.api-card', { hasText: 'Chosen on the server' }).first().innerText();
   check(/Variation 3003[\s\S]*3 products: SKU-31, SKU-32, SKU-888[\s\S]*#recs … div\.tile/.test(serverCard) && /Variation 4004[\s\S]*answer \/api\/banner/.test(serverCard), `API calls: the server card names the variations, SKUs and places (${serverCard.replace(/\s+/g, ' ').slice(0, 200)})`);
-  const clicksCard = await panel.locator('.api-card[aria-label="Your click on content Choose picked"]').first().innerText();
-  check(clicksCard.includes('No CLICK or SLOT_CLICK from the browser: the customer\u2019s server may report it'), `API calls: the click on a recommendation, with no Engagement from the browser (${clicksCard.replace(/\s+/g, ' ').slice(0, 160)})`);
+  const clickCard = panel.locator('.api-card[aria-label="Your click on content Choose picked"]').first();
+  const waitingText = await clickCard.innerText();
+  // For 10 seconds after the click the card waits for its CLICK or SLOT_CLICK, then asks for a look in DY's API logs.
+  check(/Waiting for a CLICK or SLOT_CLICK · \d+ s of 10/.test(waitingText) || waitingText.includes('no engagement'), `API calls: the click waits for its engagement (${waitingText.replace(/\s+/g, ' ').slice(0, 160)})`);
+  await panel.locator('.api-card--check').first().waitFor({ timeout: 15000 });
+  const clicksCard = await clickCard.innerText();
+  check(clicksCard.includes('No CLICK or SLOT_CLICK left the browser: the customer\u2019s server may report it') && /Check it in DY[\s\S]*DY\u2019s API logs for section 8765432[\s\S]*Filter by this visitor\u2019s dyid[\s\S]*Look for a CLICK or SLOT_CLICK at about \d\d:\d\d:\d\d/i.test(clicksCard),
+    `API calls: the click on a recommendation, with no Engagement from the browser, and how to check DY's logs (${clicksCard.replace(/\s+/g, ' ').slice(0, 300)})`);
+  check((await panel.locator('.api-visit .site-title').innerText()) === '1 click to check in DY\u2019s API logs', `API calls: the visit card asks for the check (${await panel.locator('.api-visit .site-title').innerText()})`);
+  await shots('api-noeng');
+  await clickCard.locator('.api-mark-missing').click();
+  await wait(150);
+  const marked = (await clickCard.innerText()).replace(/\s+/g, ' ');
+  const clicksFact = (await panel.locator('.api-facts .site-fact', { hasText: 'Clicks' }).innerText()).replace(/\s+/g, ' ');
+  check(marked.includes('You marked it not in DY\u2019s API logs') && !(await clickCard.locator('.api-checkdy').count()) && clicksFact.includes('1 not in DY\u2019s API logs'), `API calls: marked not in the logs (${marked.slice(0, 200)} | ${clicksFact})`);
+  await clickCard.locator('.api-undo').click();
+  await wait(150);
+  check((await clickCard.locator('.api-checkdy').count()) === 1, 'API calls: Undo brings the steps back');
   const signs2 = await panel.locator('.check', { hasText: 'Signs that Choose runs on the customer' }).first().locator('.check-detail').textContent();
   check((signs2 ?? '').startsWith('The page held IDs of 2 Choose decisions (3 products) that no Choose in the browser returned, in #recs … div.tile and #page-data and in the site\u2019s own answer from /api/banner'), `API calls: the page's IDs are the first sign of Choose on the server (${signs2})`);
   const clickCheck = await panel.locator('.check', { hasText: 'Clicks on content Choose picked are reported' }).first().locator('.check-detail').textContent();
@@ -694,6 +721,8 @@ try {
     opened = await clickCards();
   }
   check(/You opened SKU-888 .*SLOT_CLICK left the browser \d+ ms later/.test(opened), `API calls: the tile click counts by the product it opened (${opened.slice(0, 220)})`);
+  const carriedText = (await panel.locator('.api-carried').allInnerTexts()).join(' ').replace(/\s+/g, ' ');
+  check(/^Your click on the last page Open the last page on \/product\/hat, which opened this page .*You opened SKU-888/i.test(carriedText), `API calls: the click on the last page follows you to the page it opened (${carriedText.slice(0, 200)})`);
   const clickCheck2 = await panel.locator('.check', { hasText: 'Clicks on content Choose picked are reported' }).first().locator('.check-detail').textContent();
   check((clickCheck2 ?? '').includes('after 1 of the 2 clicks on content Choose picked (\u201cAdd\u201d in #recs … div.tile)') && (clickCheck2 ?? '').includes('The click that opened SKU-888 counts by that product'),
     `API calls: the click check names how the tile click was placed (${clickCheck2})`);

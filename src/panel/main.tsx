@@ -1469,7 +1469,7 @@ function App() {
             (current ? <SetupPage group={current} report={reports.setup} /> : <p class="empty">Waiting for the page to load…</p>)}
           {page === 'context' && <ContextPage log={log} report={reports.context} now={clockNow} starting={missed?.starting ? missed.group.page?.url ?? null : null} />}
           {page === 'events' && <EventsPage log={log} report={reports.events} onClear={() => void clear()} />}
-          {page === 'api' && <ApiPage log={log} report={reports.api} onNavigate={setPage} />}
+          {page === 'api' && <ApiPage log={log} report={reports.api} onNavigate={setPage} tabId={tab.tabId} now={now} />}
           {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} />}
           {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
           {page === 'errors' && <ErrorsPage r={reports.errors} />}

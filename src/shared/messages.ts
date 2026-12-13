@@ -31,6 +31,8 @@ export type ToBackground =
   | { type: 'sync' }
   | { type: 'clear'; tabId: number }
   | { type: 'click-test'; tabId: number; selector: string }
+  /** Show on page: scroll the tab to a campaign and outline it for 3 seconds (see ShowOnPage). */
+  | ({ type: 'show-on-page'; tabId: number } & ShowOnPage)
   /** A run opened this tab (on) or ended (off): never record it. */
   | { type: 'run-tab'; tabId: number; on: boolean }
   /** A run is waiting for the TAM in this tab: the toolbar shows it. Null when it carries on. */
@@ -55,6 +57,7 @@ export interface RunControl {
 
 export type ToBridge =
   | { type: 'click-test'; selector: string }
+  | ({ type: 'show-on-page' } & ShowOnPage)
   /** Re-check: find an element by its target's cues. */
   | { type: 'rc-find'; target: Target }
   /** Re-check: click it, or pick the option or box a choice recorded. Never a button that places an order. */
@@ -65,6 +68,21 @@ export type ToBridge =
   | { type: 'rc-login'; login: { user: Target | null; password: Target | null; submit: Target | null }; user: string; password: string }
   /** Re-check: a look at the page: bot checks, payment fields, sold-out wording, sign-in fields, a cookie banner. */
   | { type: 'rc-probe'; consent: Target | null };
+
+/**
+ * What Show on page outlines: an API campaign the bridge placed from its Choose answer (by its
+ * decision ID, else its selector name), or any element a CSS selector finds (a script campaign's
+ * spot from DY's own config). The label names it on the outline.
+ */
+export type ShowOnPage = { key: string; label?: string } | { selector: string; label: string };
+
+/** Show on page's answer: whether it found something to outline, how many, and where. */
+export interface ShowOnPageResult {
+  found: boolean;
+  count?: number;
+  where?: string | null;
+  error?: string;
+}
 
 export interface FindResult {
   found: boolean;

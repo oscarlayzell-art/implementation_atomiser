@@ -378,6 +378,15 @@ function noteSummary(kind: string, data: unknown, pageUrl: string): Summary {
         ? { tag: 'ids', style: 'plain', text: `The site's answer held ${what || 'DY IDs'}`, sub: String(d.url ?? '') }
         : { tag: 'ids', style: 'plain', text: `The page held ${what || 'DY IDs'}`, sub: places.slice(0, 3).join(' · ') || undefined };
     }
+    case 'api-placed': {
+      const name = String(d.name || 'An API campaign');
+      const found = Number(d.found) || 0;
+      const total = Number(d.total) || 0;
+      const how = Array.isArray(d.how) ? (d.how as unknown[]).map(String).join(', ') : '';
+      return found
+        ? { tag: 'place', style: 'plain', text: `${name} shows on the page${d.kind === 'products' ? `: ${found} of ${total} products` : ''}${d.where ? `, in ${String(d.where)}` : ''}`, sub: how ? `matched by ${how}` : undefined }
+        : { tag: 'place', style: 'plain', text: `${name}: not found on the page`, sub: `none of the ${total} ${d.kind === 'products' ? 'products' : 'pieces'} in Choose’s answer showed in 10 s` };
+    }
     case 'click-test':
       return {
         tag: 'script',
