@@ -5,6 +5,7 @@ import { qaReport } from '../src/checks/qa.ts';
 import {
   addRun, compareRuns, coverageOf, fixKey, MAX_RUNS, previousRun, reviewOf, snapshotRun, triageAfter, type QaRun, type Triage,
 } from '../src/checks/qa-runs.ts';
+import { aiJson, emailText, reportHtml, ticketsMarkdown } from '../src/checks/share.ts';
 import type { LogEntry } from '../src/shared/log.ts';
 import { T0 } from './fixtures.ts';
 import { ADD, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
@@ -18,7 +19,7 @@ const cart = [LINE('100245')];
 /** A journey through the tag manager: home, then a product with an Add to Cart (value as given). */
 const visit = (at: number, value: unknown, addToCart = true): LogEntry[] => [
   ...viaGtm(at, '/', { type: 'HOMEPAGE', data: [''] }, [SYNC([])]),
-  ...viaGtm(at + MINUTE, '/p/100245', { type: 'PRODUCT', data: ['100245'] }, [SYNC([]), ...(addToCart ? [[1500, 'Add to Cart', { ...ADD('100245', cart), ...(value === undefined ? {} : { value }) }] as const] : [])]),
+  ...viaGtm(at + MINUTE, '/p/100245', { type: 'PRODUCT', data: ['100245'] }, [SYNC([]), ...(addToCart ? [[1500, 'Add to Cart', { ...ADD('100245', cart), ...(value === undefined ? {} : { value }) }] as [number, string, Record<string, unknown>]] : [])]),
 ];
 
 function run(log: LogEntry[], since: number, before: QaRun | null = null): QaRun {
@@ -113,4 +114,40 @@ test('runs are kept newest first, ten per site, and a run compares with the one 
   assert.equal(previousRun(runs, T0 + 11 * MINUTE)?.id, 'r10');
   // The same run saved again replaces itself.
   assert.equal(addRun(runs, { ...runs[0] }).length, MAX_RUNS);
+});
+
+test('what is shared after a re-test: priority, still there since, and what was fixed', () => {
+  const second = visit(30 * MINUTE, undefined);
+  const cur = { fixes: fixList(second, O), coverage: coverageOf(checksSeen(second)) };
+  const c = compareRuns(run1, cur);
+  const triage = triageAfter({ snippet: { priority: 'high' } }, c, T0 + 40 * MINUTE);
+  const l = reviewOf(cur.fixes, { triage, comparison: c, firstSeen: run1.firstSeen });
+  const o = { timeZone: 'UTC' };
+
+  const mail = emailText(l, o);
+  assert.match(mail, /SUMMARY\nOne fix is confirmed since our check on \d+ \w+ \d{4}, \d\d:\d\d\. /);
+  assert.match(mail, /\nHIGH PRIORITY\n1\. DY is loaded through your tag manager, not the page itself\n/);
+  assert.match(mail, /Priority: High · .* · Still there since our check on /);
+  assert.match(mail, /FIXED SINCE OUR LAST CHECK\n- Basket adds now reach DY with their value\. Confirmed .*: Sent 25/);
+  assert.match(mail, /- Start with the high-priority fix\./);
+
+  const html = reportHtml(l, o);
+  assert.match(html, /<h2>Since our last check<\/h2><span class="since-count">1 of 2 fixes done<\/span>/);
+  assert.match(html, /<span class="pill">High<\/span>/);
+  assert.match(html, /<h2>Fixed since our last check<\/h2>/);
+
+  const tickets = ticketsMarkdown(l, o);
+  assert.match(tickets, /Fix 1 of 1 · Priority: High · Closes /);
+  assert.match(tickets, /Fixed since our last check: Basket adds now reach DY with their value\. No tickets for these\./);
+  assert.ok(!tickets.includes('## [DY] Add to Cart'));
+
+  const json = aiJson(l) as { tasks: Array<{ priority: string | null }>; done: Array<{ confirmed: boolean }> };
+  assert.deepEqual(json.tasks.map((t) => t.priority), ['high']);
+  assert.deepEqual(json.done.map((d) => d.confirmed), [true]);
+});
+
+test('with no choices made, what is shared reads as before', () => {
+  const l = reviewOf(run1.fixes, { triage: {} });
+  assert.equal(emailText(l), emailText(run1.fixes));
+  assert.equal(reportHtml(l), reportHtml(run1.fixes));
 });

@@ -51,28 +51,79 @@ export function whenText(l: FixList, timeZone?: string, zone = true): string {
 
 const loadsText = (n: number): string => `${n} page ${n === 1 ? 'load' : 'loads'}`;
 
-/** Business: grouped by outcome, in the order of the fix list, numbered across groups. */
+const PRIORITY_NAME = { high: 'High', medium: 'Medium', low: 'Low' } as const;
+
+/**
+ * Business: grouped by priority once the account manager has set one (the list is already High
+ * first), else by outcome, in the order of the fix list, numbered across groups.
+ */
 function groups(l: FixList): Array<{ name: string; items: Array<{ n: number; fix: FixItem }> }> {
   const out: Array<{ name: string; items: Array<{ n: number; fix: FixItem }> }> = [];
+  const byPriority = l.fixes.some((f) => f.priority);
   l.fixes.forEach((fix, i) => {
-    let g = out.find((x) => x.name === fix.group);
-    if (!g) out.push((g = { name: fix.group, items: [] }));
+    const name = byPriority ? (fix.priority ? `${PRIORITY_NAME[fix.priority]} priority` : 'Other fixes') : fix.group;
+    let g = out.find((x) => x.name === name);
+    if (!g) out.push((g = { name, items: [] }));
     g.items.push({ n: i + 1, fix });
   });
   return out;
 }
 
-function businessMeta(f: FixItem): string {
-  return [f.business.seen, f.business.who, f.business.effort ? `Usual effort: ${f.business.effort}` : null].filter(Boolean).join(' · ');
+/** "13 Dec 2026, 11:53". */
+function stamp(t: number, timeZone?: string): string {
+  return `${fmt(t, timeZone, { day: 'numeric', month: 'short', year: 'numeric' })}, ${fmt(t, timeZone, { hour: '2-digit', minute: '2-digit', hour12: false })}`;
 }
 
-function developerMeta(l: FixList, f: FixItem, i: number): string {
+/** Against the last run: still there since it, or not re-checked this time. */
+function retestLine(f: FixItem, timeZone?: string): string | null {
+  if (f.retest === 'untested') return `Not re-checked this time: still open from ${f.since ? `our check on ${stamp(f.since, timeZone)}` : 'our last check'}`;
+  if (f.since) return `Still there since our check on ${stamp(f.since, timeZone)}`;
+  return null;
+}
+
+function businessMeta(f: FixItem, timeZone?: string, withPriority = true): string {
+  // A fix carried over from the last check wasn't seen in this one: its line says so instead.
+  return [withPriority && f.priority ? `Priority: ${PRIORITY_NAME[f.priority]}` : null, f.retest === 'untested' ? null : f.business.seen, f.business.who, f.business.effort ? `Usual effort: ${f.business.effort}` : null, retestLine(f, timeZone)].filter(Boolean).join(' · ');
+}
+
+/** "Two fixes are confirmed since our check on 13 Dec 2026, 11:53." Empty without a re-test. */
+function sinceText(l: FixList, timeZone?: string): string {
+  const r = l.review;
+  if (!r?.against) return '';
+  const confirmed = r.fixed.filter((f) => f.by === 'retest').length;
+  const when = stamp(r.against.since, timeZone);
+  if (!confirmed) return `Nothing is confirmed fixed yet since our check on ${when}.`;
+  return `${capital(count(confirmed))} ${confirmed === 1 ? 'fix is' : 'fixes are'} confirmed since our check on ${when}.`;
+}
+
+/** The summary, led by what a re-test confirmed. */
+function summaryOf(l: FixList, timeZone?: string): string {
+  return [sinceText(l, timeZone), l.summary].filter(Boolean).join(' ');
+}
+
+/** Done fixes: confirmed by a re-test, or marked done by the account manager. */
+function fixedItems(l: FixList, timeZone?: string): Array<{ title: string; how: string }> {
+  return (l.review?.fixed ?? []).map((f) => ({
+    title: f.title,
+    how: f.by === 'retest'
+      ? `${f.at ? `Confirmed ${stamp(f.at, timeZone)}: ` : 'Confirmed in this check: '}${f.how}`
+      : `Marked done by your DY contact${f.at ? ` on ${stamp(f.at, timeZone)}` : ''}. A re-check will confirm it.`,
+  }));
+}
+
+function fixedHeading(l: FixList): string {
+  return l.review?.against ? 'Fixed since our last check' : 'Done';
+}
+
+function developerMeta(l: FixList, f: FixItem, i: number, timeZone?: string): string {
   return [
     `Fix ${i + 1} of ${l.fixes.length}`,
+    f.priority ? `Priority: ${PRIORITY_NAME[f.priority]}` : null,
     `Closes ${list(f.checks)}`,
-    f.developer.seen,
+    f.retest === 'untested' ? null : f.developer.seen,
     `Who: ${f.developer.who.charAt(0).toLowerCase()}${f.developer.who.slice(1)}`,
     f.developer.effort ? `Usual effort: ${f.developer.effort}` : null,
+    retestLine(f, timeZone),
   ].filter(Boolean).join(' · ');
 }
 
@@ -106,7 +157,7 @@ export function emailHtml(l: FixList, o: ShareOptions = {}): string {
   if (o.note?.trim()) parts.push(`<p style="${E.p}">${escapeHtml(o.note.trim()).replace(/\n/g, '<br>')}</p><hr style="border: 0; border-top: 1px solid #d5d9d2; margin: 14px 0;">`);
   parts.push(`<h2 style="${E.h2}">${escapeHtml(reviewTitle(l))}</h2>`);
   parts.push(`<p style="${E.meta}">${escapeHtml(reviewMeta(l, o))}</p>`);
-  parts.push(`<h3 style="${E.h3}">Summary</h3><p style="${E.p}">${inline(l.summary, c)}</p>`);
+  parts.push(`<h3 style="${E.h3}">Summary</h3><p style="${E.p}">${inline(summaryOf(l, o.timeZone), c)}</p>`);
   if (l.working.length) {
     parts.push(`<h3 style="${E.h3}">What’s working</h3><ul style="margin: 0; padding-left: 20px;">`);
     for (const w of l.working) parts.push(`<li style="margin: 0 0 3px;">${inline(w, c)}</li>`);
@@ -119,10 +170,15 @@ export function emailHtml(l: FixList, o: ShareOptions = {}): string {
       for (const { n, fix } of g.items) {
         parts.push(`<p style="${E.title}">${n}. ${inline(fix.business.title, c)}</p>`);
         parts.push(`<p style="${E.p}">${inline(fix.business.why, c)}</p>`);
-        parts.push(`<p style="${E.small}">${inline(businessMeta(fix), c)}</p>`);
+        parts.push(`<p style="${E.small}">${inline(businessMeta(fix, o.timeZone), c)}</p>`);
         parts.push(`<p style="margin: 0 0 12px;"><span style="${E.muted}">Done when</span> ${inline(fix.business.done, c)}</p>`);
       }
     }
+  }
+  const done = fixedItems(l, o.timeZone);
+  if (done.length) {
+    parts.push(`<h3 style="${E.h3}">${fixedHeading(l)}</h3>`);
+    for (const d of done) parts.push(`<p style="${E.p}"><b>✓ ${inline(d.title, c)}</b><br><span style="${E.muted}">${inline(d.how, c)}</span></p>`);
   }
   if (l.questions.length) {
     parts.push(`<h3 style="${E.h3}">${l.questions.length === 1 ? 'Question' : 'Questions'} for your team</h3>`);
@@ -136,6 +192,7 @@ export function emailHtml(l: FixList, o: ShareOptions = {}): string {
 
 function nextSteps(l: FixList): string[] {
   return [
+    ...(l.fixes.some((f) => f.priority === 'high') ? [`Start with the high-priority ${l.fixes.filter((f) => f.priority === 'high').length === 1 ? 'fix' : 'fixes'}.`] : []),
     ...(l.fixes.length ? ['Your developers get one ticket per fix, with the evidence and how to check it.'] : []),
     l.fixes.length ? 'Once the fixes are live, we’ll re-run this check and send an updated review showing what’s fixed.' : 'We’ll re-run this check after your next release.',
   ];
@@ -144,18 +201,20 @@ function nextSteps(l: FixList): string[] {
 export function emailText(l: FixList, o: ShareOptions = {}): string {
   const out: string[] = [];
   if (o.note?.trim()) out.push(o.note.trim(), '', '---', '');
-  out.push(reviewTitle(l), reviewMeta(l, o), '', 'SUMMARY', plain(l.summary), '');
+  out.push(reviewTitle(l), reviewMeta(l, o), '', 'SUMMARY', plain(summaryOf(l, o.timeZone)), '');
   if (l.working.length) out.push('WHAT’S WORKING', ...l.working.map((w) => `- ${plain(w)}`), '');
   if (l.fixes.length) {
     out.push('WHAT TO FIX');
     for (const g of groups(l)) {
       out.push('', g.name.toUpperCase());
       for (const { n, fix } of g.items) {
-        out.push(`${n}. ${plain(fix.business.title)}`, `   ${plain(fix.business.why)}`, `   ${plain(businessMeta(fix))}`, `   Done when ${plain(fix.business.done)}`);
+        out.push(`${n}. ${plain(fix.business.title)}`, `   ${plain(fix.business.why)}`, `   ${plain(businessMeta(fix, o.timeZone))}`, `   Done when ${plain(fix.business.done)}`);
       }
     }
     out.push('');
   }
+  const done = fixedItems(l, o.timeZone);
+  if (done.length) out.push(fixedHeading(l).toUpperCase(), ...done.map((d) => `- ${plain(d.title)}. ${plain(d.how)}`), '');
   if (l.questions.length) {
     out.push(l.questions.length === 1 ? 'QUESTION FOR YOUR TEAM' : 'QUESTIONS FOR YOUR TEAM');
     for (const q of l.questions) out.push(`${q.title} ${plain(q.business)}`);
@@ -180,7 +239,7 @@ function footer(l: FixList, o: ShareOptions): string {
 export function ticketMarkdown(l: FixList, fix: FixItem, o: ShareOptions = {}): string {
   const i = l.fixes.indexOf(fix);
   const d = fix.developer;
-  const out: string[] = [`## [DY] ${d.title}`, '', developerMeta(l, fix, i), ''];
+  const out: string[] = [`## [DY] ${d.title}`, '', developerMeta(l, fix, i, o.timeZone), ''];
   if (d.why) out.push(`**Why it matters.** ${d.why}`, '');
   if (d.saw.length === 1) out.push(`**What we saw.** ${d.saw[0]}`, '');
   else out.push('**What we saw**', '', ...d.saw.map((s) => `- ${s}`), '');
@@ -213,8 +272,9 @@ export function ticketsMarkdown(l: FixList, o: ShareOptions = {}): string {
     [`Checked ${whenText(l, o.timeZone)}`, loadsText(l.loads), l.sectionId ? `DY section ${l.sectionId}${l.region ? ` (${l.region} data centre)` : ''}` : null, l.tool].filter(Boolean).join(' · '),
     '',
     l.fixes.length
-      ? `${capital(count(l.fixes.length))} ${l.fixes.length === 1 ? 'fix' : 'fixes'}, in the order to do them${l.questions.length ? `, then ${count(l.questions.length)} ${l.questions.length === 1 ? 'question' : 'questions'}` : ''}. Each fix is one ticket.`
+      ? `${capital(count(l.fixes.length))} ${l.fixes.length === 1 ? 'fix' : 'fixes'}, in the order to do them${l.questions.length ? `, then ${count(l.questions.length)} ${l.questions.length === 1 ? 'question' : 'questions'}` : ''}. Each fix is one ticket.${l.fixes.some((f) => f.priority) ? ' Highest priority first.' : ''}`
       : 'Nothing to fix in this check.',
+    ...(l.review?.fixed.length ? ['', `${fixedHeading(l)}: ${l.review.fixed.map((f) => f.title).join('; ')}. No tickets for these.`] : []),
   ];
   const body = l.fixes.map((f) => ticketMarkdown(l, f, o));
   const qs = l.questions.length ? [`## ${l.questions.length === 1 ? 'Question' : 'Questions'} before any change to server calls`, '', ...l.questions.map(questionMarkdown)] : [];
@@ -269,7 +329,7 @@ export function aiMarkdown(l: FixList): string {
   ];
   l.fixes.forEach((f, i) => {
     const a = f.ai;
-    out.push('', `## Task ${i + 1}: ${a.title}`, '', `Checks: ${f.checks.join(', ')}`, '');
+    out.push('', `## Task ${i + 1}: ${a.title}`, '', `Checks: ${f.checks.join(', ')}${f.priority ? ` · Priority: ${PRIORITY_NAME[f.priority]}` : ''}`, '');
     if (a.evidence.length === 1 && !a.table) out.push(`**Evidence from the live site:** ${a.evidence[0]}`, '');
     else out.push('**Evidence from the live site**', '', ...a.evidence.map((e) => `- ${e}`), '');
     if (a.table) out.push(mdTable(a.table.head, a.table.rows), '');
@@ -303,11 +363,13 @@ export function aiJson(l: FixList): Record<string, unknown> {
       title: plain(f.ai.title),
       checks: f.checks,
       seen: f.developer.seen.replace(/^Seen (on )?/, ''),
+      priority: f.priority ?? null,
       docs: f.developer.docs?.url ?? null,
       humanSteps: f.ai.humanSteps.map(plain),
       acceptance: f.ai.acceptance.map(plain),
     })),
     questions: l.questions.map((q) => ({ checks: q.checks, ask: q.ask })),
+    ...(l.review?.fixed.length ? { done: l.review.fixed.map((f) => ({ title: f.title, confirmed: f.by === 'retest', at: f.at === null ? null : utc(f.at) })) } : {}),
   };
 }
 
@@ -331,6 +393,14 @@ pre{margin:6px 0 10px;padding:10px 12px;background:#f3f5f2;border:1px solid #e3e
 pre code{background:none;padding:0}pre .del{background:#fbe9e7;display:block}pre .add{background:#e6f4ea;display:block}
 table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e3e6e1;font-size:13px;margin:0 0 14px}th,td{text-align:left;padding:7px 10px;border-top:1px solid #e3e6e1;vertical-align:top}th{background:#f7f8f6;font-size:12px;color:#4b5149}
 td.mono{font-family:Consolas,Menlo,monospace;font-size:12px;word-break:break-all}td.nowrap{white-space:nowrap;word-break:normal}.appendix{margin-top:28px;padding-top:18px;border-top:1px solid #d5d9d2}.appendix h2{font-size:15px}
+h4 .pill,.pill{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:6px;background:#ecebff;color:#3f3c9e;font-size:12px;font-weight:700;vertical-align:2px}li .pill{margin:0 6px 0 0}
+.since{background:#fff;border:1px solid #e3e6e1;border-radius:12px;padding:16px 20px;margin:0 0 6px}.since h2{margin:0}.since-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px}
+.since-count{color:#1f7a45;font-weight:600;font-size:14px}.bar{height:8px;border-radius:99px;background:#e3e6e1;overflow:hidden;margin:8px 0 12px}.bar i{display:block;height:100%;background:#1f7a45}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:20px}.label{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#5b6158;font-weight:700;margin:0 0 6px}
+ul.todo{list-style:none;padding:0;margin:0}ul.todo li{margin:0 0 6px}
+ul.fixed{list-style:none;padding:0;margin:0}ul.fixed li{display:flex;flex-direction:column;gap:2px;margin:0 0 8px;padding:12px 14px 12px 38px;position:relative;background:#eaf5ee;border:1px solid #cfe6d7;border-radius:10px}
+ul.fixed li:before{content:"";position:absolute;left:16px;top:17px;width:9px;height:5px;border-left:2px solid #1f7a45;border-bottom:2px solid #1f7a45;transform:rotate(-45deg)}ul.fixed span{font-size:13.5px;color:#3a3f38}
+@media(max-width:600px){.cols{grid-template-columns:1fr}}
 button.print{font:600 13px inherit;padding:8px 14px;border-radius:8px;border:1px solid #c9cec6;background:#fff;cursor:pointer}
 @media print{body{background:#fff}button.print{display:none}article,.question{break-inside:avoid}details>summary{list-style:none}}
 `;
@@ -342,9 +412,9 @@ function htmlCode(c: Code): string {
   return `<pre><code>${escapeHtml(c.text)}</code></pre>`;
 }
 
-function developerDetails(l: FixList, f: FixItem, i: number): string {
+function developerDetails(l: FixList, f: FixItem, i: number, timeZone?: string): string {
   const d = f.developer;
-  const out: string[] = [`<p class="small">${inline(developerMeta(l, f, i))}</p>`];
+  const out: string[] = [`<p class="small">${inline(developerMeta(l, f, i, timeZone))}</p>`];
   if (d.why) out.push(`<p><b>Why it matters.</b> ${inline(d.why)}</p>`);
   if (d.saw.length === 1) out.push(`<p><b>What we saw.</b> ${inline(d.saw[0])}</p>`);
   else out.push(`<p><b>What we saw</b></p><ul>${d.saw.map((s) => `<li>${inline(s)}</li>`).join('')}</ul>`);
@@ -382,7 +452,22 @@ export function reportHtml(l: FixList, o: ShareOptions = {}): string {
     '</div><button class="print" type="button" onclick="window.print()">Print or save as PDF</button></header>',
   ];
   if (o.note?.trim()) out.push(`<p class="note">${escapeHtml(o.note.trim())}</p>`);
-  out.push('<h2>Summary</h2>', `<p>${inline(l.summary)}</p>`);
+  const done = fixedItems(l, o.timeZone);
+  const r = l.review;
+  if (r?.against) {
+    const total = done.length + l.fixes.length;
+    out.push(
+      '<section class="since">',
+      `<div class="since-head"><h2>Since our last check</h2><span class="since-count">${done.length} of ${total} ${total === 1 ? 'fix' : 'fixes'} done</span></div>`,
+      `<p class="small">Compared with our check on ${escapeHtml(stamp(r.against.since, o.timeZone))}.</p>`,
+      `<div class="bar" aria-hidden="true"><i style="width:${total ? Math.round((done.length / total) * 100) : 0}%"></i></div>`,
+      '<div class="cols">',
+      `<div><p class="label">Fixed</p>${done.length ? `<ul class="ok">${done.map((d) => `<li>${inline(d.title)}</li>`).join('')}</ul>` : '<p class="muted">Nothing yet.</p>'}</div>`,
+      `<div><p class="label">Still to do</p>${l.fixes.length ? `<ul class="todo">${l.fixes.map((f) => `<li>${f.priority ? `<span class="pill">${PRIORITY_NAME[f.priority]}</span> ` : ''}${inline(f.business.title)}</li>`).join('')}</ul>` : '<p class="muted">Nothing.</p>'}</div>`,
+      '</div></section>',
+    );
+  }
+  out.push('<h2>Summary</h2>', `<p>${inline(summaryOf(l, o.timeZone))}</p>`);
   if (l.working.length) out.push('<h2>What’s working</h2>', `<ul class="ok">${l.working.map((w) => `<li>${inline(w)}</li>`).join('')}</ul>`);
   if (l.fixes.length) {
     out.push('<h2>What to fix</h2>');
@@ -391,15 +476,20 @@ export function reportHtml(l: FixList, o: ShareOptions = {}): string {
       for (const { n, fix } of g.items) {
         out.push(
           '<article>',
-          `<h4>${n}. ${inline(fix.business.title)}</h4>`,
+          `<h4>${n}. ${inline(fix.business.title)}${fix.priority ? ` <span class="pill">${PRIORITY_NAME[fix.priority]}</span>` : ''}</h4>`,
           `<p>${inline(fix.business.why)}</p>`,
-          `<p class="small">${inline(businessMeta(fix))}</p>`,
+          `<p class="small">${inline(businessMeta(fix, o.timeZone, false))}</p>`,
           `<p><span class="muted">Done when</span> ${inline(fix.business.done)}</p>`,
-          `<details><summary>Details for your developers</summary><div>${developerDetails(l, fix, n - 1)}</div></details>`,
+          `<details><summary>Details for your developers</summary><div>${developerDetails(l, fix, n - 1, o.timeZone)}</div></details>`,
           '</article>',
         );
       }
     }
+  }
+  if (done.length) {
+    out.push(`<h2>${fixedHeading(l)}</h2>`, '<ul class="fixed">');
+    for (const d of done) out.push(`<li><b>${inline(d.title)}</b><span>${inline(d.how)}</span></li>`);
+    out.push('</ul>');
   }
   if (l.questions.length) {
     out.push(`<h2>${l.questions.length === 1 ? 'Question' : 'Questions'} for your team</h2>`);
