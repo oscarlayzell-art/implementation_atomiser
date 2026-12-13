@@ -179,6 +179,11 @@ test('opting out: removed passes, still there after a load differs, not yet test
   }));
   assert.equal(status(removed, 'identity.opt-out'), 'ok');
   assert.equal(status(removed, 'identity.present'), 'na');
+  // Gone after the opt-out: the cookie checks judge it as it was just before, and say when.
+  assert.ok(removed.before && removed.before.dyidServer);
+  assert.equal(status(removed, 'identity.server'), 'ok');
+  assert.equal(status(removed, 'identity.match'), 'ok');
+  assert.equal(removed.dyidServer, null);
 
   const stayed = identityReport(journey({ loads: third, extra: [optOut(LOAD2 + 5 * S)] }));
   assert.equal(status(stayed, 'identity.opt-out'), 'differs');

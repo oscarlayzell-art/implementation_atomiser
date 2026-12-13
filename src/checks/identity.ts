@@ -137,6 +137,8 @@ export interface IdentityReport {
   /** Chrome's newest read of the site's cookies came back empty though the site had DY cookies,
    * so the cookies shown are the ones Chrome reported being set (see blindCookieReads). */
   cookiesUnread: boolean;
+  /** The cookies just before the opt-out removed _dyid_server, which the checks then judge. */
+  before?: { at: number; dyid: IdCookie | null; dyidServer: IdCookie | null; dyidBy: string | null; dyidServerBy: string | null; match: boolean | null };
 }
 
 interface Load {
@@ -385,7 +387,28 @@ function arrivalsWithout(log: LogEntry[], loads: Load[], site: string | null): A
   return out;
 }
 
+/**
+ * The Identity report. When the visitor opted out and _dyid_server went with it, the cookie checks
+ * judge it as it was just before it was removed (a go-live journey ends with the opt-out, and the
+ * checks still have to say how the site set it); `before` says when, for the pages to say so.
+ */
 export function identityReport(log: LogEntry[]): IdentityReport {
+  const r = judgeIdentity(log);
+  const at = r.removedAt;
+  if (at === undefined) return r;
+  const before = judgeIdentity(log.filter((e) => e.t < at));
+  if (!before.dyidServer) return r;
+  const carried = before.checks.filter((c) => c.id !== 'identity.present' && c.id !== 'identity.opt-out');
+  const present = r.checks.filter((c) => c.id === 'identity.present');
+  const rest = r.checks.filter((c) => c.id !== 'identity.present');
+  return {
+    ...r,
+    checks: [...present, ...carried, ...rest],
+    before: { at, dyid: before.dyid, dyidServer: before.dyidServer, dyidBy: before.dyidBy, dyidServerBy: before.dyidServerBy, match: before.match },
+  };
+}
+
+function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number } {
   const groups = groupByPage(log);
   const loads: Load[] = [];
   for (const group of groups) if (isKnownLoad(group)) loads.push({ group, index: loads.length });
@@ -762,6 +785,7 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     storage,
     now,
     cookiesUnread: !har && cookiesUnread(log),
+    ...(removedAfterOptOut ? { removedAt: removedAfterOptOut.t } : {}),
   };
 }
 

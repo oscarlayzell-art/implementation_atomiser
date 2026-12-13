@@ -409,6 +409,326 @@ export function serverQuestion(f: ServerCallFacts, checks: string[]): FixQuestio
   };
 }
 
+// ---- Clicks on API campaigns: reported with SLOT_CLICK or CLICK (Go-live QA's API engagement) ----
+
+/** A click on content a Choose call returned, with no CLICK or SLOT_CLICK from the browser. */
+export interface ClickFacts {
+  /** Clicks on content Choose returned, and how many no engagement followed. */
+  clicks: number;
+  unreported: number;
+  /** "the product SKU-123" or "“Shop now”". */
+  what: string;
+  /** The element it was in, when known: "#recs … div.tile". */
+  where: string | null;
+  path: string | null;
+  at: string;
+  atUtc: string;
+  /** A Choose on the site's server picked it. */
+  server: boolean;
+  /** The collect host for the site's region. */
+  collect: string;
+}
+
+const DOCS_ENGAGEMENT = { title: 'Tracking Engagement with Campaigns', url: 'https://dy.dev/docs/engagement' };
+
+function clickCode(collect: string): Code {
+  return {
+    lang: 'js',
+    text: [
+      '// Keep the slotId (a product in a recommendation) or the decisionId (a custom campaign)',
+      '// from the Choose response with what you render, and report the click with it.',
+      "element.addEventListener('click', () => {",
+      `  fetch('https://${collect}/v2/collect/user/engagement', {`,
+      "    method: 'POST',",
+      '    keepalive: true, // the click usually opens the next page',
+      "    headers: { 'Content-Type': 'application/json', 'DY-API-Key': API_KEY },",
+      '    body: JSON.stringify({',
+      '      user: { dyid, dyid_server: dyidServer },',
+      '      session: { dy: sessionId },',
+      "      engagements: [{ type: 'SLOT_CLICK', slotId }],",
+      "      // a custom campaign: [{ type: 'CLICK', decisionId, variations: [variationId] }]",
+      '    }),',
+      '  });',
+      '});',
+    ].join('\n'),
+  };
+}
+
+const clickSeen = (f: ClickFacts, utc = false): string =>
+  `${f.unreported === 1 ? 'a click' : `${f.unreported} clicks`} on content a Choose call returned (${f.what}${f.where ? ` in \`${f.where}\`` : ''}${f.path ? ` on \`${f.path}\`` : ''}, at ${utc ? f.atUtc : f.at}${f.unreported > 1 ? ', the last' : ''})`;
+
+/** The TAM looked in DY's API logs for the visitor's dyid and the click isn't there. */
+export function clicksFix(f: ClickFacts): Omit<FixItem, 'page'> {
+  const seen = f.unreported === f.clicks ? (f.clicks === 1 ? 'Seen on the only click we tested' : `Seen on all ${f.clicks} clicks we tested`) : `Seen on ${f.unreported} of ${f.clicks} clicks we tested`;
+  const code = clickCode(f.collect);
+  return {
+    id: 'api-clicks',
+    checks: ['api.clicks'],
+    group: 'Campaigns from DY’s API',
+    outcome: 'let DY measure clicks on its API campaigns',
+    business: {
+      title: 'Clicks on what DY’s API chose don’t reach DY',
+      fixed: 'Clicks on what DY’s API chose now reach DY',
+      why: 'Your site gets these recommendations or banners from DY’s API, so it also has to tell DY when a visitor clicks one. Without the clicks, DY can’t report how these campaigns perform or learn which content works, so its choices don’t improve.',
+      seen: `${seen}, and not in DY’s API logs either`,
+      who: f.server ? 'Fixed by your back-end developers (your server chose the content)' : 'Fixed by your web developers',
+      done: 'every click on content from DY’s API is reported to DY.',
+      effort: 'small',
+    },
+    developer: {
+      title: 'Report clicks on API campaigns with SLOT_CLICK or CLICK',
+      seen,
+      who: f.server ? 'Back-end developers' : 'Web developers',
+      effort: 'small',
+      why: 'DY counts a click on content Choose returned only when an Engagement call reports it. Without it, the campaign has no clicks and DY’s learning for it stops.',
+      saw: [`${clickSeen(f).replace(/^./, (c) => c.toUpperCase())} sent no CLICK or SLOT_CLICK from the browser within 10 s, and DY’s API logs for this visitor’s dyid show none from anywhere else.`],
+      evidence: null,
+      sawAfter: null,
+      expects: 'Each click on content Choose returned is reported with a POST to `/v2/collect/user/engagement`: SLOT_CLICK with the slot’s `slotId` for a product in a recommendation, CLICK with the `decisionId` (and the variation’s ID) for a custom campaign. From the browser or from your server, with the same `dyid`, `dyid_server` and session `dy` as the Choose call.',
+      docs: DOCS_ENGAGEMENT,
+      fix: [{ text: f.server ? 'Your server chose this content, so it can report the click when the next request arrives, or the page can report it in the browser:' : 'In the click handler of what Choose rendered:' }, { code }],
+      watch: ['Report each click once: from the browser or from the server, not both, or DY counts it twice.'],
+      where: 'Where the page renders what Choose returned (the recommendation widget or the custom campaign component) and its click handler. Search for `slotId`, `decisionId` and `/v2/serve/user/choose`.',
+      done: [
+        'Click a product in the API campaign. In Network, filter on `engagement`: a POST to `/v2/collect/user/engagement` leaves with SLOT_CLICK and that product’s `slotId` (CLICK and the `decisionId` for a custom campaign).',
+        'Atomiser: API › Your click shows SLOT_CLICK or CLICK, and Go-live QA’s API engagement step passes.',
+      ],
+    },
+    ai: {
+      title: 'Report clicks on API campaigns',
+      evidence: [`${clickSeen(f, true)} sent no CLICK or SLOT_CLICK from the browser within 10 s, and DY’s API logs for this visitor’s dyid show none from anywhere else.`],
+      table: null,
+      evidenceCode: null,
+      expected: 'every click on content Choose returned sends a POST to `/v2/collect/user/engagement`: `{ type: "SLOT_CLICK", slotId }` for a product in a recommendation, `{ type: "CLICK", decisionId, variations: [variationId] }` for a custom campaign, with the same `user.dyid`, `user.dyid_server` and `session.dy` as the Choose call.',
+      where: 'search for `/v2/serve/user/choose`, `slotId` and `decisionId`: the code that renders what Choose returned, and its click handlers.',
+      change: [{ text: 'Keep each slotId or decisionId with what it renders and report the click:' }, { code }],
+      humanSteps: [],
+      donts: ['Don’t report a click from both the browser and the server: DY would count it twice.'],
+      acceptance: [
+        'A click on a product in a recommendation Choose returned sends SLOT_CLICK with that product’s `slotId`.',
+        'A click on a custom campaign sends CLICK with its `decisionId` and the variation’s ID.',
+        'The call still leaves when the click opens a new page (`keepalive: true`).',
+        'It passes the same `dyid`, `dyid_server` and session `dy` as the Choose call.',
+      ],
+    },
+  };
+}
+
+/** No CLICK or SLOT_CLICK left the browser, and nobody has looked in DY's API logs yet. */
+export function clicksQuestion(f: ClickFacts): FixQuestion {
+  const clicks = f.unreported === 1 ? 'one click' : `${f.unreported} clicks`;
+  return {
+    id: 'api-clicks',
+    checks: ['api.clicks'],
+    title: 'Does your site tell DY when visitors click what DY’s API chose?',
+    business: `Your site gets recommendations or banners from DY’s API. We tested ${clicks} on them and saw no click report to DY leave the browser. If your server reports these clicks, all is well; if nothing does, DY can’t measure or improve those campaigns.`,
+    developer: [
+      `What we saw: ${clickSeen(f)} sent no CLICK or SLOT_CLICK from the browser within 10 s.`,
+      'Please confirm: does your server report SLOT_CLICK (with the slotId) or CLICK (with the decisionId) for these clicks? If neither side does, report them from the browser: see DY’s “Tracking Engagement with Campaigns”.',
+    ],
+    ai: `${clickSeen(f, true).replace(/^./, (c) => c.toUpperCase())} sent no CLICK or SLOT_CLICK from the browser within 10 s. Find the code that renders what Choose returned and its click handlers, and report whether clicks are sent to \`/v2/collect/user/engagement\` (SLOT_CLICK with \`slotId\`, CLICK with \`decisionId\`) from the browser or the server. Don’t add it until a human confirms the server doesn’t already report them.`,
+    ask: 'Are clicks on content from DY’s Choose API reported with SLOT_CLICK or CLICK, from the browser or the server?',
+  };
+}
+
+// ---- Go-live QA steps tried with nothing reaching DY ("Tried, DY saw nothing") -------------------
+
+/** A QA step the account manager tried on the site, where DY received nothing. */
+export interface MissedStepFacts {
+  step: 'home' | 'category' | 'product' | 'cart' | 'confirmation' | 'login' | 'identity' | 'consent' | 'engagement';
+  /** The step's name on QA: "Login or signup". */
+  title: string;
+  /** What the tool saw, in QA's words. */
+  text: string;
+  path: string | null;
+}
+
+interface MissedSpec {
+  biz: string;
+  fixed: string;
+  why: string;
+  done: string;
+  dev: string;
+  expects: string;
+  docs: { title: string; url: string } | null;
+  code: Code | null;
+  where: string;
+  check: string;
+  acceptance: string[];
+  watch?: string[];
+}
+
+const CONTEXT_DOCS = { title: 'Page Context for Web', url: 'https://dy.dev/docs/page-context' };
+const ctxCode = (type: string, data: string): Code => ({ lang: 'js', text: `window.DY = window.DY || {};\nDY.recommendationContext = { type: "${type}", data: ${data} };` });
+
+const MISSED: Partial<Record<MissedStepFacts['step'], MissedSpec>> = {
+  login: {
+    biz: 'Logins and sign-ups don’t reach DY',
+    fixed: 'Logins and sign-ups now reach DY',
+    why: 'DY links visitors to their account when the site sends a Login or Signup event, so what they do follows them across visits and devices. Without it, a logged-in customer stays an anonymous visitor to DY.',
+    done: 'logging in sends DY a Login event, and signing up a Signup event.',
+    dev: 'Send Login (login-v1) on login and Signup (signup-v1) on registration',
+    expects: 'When a registered visitor logs in: `DY.API("event", …)` with `name: "Login"`, `dyType: "login-v1"`, and the visitor’s `cuid` and `cuidType`. On a new registration the same with Signup and `signup-v1`. For a hashed email, `cuidType: "he"` and the SHA-256 of the lowercased address.',
+    docs: { title: 'Login', url: 'https://dy.dev/docs/login' },
+    code: {
+      lang: 'js',
+      text: [
+        'DY.API("event", {',
+        '  name: "Login",',
+        '  properties: {',
+        '    dyType: "login-v1",',
+        '    cuid: customerId,        // or the SHA-256 of the lowercased email, with cuidType "he"',
+        '    cuidType: "EcommerceID"  // the identifier type set up in your DY section',
+        '  }',
+        '});',
+      ].join('\n'),
+    },
+    where: 'The login and registration success handlers (once the server confirms it), or the tag manager tag that fires on the logged-in data layer event. Search for `login-v1`, `signup-v1` and `DY.API(`.',
+    check: 'Log in with a test account. In Network, filter on dpx: a request leaves with `"dyType":"login-v1"` (`signup-v1` for a new account).',
+    acceptance: ['A successful login sends one Login event with `dyType: "login-v1"` and the visitor’s `cuid`.', 'A new registration sends one Signup event with `dyType: "signup-v1"`.', 'Nothing is sent for a failed login.'],
+    watch: ['Send it once, after the login succeeds: not on every page of the logged-in visit.'],
+  },
+  product: {
+    biz: 'Basket adds don’t reach DY',
+    fixed: 'Basket adds now reach DY',
+    why: 'DY doesn’t learn which products visitors add to the basket, so recommendations, targeting and reports that rely on basket adds miss them.',
+    done: 'every add to basket sends DY an Add to Cart event.',
+    dev: 'Send Add to Cart (add-to-cart-v1) on every add to basket',
+    expects: '`add-to-cart-v1` with `value` (price × quantity, a number), `currency`, `productId` (the SKU in your product feed), `quantity` and `cart`, each time a product is added.',
+    docs: { title: 'Add to Cart', url: 'https://dy.dev/docs/add-to-cart' },
+    code: {
+      lang: 'js',
+      text: ['DY.API("event", {', '  name: "Add to Cart",', '  properties: {', '    dyType: "add-to-cart-v1",', '    value: unitPrice * quantity,', '    currency: currencyCode,', '    productId: sku,', '    quantity: quantity,', '    cart: cartLines', '  }', '});'].join('\n'),
+    },
+    where: 'The add-to-basket handler (every button that adds: product page, quick add, recommendations), or the tag manager tag that reads the add-to-basket data layer event. Search for `add-to-cart-v1`.',
+    check: 'Add a product to the basket. In Network, filter on dpx: a request leaves with `"dyType":"add-to-cart-v1"` and the product’s SKU.',
+    acceptance: ['Each add to basket sends one Add to Cart event with `dyType: "add-to-cart-v1"`.', '`productId` is the SKU in the product feed, `value` is price × quantity as a number.'],
+  },
+  confirmation: {
+    biz: 'Orders don’t reach DY',
+    fixed: 'Orders now reach DY',
+    why: 'DY doesn’t see purchases, so revenue in DY’s reports, and every test or campaign measured on revenue, misses them.',
+    done: 'every order sends DY a Purchase event on the confirmation page.',
+    dev: 'Send Purchase (purchase-v1) on the order confirmation page',
+    expects: '`purchase-v1` once per order with `uniqueTransactionId`, `value`, `currency` and `cart` (each line’s `productId`, `quantity` and `itemPrice`).',
+    docs: null,
+    code: {
+      lang: 'js',
+      text: ['DY.API("event", {', '  name: "Purchase",', '  properties: {', '    dyType: "purchase-v1",', '    uniqueTransactionId: orderId,', '    value: orderTotal,', '    currency: currencyCode,', '    cart: orderLines  // [{ productId, quantity, itemPrice }]', '  }', '});'].join('\n'),
+    },
+    where: 'The order confirmation page template, or the tag manager tag that reads the purchase data layer event. Search for `purchase-v1`.',
+    check: 'Place a test order. On the confirmation page, in Network, filter on dpx: one request leaves with `"dyType":"purchase-v1"` and the order’s ID.',
+    acceptance: ['The confirmation page sends one Purchase event per order, with `uniqueTransactionId`.', 'Reloading the confirmation page doesn’t send a second Purchase for the same order.'],
+  },
+  cart: {
+    biz: 'The basket page doesn’t tell DY it’s the basket',
+    fixed: 'The basket page now tells DY it’s the basket',
+    why: 'DY knows what a page is from its page context; on the basket page that lists the products in it. Without it, DY can’t target, recommend or report on the basket page.',
+    done: 'the basket page sets a CART context with the SKUs in the basket.',
+    dev: 'Set a CART page context on the basket page',
+    expects: '`DY.recommendationContext = { type: "CART", data: [the SKUs in the basket] }` in the `<head>`, before DY’s scripts; `data: []` when the basket is empty.',
+    docs: CONTEXT_DOCS,
+    code: ctxCode('CART', '["SKU-1", "SKU-2"]'),
+    where: 'The basket page template, where the shared head sets the context for other pages.',
+    check: 'Open the basket with something in it. In the Console, `DY.recommendationContext` shows `type: "CART"` and the basket’s SKUs.',
+    acceptance: ['The basket page sets `type: "CART"` with every SKU in the basket, as strings.', 'An empty basket sets `data: []`.'],
+  },
+  home: {
+    biz: 'The home page doesn’t tell DY it’s the home page',
+    fixed: 'The home page now tells DY it’s the home page',
+    why: 'DY knows what a page is from its page context. Without it, DY can’t target or recommend on the home page, and doesn’t count it as a page view.',
+    done: 'the home page sets a HOMEPAGE context.',
+    dev: 'Set a HOMEPAGE page context on the home page',
+    expects: '`DY.recommendationContext = { type: "HOMEPAGE", data: [""] }` in the `<head>`, before DY’s scripts.',
+    docs: CONTEXT_DOCS,
+    code: ctxCode('HOMEPAGE', '[""]'),
+    where: 'The home page template, or the shared head where other pages set their context.',
+    check: 'Open the home page. In the Console, `DY.recommendationContext` shows `type: "HOMEPAGE"`.',
+    acceptance: ['The home page sets `type: "HOMEPAGE"` before DY’s scripts run.'],
+  },
+  category: {
+    biz: 'Category pages don’t tell DY what they are',
+    fixed: 'Category pages now tell DY what they are',
+    why: 'DY knows what a page is from its page context; a category page’s context names its category path. Without it, DY can’t target, recommend or report by category.',
+    done: 'every category page sets a CATEGORY context with its category path.',
+    dev: 'Set a CATEGORY page context on category pages',
+    expects: '`DY.recommendationContext = { type: "CATEGORY", data: [the category path, top level first] }` in the `<head>`, before DY’s scripts, matching the categories in the product feed.',
+    docs: CONTEXT_DOCS,
+    code: ctxCode('CATEGORY', '["Women", "Shoes"]'),
+    where: 'The category page template, or the shared head where other pages set their context.',
+    check: 'Open a category page. In the Console, `DY.recommendationContext` shows `type: "CATEGORY"` and its category path.',
+    acceptance: ['Category pages set `type: "CATEGORY"` with the category path as strings, top level first.'],
+  },
+  consent: {
+    biz: 'Turning cookies down in your banner doesn’t reach DY',
+    fixed: 'Turning cookies down in your banner now reaches DY',
+    why: 'The visitor turned cookies down, but DY was still told they had agreed, so it kept storing its cookies and personalising without consent.',
+    done: 'declining in the banner tells DY, and DY stops storing its cookies.',
+    dev: 'Tell DY when the visitor declines in the consent banner',
+    expects: 'When the visitor declines, `DY.userActiveConsent` is set again to `{ accepted: false }` on that page, and stays false on every later page. DY reads it before its scripts load and whenever it changes.',
+    docs: { title: 'Active Cookie Consent Client-Side Implementation', url: 'https://dy.dev/docs/active-cookie-consent' },
+    code: {
+      lang: 'js',
+      text: ['// When the consent tool reports the visitor’s choice, and before DY’s scripts on each page', 'window.DY = window.DY || {};', 'DY.userActiveConsent = { accepted: visitorAccepted };'].join('\n'),
+    },
+    where: 'The consent tool’s callback or the tag manager tag that sets `DY.userActiveConsent`.',
+    check: 'Decline in the banner, then load another page. In the Console, `DY.userActiveConsent` shows `{ accepted: false }`, and _dyid_server is gone.',
+    acceptance: ['After the visitor declines, `DY.userActiveConsent.accepted` is false on every page.', 'The change reaches DY on the page where the visitor declined.'],
+  },
+};
+
+/** A QA step tried with nothing reaching DY: a fix of its own, worded for the step. */
+export function missedStepFix(f: MissedStepFacts): Omit<FixItem, 'page'> {
+  const m = MISSED[f.step];
+  const id = `qa.${f.step}`;
+  const lower = f.title.toLowerCase();
+  const saw = [`${f.text.replace(/\.$/, '')}.`, ...(f.path ? [`Page: \`${f.path}\`.`] : [])];
+  const done = [...(m ? [m.check] : []), `Atomiser: Go-live QA’s ${f.title} step passes.`];
+  return {
+    id,
+    checks: [id],
+    group: GROUP_OF_PAGE[f.step === 'consent' || f.step === 'identity' ? 'identity' : ['home', 'category', 'cart'].includes(f.step) ? 'context' : 'events'] ?? 'Other',
+    outcome: f.step === 'login' ? 'link visitors to their accounts' : f.step === 'confirmation' ? 'count your orders' : f.step === 'product' ? 'complete your basket data' : f.step === 'consent' ? 'respect the visitor’s cookie choice' : 'tell DY about every page',
+    business: {
+      title: m?.biz ?? `Nothing reached DY in the ${lower} step`,
+      fixed: m?.fixed ?? `The ${lower} step now reaches DY`,
+      why: m?.why ?? `We tried the ${lower} step on your site and DY received nothing from it.`,
+      seen: 'Tried in our check, and DY received nothing',
+      who: 'Fixed by your web developers',
+      done: m?.done ?? `our ${lower} step shows DY receiving what it expects.`,
+      effort: m ? 'small' : null,
+    },
+    developer: {
+      title: m?.dev ?? `${f.title}: send what DY expects`,
+      seen: 'Seen once, in the go-live check',
+      who: 'Web developers',
+      effort: m ? 'small' : null,
+      why: m?.why ?? '',
+      saw,
+      evidence: null,
+      sawAfter: null,
+      expects: m?.expects ?? `${f.title}: what DY expects reaches it.`,
+      docs: m?.docs ?? null,
+      fix: m?.code ? [{ code: m.code }] : [],
+      watch: m?.watch ?? [],
+      where: m?.where ?? '',
+      done,
+    },
+    ai: {
+      title: m?.dev ?? `${f.title}: send what DY expects`,
+      evidence: saw,
+      table: null,
+      evidenceCode: null,
+      expected: m?.expects ?? `${f.title}: what DY expects reaches it.`,
+      where: m?.where ?? '',
+      change: m?.code ? [{ code: m.code }] : [],
+      humanSteps: [],
+      donts: [],
+      acceptance: m?.acceptance ?? [`The Atomiser's Go-live QA step "${f.title}" passes.`],
+    },
+  };
+}
+
 // ---- What's working, and the summary -------------------------------------------------------------
 
 // ---- Fix 4: page views, none on a page or several at once ---------------------------------------
@@ -681,6 +1001,9 @@ export const WORKING = {
   consent: "Your consent choice reaches DY before it starts, and DY's script only stored its cookies with consent.",
   basket: 'Basket adds carry the right product, quantity and currency.',
   ids: "Returning visitors' IDs match on every page: _dyid_server is the same as _dyid.",
+  /** Every click tested on content DY's API chose reached DY: from the browser, or found in DY's API logs. */
+  clicks: (n: number, types: string[], found: number) =>
+    `Clicks on what DY's API chose reach DY: ${n === 1 ? 'the click we tested was' : `all ${n} clicks we tested were`} reported${types.length ? ` with ${list(types)} from the browser` : ''}${found ? `${types.length ? ', and' : ''} ${found === n ? '' : `${found} `}from outside the browser, as DY's API logs show` : ''}.`,
 };
 
 /** One sentence per fix count: "Three fixes will a, b and c. There is also one question for your team." */

@@ -83,7 +83,9 @@ tool sees each pass, plus an optional ninth, and only what happens after the sta
   within 10 seconds by a CLICK or SLOT_CLICK naming it. It counts only once you've tried it. With
   no Engagement from the browser it reads **Tried, DY saw nothing** and asks you to check DY's API
   logs for the visitor's dyid; mark the click on the API page (found there or not) and the step
-  ticks or differs to match.
+  ticks or differs to match. From 0.7.5 the mark reaches what's shared: not in the logs is a fix
+  ("Report clicks on API campaigns with SLOT_CLICK or CLICK"), found there a line under what's
+  working, and until you mark it the Fixes tab asks you to check before sharing.
 
 A step that differs says what, with a link to the page load that showed it. A step you tried that
 DY saw nothing of reads **Tried, DY saw nothing** rather than **Not seen yet**, and says whether
@@ -108,7 +110,15 @@ Medium, Low; none until you set one), marks it **Done**, or **Leaves it out** of
 A run started after a saved one is compared with it as it goes: a fix is **Fixed** only when this
 run saw its check pass (on the same page, for a page's context or page views) and the fix is gone;
 **Still there**, **New in this run**, or **Not re-tested yet** (with what to do to re-test it)
-otherwise. A fixed fix is marked done by itself; a done fix seen again opens again. A run whose
+otherwise.
+
+From 0.7.5, QA's Share also carries what the steps caught: a step tried with nothing reaching DY
+(**Tried, DY saw nothing**, such as a login with no Login event) is a fix worded for that step,
+and a step that differs on a check no other fix closes gets that check's fix. Questions for the
+site's team (such as which calls its server makes) go out only once you click **Ask them** on the
+Fixes tab; Share says how many it held back. The fix list judges the page context on every page
+load, not only the last one Context shows, and after you opt out in the consent step, Identity
+judges `_dyid_server` as it was just before the opt-out removed it. A fixed fix is marked done by itself; a done fix seen again opens again. A run whose
 tab closed (or Chrome quit) before End is kept from that tab's earlier visit, and joins the runs
 the next time the panel shows the site. The code is `src/checks/qa-runs.ts` (pure) and
 `src/panel/qa-store.ts`.

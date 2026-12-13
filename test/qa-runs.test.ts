@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checksSeen, fixList } from '../src/checks/fixes.ts';
+import { checksSeen, fixList, qaSeen } from '../src/checks/fixes.ts';
 import { qaReport } from '../src/checks/qa.ts';
 import {
   addRun, compareRuns, coverageOf, fixKey, MAX_RUNS, previousRun, reviewOf, snapshotRun, triageAfter, type QaRun, type Triage,
@@ -11,7 +11,7 @@ import { T0 } from './fixtures.ts';
 import { ADD, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
 
 const GTM = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST1:1:2000';
-const O = { version: '0.7.3', timeZone: 'Europe/London' };
+const O = { version: '0.7.5', timeZone: 'Europe/London' };
 const viaGtm = (at: number, path: string, ctx: unknown, events: Parameters<typeof shopLoad>[3] = []) =>
   shopLoad(at, path, ctx, events, { tag: { async: true, insertedBy: [GTM] }, contextBy: GTM });
 
@@ -74,7 +74,7 @@ test('the account manager’s choices: priority first, left-out fixes gone, done
   const triage: Triage = { 'add-to-cart-value': { priority: 'high' }, snippet: { priority: 'low' } };
   const l = reviewOf(run1.fixes, { triage });
   assert.deepEqual(l.fixes.map((f) => [f.id, f.priority]), [['add-to-cart-value', 'high'], ['snippet', 'low']]);
-  assert.deepEqual(l.review, { against: null, fixed: [], left: 0 });
+  assert.deepEqual(l.review, { against: null, fixed: [], left: 0, unasked: 0 });
 
   const out = reviewOf(run1.fixes, { triage: { snippet: { excluded: true } } });
   assert.deepEqual(out.fixes.map((f) => f.id), ['add-to-cart-value']);
@@ -150,4 +150,40 @@ test('with no choices made, what is shared reads as before', () => {
   const l = reviewOf(run1.fixes, { triage: {} });
   assert.equal(emailText(l), emailText(run1.fixes));
   assert.equal(reportHtml(l), reportHtml(run1.fixes));
+});
+
+test('questions go out only once the account manager asks them', () => {
+  const base = fixList(visit(T0, 24.99), O);
+  const q = { id: 'server-calls', checks: ['api.server'], title: 'Which calls to DY does your server make?', business: 'b', developer: ['d'], ai: 'a', ask: 'ask' };
+  const list = { ...base, questions: [q] };
+  const held = reviewOf(list, { triage: {} });
+  assert.equal(held.questions.length, 0);
+  assert.equal(held.review?.unasked, 1);
+  assert.doesNotMatch(ticketsMarkdown(held, O), /## Question/);
+  const asked = reviewOf(list, { triage: { 'q:server-calls': { asked: true } } });
+  assert.equal(asked.questions.length, 1);
+  assert.equal(asked.review?.unasked, 0);
+  assert.match(ticketsMarkdown(asked, O), /\n## Question for your team\n/);
+});
+
+test('shared from QA, a step tried with nothing reaching DY is a fix, and a later run that passes it fixes it', () => {
+  const log = visit(T0, 24.99);
+  const q = qaReport(log, T0 - 1000, []);
+  const login = { ...q.steps.find((s) => s.id === 'login')!, status: 'missed' as const, text: 'Login form sent, but no Login event reached DY', page: { url: 'https://www.example.com/account/login', t: T0 } };
+  const steps = q.steps.map((s) => (s.id === 'login' ? login : s));
+  const withQa = fixList(log, { ...O, qa: { steps } });
+  const f = withQa.fixes.find((x) => x.id === 'qa.login');
+  assert.ok(f);
+  assert.equal(f.business.title, 'Logins and sign-ups don’t reach DY');
+  assert.deepEqual(f.paths, ['/account/login']);
+  assert.ok(f.developer.fix.some((x) => x.code?.text.includes('dyType: "login-v1"')));
+  // Home's list (no QA) doesn't have it.
+  assert.equal(fixList(log, O).fixes.some((x) => x.id === 'qa.login'), false);
+  // A skipped step never becomes a fix.
+  assert.equal(fixList(log, { ...O, qa: { steps: steps.map((s) => (s.id === 'login' ? { ...s, skipped: true } : s)) } }).fixes.some((x) => x.id === 'qa.login'), false);
+  // The next run sees the step pass: the fix is confirmed.
+  const first = { ...run(log, T0 - 1000), fixes: withQa, coverage: coverageOf([...checksSeen(log), ...qaSeen({ steps })]) };
+  const okSteps = steps.map((s) => (s.id === 'login' ? { ...s, status: 'ok' as const } : s));
+  const second = { ...run(log, T0 - 1000), id: 'second', fixes: fixList(log, { ...O, qa: { steps: okSteps } }), coverage: coverageOf([...checksSeen(log), ...qaSeen({ steps: okSteps })]) };
+  assert.equal(compareRuns(first, second).items.find((i) => i.key === 'qa.login')?.state, 'fixed');
 });

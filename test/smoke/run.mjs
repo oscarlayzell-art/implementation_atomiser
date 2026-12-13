@@ -864,6 +864,12 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await markClick(null);
   const [goneState, goneText] = await markClick('.api-mark-missing');
   check(goneState === 'differs' && goneText.includes('as not in DY’s API logs: DY never heard about it'), `QA: a click not in DY's API logs makes the step differ (${goneState}: ${goneText})`);
+  // Shared, a click not in DY's API logs is a fix of its own.
+  await panel.locator('main .share-btn').first().click();
+  await panel.locator('.share-menu').getByRole('menuitem', { name: /^Copy fixes as tickets/ }).click();
+  await wait(300);
+  const clickTickets = await lastCopied();
+  check(clickTickets.includes('\n## [DY] Report clicks on API campaigns with SLOT_CLICK or CLICK\n') && clickTickets.includes('/v2/collect/user/engagement'), `Share: a click not in DY's API logs is a fix (${clickTickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
   const [backState, , backMark] = await markClick(null);
   check(backState === 'missed' && backMark === '3/8', `QA: Undo on the API page puts the step back (${backState}, ${backMark})`);
   // Share: the checklist as plain text, as before; then the fix list for the site's team.
@@ -878,11 +884,27 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     && checklist.includes('\n✕ Identity: ') && /\n {4}Secure: .+Next step: /.test(checklist) && checklist.includes('\n– Login or signup: Skipped') && checklist.includes('\n○ Home: '),
     `QA: the checklist copies every step (${checklist.replace(/\n/g, ' ⏎ ').slice(0, 400)})`);
   await shots('qa');
+  // QA's Fixes: the API clicks with no engagement to check in DY's logs first, and questions that go
+  // out only once asked.
+  await panel.getByRole('tab', { name: 'Fixes' }).click();
+  await wait(300);
+  const checkCard = (await panel.locator('.fix-check').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(checkCard.startsWith('Before you share: check the API clicks') && (await panel.locator('.fix-check').getByRole('button', { name: 'Open the API page' }).count()) === 1,
+    `QA Fixes: the API clicks to check in DY's logs come first (${checkCard.slice(0, 160)})`);
+  await share(/^Copy fixes as tickets/);
+  const unasked = await lastCopied();
+  check(unasked.startsWith('# DY implementation fixes: localhost\n') && !unasked.includes('## Question'), 'Share: a question not asked yet stays out');
+  await shots('qa-fixes-ask');
+  await panel.locator('.fix-q').first().getByRole('button', { name: 'Ask them' }).click();
+  await wait(300);
+  check((await panel.locator('.fix-q--on').count()) === 1, 'QA Fixes: Ask them confirms the question');
+  await panel.getByRole('tab', { name: 'Steps' }).click();
+  await wait(200);
   // Share's outputs for this journey: _dyid_server without Secure is a fix, and the server's Choose a question.
   await share(/^Copy fixes as tickets/);
   const tickets = await lastCopied();
   check(tickets.startsWith('# DY implementation fixes: localhost\n') && tickets.includes('\n## [DY] Add Secure to the Set-Cookie header (_dyid_server)\n')
-    && /\nFix \d of \d · Closes identity\.secure · /.test(tickets) && tickets.includes('\n## Question before any change to server calls\n') && tickets.includes(`Implementation Atomiser ${manifest.version}`),
+    && /\nFix \d of \d · Closes identity\.secure · /.test(tickets) && tickets.includes('\n## Question for your team\n') && tickets.includes(`Implementation Atomiser ${manifest.version}`),
     `Share: Copy fixes as tickets gives one ticket per fix, then the question (${tickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
   await share(/^Copy for email/);
   const emailPlain = await lastCopied();

@@ -277,7 +277,7 @@ export function ticketsMarkdown(l: FixList, o: ShareOptions = {}): string {
     ...(l.review?.fixed.length ? ['', `${fixedHeading(l)}: ${l.review.fixed.map((f) => f.title).join('; ')}. No tickets for these.`] : []),
   ];
   const body = l.fixes.map((f) => ticketMarkdown(l, f, o));
-  const qs = l.questions.length ? [`## ${l.questions.length === 1 ? 'Question' : 'Questions'} before any change to server calls`, '', ...l.questions.map(questionMarkdown)] : [];
+  const qs = l.questions.length ? [`## ${l.questions.length === 1 ? 'Question' : 'Questions'} for your team`, '', ...l.questions.map(questionMarkdown)] : [];
   return [...head, '', ...body.flatMap((b) => [b, '']), ...qs].join('\n').trim() + '\n';
 }
 

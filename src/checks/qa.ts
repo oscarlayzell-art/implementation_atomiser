@@ -303,7 +303,7 @@ function identityText(checks: Check[], r: Reports): string {
   const bad = differing(checks);
   const present = by('identity.present');
   const lead = present?.status === 'differs' ? `_dyid is set, but ${present.detail.replace(/^_dyid_server/, '_dyid_server')}.`
-    : `_dyid_server is there${good.length ? ` (${list(good)})` : ''}${bad.length ? ', but:' : '.'}`;
+    : `_dyid_server ${r.identity.before ? 'was' : 'is'} there${good.length ? ` (${list(good)})` : ''}${bad.length ? ', but:' : '.'}`;
   // Some details read alone ("written by gtm.js …"); others need their check's name ("1 of 2 loads").
   const alone = ['identity.server', 'identity.scope', 'identity.same-site'];
   const parts = bad.filter((c) => c.id !== 'identity.present')
@@ -322,10 +322,12 @@ function identityStep(loads: Load[], r: Reports): QaStep {
   const returning = !!first?.sentDyCookies?.includes('_dyid');
   const fresh = returning ? ' The journey started with DY’s cookies already set: clear this site’s cookies before Home to test a first visit.' : '';
   if (!loads.some((l) => isKnownLoad(l.group))) return step('identity', 'todo', 'Clear this site’s cookies, then open the home page.', checks);
-  if (differing(checks).length) return step('identity', 'differs', `${identityText(checks, r)}${fresh}`, checks, pageOf(first ? loads[0].group : null));
+  // After an opt-out removed it, the checks judge the cookie as it was before.
+  const opted = r.identity.before ? `Before you opted out at ${new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }).format(r.identity.before.at)}: ` : '';
+  if (differing(checks).length) return step('identity', 'differs', `${opted}${identityText(checks, r)}${fresh}`, checks, pageOf(first ? loads[0].group : null));
   const ok = IDENTITY_NEEDED.every((id) => checks.find((c) => c.id === id)?.status === 'ok');
   const fullLoads = loads.filter((l) => isKnownLoad(l.group)).length;
-  if (ok && fullLoads >= 2) return step('identity', 'ok', `Set by the server on every page load, Secure, matching _dyid, with ${checks.find((c) => c.id === 'identity.expiry')?.detail ?? 'about a year'} to run.${fresh}`, checks);
+  if (ok && fullLoads >= 2) return step('identity', 'ok', `${opted}Set by the server on every page load, Secure, matching _dyid, with ${checks.find((c) => c.id === 'identity.expiry')?.detail ?? 'about a year'} to run.${fresh}`, checks);
   const open = checks.find((c) => c.status === 'unknown');
   const waiting = open ? `${open.label}: ${open.detail}` : !ok ? 'Waiting for the site’s server to set _dyid_server.' : '';
   return step('identity', 'todo', `${fullLoads < 2 ? 'Load another page: every page load should set it. ' : ''}${waiting}${fresh}`.trim(), checks);

@@ -100,7 +100,9 @@ export function ShareMenu(props: {
     setStatus(ok ? text : 'Copy failed. Try again, or use Download report.');
     setOpen(false);
   };
-  const what = (l: FixList) => `${n(l.fixes.length, 'fix').replace('fixs', 'fixes')}${l.questions.length ? ` and ${n(l.questions.length, 'question')}` : ''}`;
+  // Questions go out only once asked on QA's Fixes tab: say how many were held back.
+  const held = (l: FixList) => (l.review?.unasked ? ` (${n(l.review.unasked, 'question')} held back until you ask ${l.review.unasked === 1 ? 'it' : 'them'} on QA › Fixes)` : '');
+  const what = (l: FixList) => `${n(l.fixes.length, 'fix').replace('fixs', 'fixes')}${l.questions.length ? ` and ${n(l.questions.length, 'question')}` : ''}${held(l)}`;
 
   const actions = [
     {

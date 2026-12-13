@@ -7,7 +7,7 @@
 import { render, type ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { dashboardReport } from '../checks/dashboard.ts';
-import { checksSeen, fixList, type FixList } from '../checks/fixes.ts';
+import { checksSeen, qaSeen, fixList, type FixList } from '../checks/fixes.ts';
 import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } from '../checks/findings.ts';
 import type { NoteContext } from '../checks/notes.ts';
 import { qaReport, type QaStepId } from '../checks/qa.ts';
@@ -1060,8 +1060,12 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   // Share: the fix list, built on the click, with the account manager's choices for the site. The
   // whole file is the journey, so QA shares the same list.
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
-  const fixes = useCallback((): FixList => fixList(log, { version: VERSION, reports, source: noteBase.source }), [log, reports, noteBase]);
+  const logMark = useMemo(() => logMarkOf(reports.api, logMarks), [reports, logMarks]);
+  const fixes = useCallback((): FixList => fixList(log, { version: VERSION, reports, source: noteBase.source, logMark }), [log, reports, noteBase, logMark]);
   const share = useCallback((): FixList => reviewOf(fixes(), { triage }), [fixes, triage]);
+  // QA shares what its steps caught too.
+  const qaFixes = useCallback((): FixList => fixList(log, { version: VERSION, reports, source: noteBase.source, logMark, qa: qaRun }), [log, reports, noteBase, logMark, qaRun]);
+  const qaShare = useCallback((): FixList => reviewOf(qaFixes(), { triage }), [qaFixes, triage]);
   // "How long ago" reads from the end of the file, not from today.
   const now = file.summary.last ?? Date.now();
 
@@ -1137,7 +1141,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             saved={null}
             runs={NO_RUNS}
             comparison={null}
-            fixes={fixes}
+            fixes={qaFixes}
             triage={triage}
             onTriage={site ? (key, e) => void setTriage(site, key, e) : null}
             site={site}
@@ -1145,7 +1149,8 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             onStop={() => undefined}
             onSkip={(id, skip) => setSkipped((prev) => (skip ? [...new Set([...prev, id])] : prev.filter((x) => x !== id)))}
             onOpenRun={() => undefined}
-            share={share}
+            share={qaShare}
+            onOpenApi={() => setPage('api')}
           />
         )}
         {page === 'setup' && (current ? <SetupPage group={current} report={reports.setup} /> : empty)}
@@ -1269,7 +1274,8 @@ function App() {
   const [qa, setQa] = useTabValue<QaState>(tabId === null ? null : qaKey(tabId));
   // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
   const logMarks = useMemo(readLogMarks, [page]);
-  const qaRun = useMemo(() => (qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMarkOf(reports.api, logMarks)) : null), [log, qa, reports, logMarks]);
+  const logMark = useMemo(() => logMarkOf(reports.api, logMarks), [reports, logMarks]);
+  const qaRun = useMemo(() => (qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMark) : null), [log, qa, logMark]);
   // Runs kept for this site, and the account manager's choices on its fixes (src/checks/qa-runs.ts).
   const qaRuns = useStored<QaRun[]>('local', site ? qaRunsKey(site) : null) ?? NO_RUNS;
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
@@ -1285,10 +1291,10 @@ function App() {
   const before = useMemo(() => previousRun(qaRuns, qa ? qa.since : savedRun ? savedRun.since : 0), [qaRuns, qa, savedRun]);
   // This run's fixes and every check it saw, while the QA page is open: the comparison updates as you browse.
   const qaNow = useMemo(() => {
-    if (!qaLog || page !== 'qa') return null;
+    if (!qaLog || !qaRun || page !== 'qa') return null;
     const r = reportsOf(qaLog);
-    return { fixes: fixList(qaLog, { version: VERSION, reports: r }), coverage: coverageOf(checksSeen(qaLog, r)) };
-  }, [qaLog, page]);
+    return { fixes: fixList(qaLog, { version: VERSION, reports: r, logMark, qa: qaRun }), coverage: coverageOf([...checksSeen(qaLog, r), ...qaSeen(qaRun)]) };
+  }, [qaLog, qaRun, page, logMark]);
   const comparison = useMemo(() => {
     if (!before) return null;
     if (qa) return qaNow ? compareRuns(before, qaNow) : null;
@@ -1296,12 +1302,12 @@ function App() {
   }, [before, qa, qaNow, savedRun]);
   // Share: the fix list, built on the click, with the account manager's choices. Home shares
   // everything in the tab; QA the run on screen, against the run before it.
-  const share = useCallback((): FixList => reviewOf(fixList(log, { version: VERSION, reports }), { triage }), [log, reports, triage]);
+  const share = useCallback((): FixList => reviewOf(fixList(log, { version: VERSION, reports, logMark }), { triage }), [log, reports, triage, logMark]);
   const qaFixes = useMemo(() => {
-    if (qaLog) return (): FixList => qaNow?.fixes ?? fixList(qaLog, { version: VERSION });
+    if (qaLog) return (): FixList => qaNow?.fixes ?? fixList(qaLog, { version: VERSION, logMark, ...(qaRun ? { qa: qaRun } : {}) });
     if (savedRun) return (): FixList => savedRun.fixes;
     return null;
-  }, [qaLog, qaNow, savedRun]);
+  }, [qaLog, qaNow, savedRun, logMark, qaRun]);
   const qaShare = useMemo(() => {
     if (!qaFixes) return null;
     return (): FixList => reviewOf(qaFixes(), { triage, comparison, firstSeen: before?.firstSeen });
@@ -1314,7 +1320,7 @@ function App() {
       return;
     }
     try {
-      const run = await saveRun({ site, log: qaLog, report: qaRun, skipped: qa.skipped, endedBy: 'button', version: VERSION, before });
+      const run = await saveRun({ site, log: qaLog, report: qaRun, skipped: qa.skipped, endedBy: 'button', version: VERSION, before, logMark });
       setShownRun(run.id);
     } catch {
       setStatus('Couldn’t save the run: Chrome’s storage for the extension may be full.');
@@ -1563,6 +1569,7 @@ function App() {
               onSkip={(id, skip) => qa && setQa({ ...qa, skipped: skip ? [...new Set([...qa.skipped, id])] : qa.skipped.filter((x) => x !== id) })}
               onOpenRun={setShownRun}
               share={qaShare}
+              onOpenApi={() => setPage('api')}
             />
           )}
           {page === 'setup' &&

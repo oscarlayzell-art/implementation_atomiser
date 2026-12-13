@@ -9,7 +9,7 @@ import { stampOf } from '../checks/notes.ts';
 import { QA_STATUS_WORDS, QA_STEPS, qaNote, type QaReport, type QaStatus, type QaStep, type QaStepId } from '../checks/qa.ts';
 import type { FixList } from '../checks/fixes.ts';
 import {
-  PRIORITIES, PRIORITY_WORDS, triageRows, type Comparison, type QaRun, type QaRunStep, type Triage, type TriageEntry, type TriageRow,
+  PRIORITIES, PRIORITY_WORDS, questionKey, triageRows, type Comparison, type QaRun, type QaRunStep, type Triage, type TriageEntry, type TriageRow,
 } from '../checks/qa-runs.ts';
 import { Capsule, CheckRow, PageHeader, ShareContext, StatusIcon, useFile, useMask } from './parts.tsx';
 import { ShareMenu } from './share-menu.tsx';
@@ -187,8 +187,16 @@ function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: stri
   );
 }
 
-function FixesTab(props: { list: FixList; triage: Triage; comparison: Comparison | null; onTriage: ((key: string, e: TriageEntry) => void) | null }) {
+function FixesTab(props: {
+  list: FixList;
+  triage: Triage;
+  comparison: Comparison | null;
+  onTriage: ((key: string, e: TriageEntry) => void) | null;
+  engagement: Pick<QaStep, 'status' | 'text'> | null;
+  onOpenApi?: () => void;
+}) {
   const { list, triage, comparison } = props;
+  const asked = list.questions.filter((x) => triage[questionKey(x)]?.asked).length;
   const rows = triageRows(list, { triage, comparison });
   const open = rows.filter((r) => r.state === 'open');
   const out = rows.filter((r) => r.state === 'excluded');
@@ -197,11 +205,67 @@ function FixesTab(props: { list: FixList; triage: Triage; comparison: Comparison
   const row = (r: TriageRow) => <FixRow key={r.key} row={r} n={number.get(r.key) ?? null} triage={triage} onTriage={props.onTriage} />;
   const byPriority = PRIORITIES.map((p) => [p, open.filter((r) => r.priority === p).length] as const).filter(([, n]) => n);
   const none = open.filter((r) => !r.priority).length;
-  const q = list.questions.length;
-  if (!rows.length) return <p class="empty">Nothing to fix in this run{q ? `, and ${q === 1 ? 'one question' : `${q} questions`} for the site’s team` : ''}.</p>;
+  const q = asked;
+  // Clicks on API campaigns with no Engagement from the browser: the account manager looks in DY's
+  // API logs first, and the mark decides what Share says.
+  const toCheck = props.engagement?.status === 'missed' ? (
+    <section class="card fix-check" aria-label="Before you share">
+      <span class="fix-check-title">Before you share: check the API clicks</span>
+      <span class="fix-check-text">{props.engagement.text}</span>
+      <span class="fix-check-text">Not in the logs adds a fix here; found there adds it to what’s working.</span>
+      {props.onOpenApi && (
+        <button type="button" class="btn btn--small" onClick={props.onOpenApi}>
+          Open the API page
+        </button>
+      )}
+    </section>
+  ) : null;
+  const questions = list.questions.length ? (
+    <section class="fix-group" aria-label="Questions for the site’s team">
+      <h2 class="fix-group-title">Questions ({list.questions.length})</h2>
+      <p class="fix-q-hint">Sent only once you ask them: answer what you can yourself first.</p>
+      <ul class="fix-rows">
+        {list.questions.map((x) => {
+          const key = questionKey(x);
+          const on = !!triage[key]?.asked;
+          return (
+            <li key={key} class={`fix-q${on ? ' fix-q--on' : ''}`}>
+              <span class="fix-row-title">{x.title}</span>
+              <span class="fix-row-meta">{x.business}</span>
+              {props.onTriage && (
+                <span class="fix-row-actions fix-q-actions">
+                  {on ? (
+                    <>
+                      <span class="fix-row-note">Asked in what you share</span>
+                      <button type="button" class="btn btn--small" onClick={() => props.onTriage!(key, { ...triage[key], asked: false })}>
+                        Don’t ask
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" class="btn btn--small" onClick={() => props.onTriage!(key, { ...triage[key], asked: true })}>
+                      Ask them
+                    </button>
+                  )}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  ) : null;
+  if (!rows.length)
+    return (
+      <div class="fixes-tab">
+        {toCheck}
+        <p class="empty">Nothing to fix in this run.</p>
+        {questions}
+      </div>
+    );
   return (
     <div class="fixes-tab">
       <p class="lead">What Share sends, in the order it sends it. Set a priority, mark a fix done, or leave it out. Your choices are kept for this site and carry over to the next run.</p>
+      {toCheck}
       {comparison ? (
         RETEST_GROUPS.map((g) => {
           const items = open.filter((r) => (r.retest ?? 'new') === g.state);
@@ -229,13 +293,14 @@ function FixesTab(props: { list: FixList; triage: Triage; comparison: Comparison
         </h2>
         {done.length ? <ul class="fix-rows">{done.map(row)}</ul> : <p class="fix-empty">Fixes you mark done land here. The next run confirms them, or brings them back if DY still sees the problem.</p>}
       </section>
+      {questions}
       <section class="card fixes-sum">
         <span class="fixes-sum-title">
           Share sends {open.length} {open.length === 1 ? 'fix' : 'fixes'}
           {q ? ` and ${q} ${q === 1 ? 'question' : 'questions'}` : ''}
         </span>
         <span class="fixes-sum-text">
-          {[...byPriority.map(([p, n]) => `${n} ${PRIORITY_WORDS[p]}`), none && byPriority.length ? `${none} with no priority` : null, out.length ? `${out.length} left out` : null, done.length ? `${done.length} done` : null]
+          {[...byPriority.map(([p, n]) => `${n} ${PRIORITY_WORDS[p]}`), none && byPriority.length ? `${none} with no priority` : null, out.length ? `${out.length} left out` : null, done.length ? `${done.length} done` : null, list.questions.length > asked ? `${list.questions.length - asked} ${list.questions.length - asked === 1 ? 'question' : 'questions'} not asked` : null]
             .filter(Boolean)
             .join(', ') || 'No priorities set yet.'}
         </span>
@@ -312,6 +377,8 @@ export interface QaPageProps {
   onOpenRun: (id: string) => void;
   /** The fix list Share sends, for Share and each finding's Copy as ticket. */
   share: (() => FixList) | null;
+  /** Opens the API page, where clicks are checked in DY's API logs. */
+  onOpenApi?: () => void;
 }
 
 export function QaPage(props: QaPageProps) {
@@ -417,7 +484,7 @@ export function QaPage(props: QaPageProps) {
         </div>
       )}
       {tab === 'fixes' && list ? (
-        <FixesTab list={list} triage={props.triage} comparison={c} onTriage={props.onTriage} />
+        <FixesTab list={list} triage={props.triage} comparison={c} onTriage={props.onTriage} engagement={(q ?? saved)?.steps.find((s) => s.id === 'engagement') ?? null} onOpenApi={q && !file ? props.onOpenApi : undefined} />
       ) : (
         <ol class="qa-steps">
           {q

@@ -2,7 +2,7 @@
 // site, so they outlive the tab and the browser session (incognito windows share it). The logic is
 // in src/checks/qa-runs.ts; this only reads and writes.
 
-import { checksSeen, fixList } from '../checks/fixes.ts';
+import { checksSeen, fixList, qaSeen } from '../checks/fixes.ts';
 import { reportsOf } from '../checks/findings.ts';
 import { qaReport, type QaReport, type QaStepId } from '../checks/qa.ts';
 import { addRun, compareRuns, coverageOf, MAX_RUNS, previousRun, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
@@ -36,10 +36,13 @@ export async function saveRun(o: {
   version: string;
   before: QaRun | null;
   visitId?: string;
+  /** The API page's marks on clicks checked in DY's API logs. */
+  logMark?: (t: number) => 'found' | 'missing' | undefined;
 }): Promise<QaRun> {
   const r = reportsOf(o.log);
-  const fixes = fixList(o.log, { version: o.version, reports: r });
-  const coverage = coverageOf(checksSeen(o.log, r));
+  // What the steps caught is shared with the run's fixes, and each step counts for a re-test.
+  const fixes = fixList(o.log, { version: o.version, reports: r, qa: o.report, ...(o.logMark ? { logMark: o.logMark } : {}) });
+  const coverage = coverageOf([...checksSeen(o.log, r), ...qaSeen(o.report)]);
   const until = Math.max(o.report.since, ...o.log.map((e) => e.t).filter((t) => Number.isFinite(t)));
   const run = snapshotRun({ site: o.site, report: o.report, until, endedBy: o.endedBy, skipped: o.skipped, version: o.version, fixes, coverage, before: o.before, ...(o.visitId ? { visitId: o.visitId } : {}) });
   const key = qaRunsKey(o.site);

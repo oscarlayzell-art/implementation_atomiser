@@ -4,7 +4,7 @@
 // only when the new run saw the same check pass; one the new run didn't get to is "not re-tested".
 // The tool never sets a priority itself. Pure, so it's tested in Node.
 
-import { closesOf, type CheckSeen, type FixItem, type FixList, type FixReview } from './fixes.ts';
+import { closesOf, type CheckSeen, type FixItem, type FixList, type FixQuestion, type FixReview } from './fixes.ts';
 import { summaryText } from './fixes-catalogue.ts';
 import type { QaReport, QaStatus } from './qa.ts';
 
@@ -19,6 +19,8 @@ export interface TriageEntry {
   excluded?: boolean;
   /** Marked done by hand, or confirmed by a re-test. */
   done?: { t: number; by: 'manual' | 'retest' };
+  /** A question the account manager confirmed for the site's team: only these are shared. */
+  asked?: boolean;
 }
 export type Triage = Record<string, TriageEntry>;
 
@@ -72,6 +74,9 @@ export const triageKey = (site: string): string => `triage:${site}`;
 export function fixKey(f: Pick<FixItem, 'id' | 'checkLabel'>): string {
   return f.checkLabel ? `${f.id}|${f.checkLabel}` : f.id;
 }
+
+/** A question's key in the triage: questions go out only once the account manager asks them. */
+export const questionKey = (q: Pick<FixQuestion, 'id'>): string => `q:${q.id}`;
 
 export function coverageOf(seen: CheckSeen[]): Coverage {
   const out: Coverage = {};
@@ -163,6 +168,7 @@ function entriesFor(coverage: Coverage, c: { id: string; label?: string }): Cove
 
 function retestHint(f: FixItem): string {
   if (f.id === 'add-to-cart-value') return 'Add a product to the basket to re-test it.';
+  if (f.id === 'api-clicks') return 'Click content from an API campaign to re-test it.';
   const path = f.paths?.[0];
   if (path) return `Open ${path} again to re-test it.`;
   return 'This run hasn’t checked it yet.';
@@ -264,11 +270,14 @@ export function reviewOf(list: FixList, o: { triage: Triage; comparison?: Compar
   }
   const fixes = kept.map((f, i) => ({ f, i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i).map((x) => x.f);
   const outcomes = [...new Set(fixes.map((f) => f.outcome).filter((x): x is string => !!x))];
+  // Questions go to the site's team only once the account manager has confirmed them.
+  const questions = list.questions.filter((q) => triage[questionKey(q)]?.asked);
   return {
     ...list,
     fixes,
-    summary: summaryText(list.installed, outcomes, fixes.length, list.questions.length),
-    review: { against: c ? { since: c.against.since, until: c.against.until } : null, fixed, left },
+    questions,
+    summary: summaryText(list.installed, outcomes, fixes.length, questions.length),
+    review: { against: c ? { since: c.against.since, until: c.against.until } : null, fixed, left, unasked: list.questions.length - questions.length },
   };
 }
 

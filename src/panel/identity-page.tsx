@@ -31,6 +31,9 @@ export function IdentityPage(props: { log: LogEntry[]; report?: IdentityReport; 
       </section>
 
       <Section title="_dyid_server checks">
+        {r.before && (
+          <p class="note ids-before">{`As it was before the visitor opted out at ${new Date(r.before.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}: the opt-out removed it.`}</p>
+        )}
         <table class="dsi-table checks-table">
           <thead>
             <tr>
