@@ -170,6 +170,8 @@ const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir()
   ...(process.env.SMOKE_HAR ? { recordHar: { path: process.env.SMOKE_HAR, content: 'embed' } } : {}),
   executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome',
   headless: true,
+  // Real scrollbars, as the side panel has, so the panel's width is tested with one in place.
+  ignoreDefaultArgs: ['--hide-scrollbars'],
   deviceScaleFactor: 2,
   args: [
     `--disable-extensions-except=${ext}`,
@@ -1028,6 +1030,19 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
 
   writeFileSync(join(out, 'log.json'), JSON.stringify(log, null, 2));
   if (process.env.SMOKE_HAR) writeFileSync(`${process.env.SMOKE_HAR}.live.json`, JSON.stringify({ shop: `http://localhost:${port}`, log: await readLog() }));
+  // The scrollbar keeps its room while the page fits, so content growing past the window doesn't
+  // narrow the page (Oscar saw the panel jump sideways when something opened).
+  await openPage('Home');
+  const widthAt = async (height) => {
+    await panel.setViewportSize({ width: 440, height });
+    await wait(200);
+    return panel.evaluate(() => ({ main: document.querySelector('main').getBoundingClientRect().width, scrolls: document.documentElement.scrollHeight > innerHeight }));
+  };
+  const tall = await widthAt(4000);
+  const short = await widthAt(400);
+  check(!tall.scrolls && short.scrolls && tall.main === short.main, `the page keeps its width when it starts to scroll (${tall.main}px fitting, ${short.main}px scrolling)`);
+  check((await panel.locator('.dash-head .facts .dsi-fact').count()) === 4, 'Home keeps all four facts in place, with a dash until each is known');
+  await panel.setViewportSize({ width: 440, height: 1100 });
   check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);
 } finally {
   // Leave every page while DY's hosts are still answered here, so beacons sent on the way out

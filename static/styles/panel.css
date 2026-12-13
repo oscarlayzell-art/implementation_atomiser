@@ -1,8 +1,8 @@
 /* Panel layout for the spike. Colours and type follow the Implementation Atomiser design system
    (its dsi- class prefix dates from the earlier working name). */
-@font-face { font-family: Inter; src: url("../fonts/inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
-@font-face { font-family: "JetBrains Mono"; src: url("../fonts/jetbrains-mono-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "JetBrains Mono"; src: url("../fonts/jetbrains-mono-500.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: Inter; src: url("../fonts/inter.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "JetBrains Mono"; src: url("../fonts/jetbrains-mono-400.woff2") format("woff2"); font-weight: 400; font-display: block; }
+@font-face { font-family: "JetBrains Mono"; src: url("../fonts/jetbrains-mono-500.woff2") format("woff2"); font-weight: 500; font-display: block; }
 
 :root {
   --bg: #0e100e; --surface: #151815; --surface-hover: #1a1d1a; --surface-raised: #1b1f1b; --surface-sunken: #101310;
@@ -13,6 +13,9 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
+/* Keep the scrollbar's room even while the page fits, so the panel doesn't jump sideways the moment
+   something opened makes it taller than the window. */
+html { scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 body { font-size: 13px; line-height: 1.45; }
 a { color: var(--accent); }
 button { font: inherit; }
@@ -113,7 +116,7 @@ button { font: inherit; }
 .live-dot { position: absolute; right: -3px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--ok);
   border: 2px solid #0a0c0a; animation: dsi-pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
-.main { flex: 1; min-width: 0; padding: 16px 16px 20px; display: flex; flex-direction: column; gap: 16px; }
+.main { flex: 1; min-width: 0; padding: 16px 8px 20px 16px; display: flex; flex-direction: column; gap: 16px; }
 
 .page-header { display: flex; flex-direction: column; gap: 6px; }
 .page-header .where { font-family: var(--font-mono); font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -449,8 +452,14 @@ button { font: inherit; }
   display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; }
 .dash-site .dsi-live { flex: none; }
 .fact-link { align-items: center; text-decoration: none; }
+/* Home's facts hold their size: every fact is there from the start (a dash until known), the
+   section keeps room for its ID and link mark, and "loaded" for its longest value ("59 min ago"), so
+   a fact arriving or the clock ticking never re-wraps the row and moves the page below. */
+.facts .fact-id b { display: inline-block; min-width: 7ch; }
+.facts .fact-pending svg { visibility: hidden; }
+.facts .fact-loaded b { display: inline-block; min-width: 10ch; }
 .fact-link svg { color: var(--accent); }
-.fact-link:hover { border-color: var(--accent); }
+a.fact-link:hover { border-color: var(--accent); }
 .dash-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .dash-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .tile { padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -815,7 +824,7 @@ button { font: inherit; }
 .title-row:has(.title-aside) { flex-wrap: wrap; row-gap: 8px; }
 .title-row:has(.title-aside) h1 { white-space: nowrap; }
 .title-aside { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
-.block-head--share { align-items: center; }
+.block-head--share { align-items: center; min-height: 30px; }
 /* ---- 0.6.7: the API page: the visit in one card, this page first, earlier pages one line each ---- */
 .api-setup-tag { flex: 0 1 auto; min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
 .api-visit { gap: 10px; }

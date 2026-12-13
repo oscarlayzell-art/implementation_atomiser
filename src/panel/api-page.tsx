@@ -287,10 +287,13 @@ function VisitCard({ r, onNavigate }: { r: ApiReport; onNavigate: (p: PageId) =>
           </ul>
         </div>
       </details>
-      {base.sectionId && (
+      {/* Held in place before the section is seen, so the link arriving doesn't move what's below. */}
+      {base.sectionId ? (
         <a class="api-logs-link" href={apiLogsUrl(base.sectionId)} target="_blank" rel="noreferrer">
           DY’s API logs for section {base.sectionId} <ExternalIcon />
         </a>
+      ) : (
+        <span class="api-logs-link muted">DY’s API logs, once the section is seen</span>
       )}
     </section>
   );

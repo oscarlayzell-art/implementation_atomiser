@@ -122,25 +122,23 @@ export function DashboardPage(props: {
         </div>
         <div class="facts">
           {d.sectionId ? (
-            <a class="dsi-fact fact-link" href={adminUrl(d.sectionId)} target="_blank" rel="noreferrer" aria-label={`Open section ${d.sectionId} in DY's admin`}>
+            <a class="dsi-fact fact-link fact-id" href={adminUrl(d.sectionId)} target="_blank" rel="noreferrer" aria-label={`Open section ${d.sectionId} in DY's admin`}>
               section <b>{d.sectionId}</b>
               <ExternalIcon />
             </a>
           ) : (
-            <span class="dsi-fact">
-              section <b>not seen yet</b>
+            <span class="dsi-fact fact-link fact-id fact-pending" title="Section not seen yet">
+              section <b>–</b>
+              <ExternalIcon />
             </span>
           )}
-          {d.region && (
-            <span class="dsi-fact">
-              data centre <b>{d.region}</b>
-            </span>
-          )}
-          {d.loadedAt !== null && (
-            <span class="dsi-fact">
-              loaded <b>{file ? stampOf(d.loadedAt) : ago(now - d.loadedAt)}</b>
-            </span>
-          )}
+          {/* Always shown, with a dash until known, so the facts hold their place as they arrive. */}
+          <span class="dsi-fact">
+            data centre <b>{d.region ?? '–'}</b>
+          </span>
+          <span class="dsi-fact fact-loaded">
+            loaded <b>{d.loadedAt === null ? '–' : file ? stampOf(d.loadedAt) : ago(now - d.loadedAt)}</b>
+          </span>
           <span class="dsi-fact">
             setup <b>{d.setup}</b>
           </span>

@@ -330,10 +330,13 @@ function Facts({ group }: { group: PageGroup }) {
         </span>
       </div>
       <EventNames names={f.eventNames} />
-      {f.sectionId && (
+      {/* The line is there before the section is seen, so the link arriving doesn't move the page. */}
+      {f.sectionId ? (
         <a class="admin-link" href={adminUrl(f.sectionId)} target="_blank" rel="noreferrer">
           Open section {f.sectionId} in DY admin
         </a>
+      ) : (
+        <span class="admin-link muted">DY admin link once the section is seen</span>
       )}
     </section>
   );
