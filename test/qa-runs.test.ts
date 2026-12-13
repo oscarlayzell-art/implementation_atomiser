@@ -11,7 +11,7 @@ import { T0 } from './fixtures.ts';
 import { ADD, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
 
 const GTM = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST1:1:2000';
-const O = { version: '0.7.1', timeZone: 'Europe/London' };
+const O = { version: '0.7.3', timeZone: 'Europe/London' };
 const viaGtm = (at: number, path: string, ctx: unknown, events: Parameters<typeof shopLoad>[3] = []) =>
   shopLoad(at, path, ctx, events, { tag: { async: true, insertedBy: [GTM] }, contextBy: GTM });
 

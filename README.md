@@ -9,7 +9,9 @@ one-page guide that tells the site's developers how to record one; see
 QA and Home hands the results to the site's team as an email, tickets, a report or a brief for
 their AI coding assistant; see [Sharing results with the site's team](#sharing-results-with-the-sites-team).
 From 0.7.1, each tab's journey on a site is kept as an **earlier visit** when the tab closes, in
-incognito windows too; see [Earlier visits](#earlier-visits).
+incognito windows too; see [Earlier visits](#earlier-visits). From 0.7.3, Go-live QA keeps each
+run, lets the account manager set priority, mark fixes done or leave them out of what's shared,
+and compares the next run with the last to show what the site's team fixed.
 It comes on top of milestone 5:
 **Re-check**, which records your browsing on a site, replays it later in a
 window of its own (a quick check of pages, or a full check with Add to Cart and the site's test
@@ -77,7 +79,7 @@ tool sees each pass, plus an optional ninth, and only what happens after the sta
   and about a year to run.
 - **Consent:** `DY.userActiveConsent` set before `api_static.js`, and `_dyid_server` gone after
   consent is withdrawn in the site's banner.
-- **API engagement** (optional, from 0.7.1): a click on content a Choose call picked, followed
+- **API engagement** (optional, from 0.7.3): a click on content a Choose call picked, followed
   within 10 seconds by a CLICK or SLOT_CLICK naming it. It counts only once you've tried it. With
   no Engagement from the browser it reads **Tried, DY saw nothing** and asks you to check DY's API
   logs for the visitor's dyid; mark the click on the API page (found there or not) and the step
@@ -96,7 +98,7 @@ apply (a site without logins, say) can be skipped and leaves the count. **Copy t
 copies every step and what differs as plain text, for the go-live sign-off. The journey stays with
 the tab until **End the journey**, and its progress shows on Home.
 
-From 0.7.1, **End the journey** keeps the run: its steps, its fix list and which checks it saw
+From 0.7.3, **End the journey** keeps the run: its steps, its fix list and which checks it saw
 pass, for the site, in Chrome's local storage (the last 10 runs, incognito included). QA then shows
 the run with **Start the next run**, and **Runs on this site** opens an earlier one. QA has two
 tabs, **Steps** and **Fixes**. On Fixes the account manager sets each fix's priority (High,
@@ -106,8 +108,10 @@ Medium, Low; none until you set one), marks it **Done**, or **Leaves it out** of
 A run started after a saved one is compared with it as it goes: a fix is **Fixed** only when this
 run saw its check pass (on the same page, for a page's context or page views) and the fix is gone;
 **Still there**, **New in this run**, or **Not re-tested yet** (with what to do to re-test it)
-otherwise. A fixed fix is marked done by itself; a done fix seen again opens again. The code is
-`src/checks/qa-runs.ts` (pure) and `src/panel/qa-store.ts`.
+otherwise. A fixed fix is marked done by itself; a done fix seen again opens again. A run whose
+tab closed (or Chrome quit) before End is kept from that tab's earlier visit, and joins the runs
+the next time the panel shows the site. The code is `src/checks/qa-runs.ts` (pure) and
+`src/panel/qa-store.ts`.
 
 **Errors** is about the page load shown, with counts for the earlier ones in the tab:
 
