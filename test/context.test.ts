@@ -388,7 +388,7 @@ test('the summary gives the latest settled page of each type, and how the contex
   assert.deepEqual(s.facts.map((f) => `${f.label} [${f.status}] ${f.text}`), [
     'Set by [ok] an inline script, on every page load',
     'Timing [ok] Before api_dynamic.js every time, 70 ms ahead',
-    'OTHER [ok] DY never had to use it',
+    'Fallback [ok] DY never set OTHER itself: every page gave it a context',
     'Steady [ok] No switches or bursts while pages loaded',
   ]);
   assert.deepEqual(s.tiles.map((t) => [t.type, t.latest?.status ?? null, t.count, t.latest?.line ?? null]), [

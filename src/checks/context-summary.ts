@@ -165,15 +165,15 @@ export function contextSummary(log: LogEntry[], now = Infinity): ContextSummary 
           : { label: 'Timing', status: 'ok', text: `Before ${file} ${known === before.length ? (known === 1 ? 'on the one page load' : 'every time') : `on ${known} of ${before.length} page loads`}${range}` },
     );
   }
-  // OTHER: DY uses it when it finds no context.
+  // Fallback: DY sets OTHER itself when a page gives it no context (or empties it).
   const own = done.flatMap((p) => p.checks.filter((c) => c.id === 'context.own'));
   if (own.length) {
     const used = own.filter((c) => c.status === 'differs').length;
     facts.push(used
-      ? { label: 'OTHER', status: 'differs', text: `DY had to use it on ${plural(used, 'page')}` }
+      ? { label: 'Fallback', status: 'differs', text: `DY set OTHER itself on ${plural(used, 'page')} that gave it no context` }
       : own.every((c) => c.status === 'unknown')
-        ? { label: 'OTHER', status: 'unknown', text: 'Not known' }
-        : { label: 'OTHER', status: 'ok', text: 'DY never had to use it' });
+        ? { label: 'Fallback', status: 'unknown', text: 'Not known whether DY set OTHER itself' }
+        : { label: 'Fallback', status: 'ok', text: 'DY never set OTHER itself: every page gave it a context' });
   }
   // Steady: no switch while a page loads, no burst of changes.
   const steady = done.flatMap((p) => p.checks.filter((c) => c.id === 'context.steady'));

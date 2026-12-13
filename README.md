@@ -183,7 +183,7 @@ exported log is never masked: it is the evidence.
 - **Context on this site:** a headline ("Set well on 3 of 4 page types"), a line for each page
   type whose latest page differs and for page loads where DY's scripts ran but the page set no
   context, then who set it (and on how many page loads), when against `api_dynamic.js` (how far
-  ahead), whether DY ever had to use `OTHER`, whether it stayed steady and, on a single-page site,
+  ahead), whether DY ever set `OTHER` itself because a page gave it no context (Fallback), whether it stayed steady and, on a single-page site,
   whether it followed the URL.
 - **Page types:** a tile each for HOMEPAGE, CATEGORY, PRODUCT and CART (and a slim row for OTHER,
   POST, any other type and "No context" once seen) with the status of the latest page of that type,
