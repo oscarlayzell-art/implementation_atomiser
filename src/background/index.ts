@@ -20,10 +20,12 @@ import {
   seenKey,
   type CookieInfo,
   type LogEntry,
+  type QaState,
 } from '../shared/log.ts';
 import { targetKey, type ClickTestResult, type RecEdit, type ShowOnPageResult, type ToBackground, type WatcherNote } from '../shared/messages.ts';
 import { recKey, runsKey, RUN_TABS_KEY, type Recording, type SiteRuns } from '../shared/recheck.ts';
 import { hostOf, hostOnSite, patternSite, siteOf } from '../shared/site.ts';
+import { deleteVisits, forgetTab, initVisits, saveVisit, scheduleVisit } from './visits.ts';
 
 // ---------------------------------------------------------------------------------------------
 // State that has to survive the worker being stopped lives in session storage.
@@ -51,6 +53,7 @@ async function init(): Promise<void> {
   tabPages = new Map(entries);
   runTabs = new Set((saved[RUN_TABS_KEY] ?? []) as number[]);
   await loadAllowed();
+  await initVisits().catch(() => undefined);
 }
 
 const ready = init();
@@ -126,7 +129,29 @@ async function flush(): Promise<void> {
     }
     scheduleBadge(tabId, next);
     scheduleRecord(tabId, next);
+    if (!runTabs.has(tabId)) scheduleVisit(tabId, next, () => qaOf(tabId));
   }
+}
+
+/** Write whatever is waiting, now. */
+function flushNow(): Promise<void> {
+  clearTimeout(flushTimer);
+  flushTimer = undefined;
+  flushing = flushing.then(flush, flush);
+  return flushing;
+}
+
+async function qaOf(tabId: number): Promise<QaState | null> {
+  const key = qaKey(tabId);
+  return ((await chrome.storage.session.get(key))[key] ?? null) as QaState | null;
+}
+
+/** The tab's visit ends (src/background/visits.ts): written with everything logged so far, before the tab's own log goes. */
+async function endVisit(tabId: number, endedBy: 'tab-closed' | 'new-visitor' | 'cleared'): Promise<void> {
+  await flushNow().catch(() => undefined);
+  const key = logKey(tabId);
+  const log = ((await chrome.storage.session.get(key))[key] ?? []) as LogEntry[];
+  await saveVisit(tabId, endedBy, log, await qaOf(tabId));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -657,11 +682,16 @@ chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) =
     return true;
   }
   if (msg.type === 'clear') {
-    pending.delete(msg.tabId);
-    pendingPatches.delete(msg.tabId);
-    findingKeys.set(msg.tabId, []);
-    void chrome.storage.session
-      .remove([logKey(msg.tabId), seenKey(msg.tabId)])
+    // The journey so far is kept as an earlier visit first (a run's tab never makes one).
+    const keep = runTabs.has(msg.tabId) ? Promise.resolve() : endVisit(msg.tabId, msg.reason === 'new-visitor' ? 'new-visitor' : 'cleared');
+    void keep
+      .catch(() => undefined)
+      .then(() => {
+        pending.delete(msg.tabId);
+        pendingPatches.delete(msg.tabId);
+        findingKeys.set(msg.tabId, []);
+        return chrome.storage.session.remove([logKey(msg.tabId), seenKey(msg.tabId)]);
+      })
       .then(() => updateBadge(msg.tabId))
       .then(() => sendResponse(true));
     return true;
@@ -682,6 +712,10 @@ chrome.runtime.onMessage.addListener((msg: ToBackground, sender, sendResponse) =
   if (msg.type === 'rec-edit') {
     recording = recording.then(() => editRecording(msg.site, msg.edit)).catch(() => undefined);
     void recording.then(() => sendResponse(true));
+    return true;
+  }
+  if (msg.type === 'visit-delete') {
+    void deleteVisits(msg.site, msg.id).then((n) => sendResponse(n));
     return true;
   }
   if (msg.type === 'record-now') {
@@ -725,9 +759,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   recordTimers.delete(tabId);
   recordLogs.delete(tabId);
   pausedTabs.delete(tabId);
-  if (runTabs.delete(tabId)) void chrome.storage.session.set({ [RUN_TABS_KEY]: [...runTabs] });
-  pending.delete(tabId);
-  pendingPatches.delete(tabId);
+  const wasRun = runTabs.delete(tabId);
+  if (wasRun) {
+    void chrome.storage.session.set({ [RUN_TABS_KEY]: [...runTabs] });
+    forgetTab(tabId);
+    pending.delete(tabId);
+    pendingPatches.delete(tabId);
+  }
   tabPages.delete(tabId);
   lastPageRequest.delete(tabId);
   cookieFilters.delete(tabId);
@@ -736,5 +774,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   clearTimeout(badgeTimers.get(tabId));
   badgeTimers.delete(tabId);
   saveTabPages();
-  void chrome.storage.session.remove([logKey(tabId), seenKey(tabId), qaKey(tabId)]);
+  // The tab's journey (and a QA run in it) is kept as an earlier visit on its site, then its own copy goes.
+  void (async () => {
+    await ready;
+    if (!wasRun) await endVisit(tabId, 'tab-closed').catch(() => undefined);
+    pending.delete(tabId);
+    pendingPatches.delete(tabId);
+    await chrome.storage.session.remove([logKey(tabId), seenKey(tabId), qaKey(tabId)]);
+  })();
 });

@@ -895,3 +895,24 @@ button { font: inherit; }
 .api-carried-head .link { font-size: 11.5px; }
 .api-carried-sub { font-size: 11px; color: var(--ink-3); overflow-wrap: anywhere; }
 .api-carried-note { margin: 0; font-size: 11px; color: var(--ink-3); }
+
+/* Earlier visits on Home: journeys kept after their tab closed, in normal and incognito windows. */
+.visits { display: flex; flex-direction: column; gap: 8px; }
+.visit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); overflow: hidden; }
+.visit { display: flex; align-items: center; gap: 4px; padding-right: 6px; }
+.visit + .visit { border-top: 1px solid var(--line); }
+.visit-open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; }
+.visit-open:hover { background: var(--surface-hover); }
+.visit-when { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; }
+.visit-sub { font-size: 11.5px; color: var(--ink-3); }
+.visit-tag { padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line-strong); font-size: 10.5px; font-weight: 500; color: var(--ink-2); }
+.visit-tag--qa { border-color: rgba(165, 163, 255, 0.35); color: var(--accent); }
+.visit-live { flex: none; padding: 0 8px; font-size: 11px; color: var(--ok); }
+.visit-delete { width: 30px; height: 30px; color: var(--ink-3); }
+.visit-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.visit-foot .link { font-size: 12px; text-decoration: none; }
+.visit-delete-all { margin-left: auto; color: var(--ink-3) !important; }
+.visit-confirm { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--ink-2); }
+.btn--danger { border-color: rgba(255, 176, 84, 0.45); color: var(--differs); }
+.btn--danger:hover { color: var(--differs); background: rgba(255, 176, 84, 0.1); }
+.visit-note { font-size: 11.5px; }

@@ -8,6 +8,8 @@ one-page guide that tells the site's developers how to record one; see
 [Opening a HAR or a saved log](#opening-a-har-or-a-saved-log). From 0.6.6, **Share** on Go-live
 QA and Home hands the results to the site's team as an email, tickets, a report or a brief for
 their AI coding assistant; see [Sharing results with the site's team](#sharing-results-with-the-sites-team).
+From 0.7.1, each tab's journey on a site is kept as an **earlier visit** when the tab closes, in
+incognito windows too; see [Earlier visits](#earlier-visits).
 It comes on top of milestone 5:
 **Re-check**, which records your browsing on a site, replays it later in a
 window of its own (a quick check of pages, or a full check with Add to Cart and the site's test
@@ -157,7 +159,14 @@ only what changed since the good run.
   opened), and the tab's session storage, then opens the page again. The page leaves the tab
   first, so it can't write the old visitor back as it unloads. DY's own sites, such as its admin,
   are left alone. Another tab still open on the site can write the old `_dyid` back: the panel
-  says when the reloaded page still sent one.
+  says when the reloaded page still sent one. In an incognito window (from 0.7.1) the site's
+  cookies are also removed from that window's own cookie store, and its local storage, IndexedDB
+  and caches are cleared from inside the page before it leaves, since Chrome's reset may only reach
+  the normal profile. The journey so far is kept as an earlier visit first.
+- **Incognito:** a run started from an incognito window opens an incognito window of its own
+  (from 0.7.1), with that window's cookies. Recordings, runs, the good runs and the test login
+  are in the extension's local storage, which incognito windows share, so a new incognito window
+  has them all.
 
 **Masking** (the eye on the rail, on Home and on Identity) hides the visitor's IDs, DY cookie
 values, CUIDs, order numbers and DY's decision and slot IDs wherever the panel shows them, and in
@@ -532,7 +541,8 @@ the good runs (shapes and check results, never the log). None of it is synced or
 
 It never calls DY or any other API itself. An opened HAR or log is read in the panel and kept
 nowhere else. The log lives in Chrome's session storage for that tab,
-and is cleared when the tab closes or Chrome quits. **Copy log** and **Download log** write JSON
+and is cleared when the tab closes or Chrome quits; from 0.7.1 a copy is kept as an
+[earlier visit](#earlier-visits) in local storage until you delete it. **Copy log** and **Download log** write JSON
 on your own machine only. The export holds DY cookie values and event data from your browsing, so
 treat it like a HAR file.
 
@@ -549,11 +559,36 @@ as a scripted click** in the panel: it clicks the same element as a script would
 DY events followed within five seconds. That tells us whether a site accepts the clicks the
 re-check will need. A CSS selector box is there for elements the panel can't name.
 
+## Earlier visits
+
+Each tab's journey on a site is kept in Chrome's local extension storage as a **visit**: from the
+tab's first page on the site until the tab closes, the tab moves to another site you've allowed,
+or its log is cleared (**New visitor** or **Clear log**). It is written as it grows (at most every
+10 seconds) and once more when it ends, so closing an incognito window, or Chrome itself, loses at
+most the last few seconds. The extension runs in one process for normal and incognito windows, so
+a visit from an incognito window is there in a new incognito window, and in a normal one.
+
+**Home** lists the site's **earlier visits** at its foot, newest first: when, how many page
+loads and DY requests, how it ended, and whether it was incognito or held a go-live QA run.
+Clicking one opens it like a saved log: every page reads it under a banner until **Close**, with
+**Download log** on the Log page, and QA opens on the run the visit held. A visit still open in
+another tab is listed (it keeps growing) but can't be deleted until it ends. **Delete** removes
+one, **Delete all** every visit that has ended on the site (after a question).
+
+The newest 10 visits per site are kept, and 100 in all; past that the oldest that have ended go.
+A visit keeps up to 9,000 entries (the tab's own log keeps 3,000), so a long journey keeps its
+start. Runs' own windows never make a visit. Visits stay on this machine until you delete them:
+they hold DY cookie values and event data from your browsing, like an exported log.
+
+Storage keys (`src/shared/visits.ts`): `visits:<site>` (the index), `visit:<id>` (the journey),
+`visitSites` and `openVisits`.
+
 ## Permissions
 
 - At install: DY's own hosts only (listed in `static/manifest.json`), and `browsingData` for
   **New visitor** (it clears only the site you're on, and only when you click it or start a run
-  as a new visitor).
+  as a new visitor). `unlimitedStorage` (from 0.7.1, no prompt) lets earlier visits go past
+  Chrome's 10 MB limit for extension storage.
 - A customer site only when you click **Allow** and confirm Chrome's prompt. It asks for the whole
   site (`*.example.com`) over https and http, because DY's cookies sit on the root domain and
   Chrome only shows an extension the cookies of domains it may read. Cookies set without Secure
@@ -572,6 +607,7 @@ npm run check      # all three
 npm run smoke      # the build in Chrome against a stand-in shop (see below)
 npm run smoke:recheck  # Re-check end to end on another stand-in shop
 npm run smoke:file     # opening a HAR and a saved log in the panel
+npm run smoke:visits   # earlier visits: kept, ended, opened, restarted and deleted
 npm run guide          # render guides/record-a-har.html to static/guides/ (PDF and PNG)
 ```
 
@@ -621,6 +657,13 @@ npm run guide          # render guides/record-a-har.html to static/guides/ (PDF 
   plants a change and moves the button (only the change is reported; the run pauses and learns
   the button), marks a product sold out (another stands in), runs a quick check, lights the dot
   while browsing by hand, and starts again as a new visitor.
+- `test/smoke/visits.mjs` browses a stand-in shop in one tab and follows another from the panel:
+  the first tab's visit is kept while it is open, ends when the tab closes, and opens from Home
+  like a saved log; New visitor ends the second tab's visit and removes its cookie from the tab's
+  cookie store; moving to another allowed site (127.0.0.1) ends the visit there; Chrome is started
+  again on the same profile and the visit still open is closed as restarted; then one visit and
+  all of them are deleted. Playwright can't open incognito windows, so the incognito paths run in
+  a normal window.
 
 The `dsi-` CSS classes come from the design system, named before the tool was.
 

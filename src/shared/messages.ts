@@ -29,7 +29,8 @@ export type ToBackground =
   /** sentAt: the page's clock as the batch left; doc: an ID for the page document that sent it. */
   | { type: 'notes'; notes: WatcherNote[]; sentAt?: number; doc?: string }
   | { type: 'sync' }
-  | { type: 'clear'; tabId: number }
+  /** Clear the tab's log. Its journey so far is kept as an earlier visit, ended by New visitor or Clear log. */
+  | { type: 'clear'; tabId: number; reason?: 'new-visitor' }
   | { type: 'click-test'; tabId: number; selector: string }
   /** Show on page: scroll the tab to a campaign and outline it for 3 seconds (see ShowOnPage). */
   | ({ type: 'show-on-page'; tabId: number } & ShowOnPage)
@@ -37,6 +38,8 @@ export type ToBackground =
   | { type: 'run-tab'; tabId: number; on: boolean }
   /** A run is waiting for the TAM in this tab: the toolbar shows it. Null when it carries on. */
   | { type: 'run-pause'; tabId: number; text: string | null }
+  /** Delete an earlier visit on the site, or every one that has ended (id null). */
+  | { type: 'visit-delete'; site: string; id: string | null }
   /** Read this tab's log into the site's recording now, rather than in a moment. */
   | { type: 'record-now'; tabId: number }
   /** Change the site's recording: pin or drop a page or action, pause, learn a new target, or start again. */

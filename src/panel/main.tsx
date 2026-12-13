@@ -19,6 +19,7 @@ import { masker, secretsOf } from '../shared/mask.ts';
 import { runsKey, type SiteRuns } from '../shared/recheck.ts';
 import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground } from '../shared/messages.ts';
 import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
+import type { VisitMeta } from '../shared/visits.ts';
 import { ApiPage } from './api-page.tsx';
 import { ContextPage } from './context-page.tsx';
 import { DashboardPage } from './dashboard-page.tsx';
@@ -29,8 +30,9 @@ import { IdentityPage } from './identity-page.tsx';
 import { FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { RecheckPage, useStored } from './recheck-page.tsx';
-import { clearSite } from './reset.ts';
+import { clearPageStorage, clearSite, storeOfTab } from './reset.ts';
 import { SetupPage } from './setup-page.tsx';
+import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
   CLICK_WAIT_MS,
@@ -51,6 +53,7 @@ import {
   missedLoad,
   panelState,
   pathOf,
+  rangeOf,
   type Filter,
 } from './view.ts';
 
@@ -639,7 +642,7 @@ function Footer(props: {
         </div>
       )}
       <p class="note">
-        {props.note ?? 'Watches only. The log stays in this browser and is cleared when the tab closes.'}
+        {props.note ?? 'Watches only. Nothing leaves this browser. When the tab closes, its journey is kept under Earlier visits on Home.'}
         {props.allowed && props.site && props.onRemove && (
           <>
             {' '}
@@ -780,14 +783,16 @@ function FileBanner({ file, onClose }: { file: OpenedFile; onClose: () => void }
       <div class="file-banner-top">
         <FileIcon size={16} />
         <span class="file-name" title={file.name}>
-          {file.name}
+          {file.visit ? (file.visit.incognito ? 'Incognito visit' : 'Visit') : file.name}
         </span>
         <button type="button" class="btn file-close" onClick={onClose}>
           <CloseIcon />
           Close
         </button>
       </div>
-      <span class="file-line">{fileLine(file.summary)}</span>
+      <span class="file-line">
+        {file.visit ? `${rangeOf(file.visit.since, file.visit.until)} · ${visitLine(file.visit)} · kept by ${file.summary.savedBy}` : fileLine(file.summary)}
+      </span>
       {fileWarnings(file.summary).map((w) => (
         <span key={w} class="file-warn">
           {w}
@@ -1013,7 +1018,8 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
   const [status, setStatus] = useState('');
-  const [skipped, setSkipped] = useState<QaStepId[]>([]);
+  // An earlier visit with a go-live QA run in it opens on that run.
+  const [skipped, setSkipped] = useState<QaStepId[]>((file.visit?.qa?.skipped ?? []) as QaStepId[]);
   // Findings opened, for the dots: kept only while the file is open.
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
 
@@ -1036,9 +1042,10 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
     }),
     [dash.sectionId, current, file, kindWord],
   );
-  // The whole file is the journey, so the QA steps read it from its first entry.
+  // The whole file is the journey, so the QA steps read it from its first entry (a visit's QA run, from its start).
   const first = useMemo(() => log.reduce((m, e) => Math.min(m, e.t), Infinity), [log]);
-  const qaRun = useMemo(() => qaReport(log, Number.isFinite(first) ? first : 0, skipped), [log, first, skipped]);
+  const qaSince = file.visit?.qa?.since ?? (Number.isFinite(first) ? first : 0);
+  const qaRun = useMemo(() => qaReport(log, qaSince, skipped), [log, qaSince, skipped]);
   // Share: the fix list, built on the click. The whole file is the journey, so QA shares the same list.
   const share = useCallback((): FixList => fixList(log, { version: VERSION, reports, source: noteBase.source }), [log, reports, noteBase]);
   // "How long ago" reads from the end of the file, not from today.
@@ -1266,11 +1273,15 @@ function App() {
     const since = Date.now();
     setResetting({ tab, since });
     try {
-      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => sessionStorage.clear() }).catch(() => undefined);
+      // An incognito window keeps its own cookies and storage: they are cleared directly too.
+      const incognito = !!(await chrome.tabs.get(tabId).catch(() => null))?.incognito;
+      const store = await storeOfTab(tabId);
+      await clearPageStorage(tabId, incognito);
       await chrome.tabs.update(tabId, { url: 'about:blank' });
       await waitForUrl(tabId, (u) => u === '' || u === 'about:blank', 5000);
-      await clearSite(site, origins);
-      await send<boolean>({ type: 'clear', tabId }).catch(() => false);
+      await clearSite(site, origins, store);
+      // The journey so far is kept as an earlier visit, ended by New visitor.
+      await send<boolean>({ type: 'clear', tabId, reason: 'new-visitor' }).catch(() => false);
       setOpenRows(new Set());
       await chrome.tabs.update(tabId, { url });
       setResetAt(Date.now());
@@ -1306,6 +1317,14 @@ function App() {
     }
   }
 
+  /** An earlier visit on the site, opened like a saved log. */
+  async function showVisit(v: VisitMeta): Promise<void> {
+    setProblem(null);
+    const opened = await openVisit(v);
+    if (opened) setFile(opened);
+    else setProblem({ name: `the visit of ${rangeOf(v.since, v.until)}`, text: 'It was deleted, or nothing was kept from it.' });
+  }
+
   const chooseFile = () => picker.current?.click();
 
   function toggleRow(key: string): void {
@@ -1339,7 +1358,7 @@ function App() {
     if (!tab) return;
     await send<boolean>({ type: 'clear', tabId: tab.tabId }).catch(() => false);
     setOpenRows(new Set());
-    setStatus('Log cleared for this tab.');
+    setStatus('Log cleared. The journey so far is kept under Earlier visits on Home.');
   }
 
   async function copy(): Promise<void> {
@@ -1407,6 +1426,7 @@ function App() {
     return (
       <>
         <FileView
+          key={file.visit?.id ?? `${file.name}|${file.bytes}`}
           file={file}
           notice={notice}
           onOpen={chooseFile}
@@ -1453,7 +1473,9 @@ function App() {
               onNavigate={setPage}
               qa={qaRun ? { done: qaRun.done, total: qaRun.total } : null}
               share={share}
-            />
+            >
+              {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={(v) => void showVisit(v)} />}
+            </DashboardPage>
           )}
           {page === 'qa' && (
             <QaPage

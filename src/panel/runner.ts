@@ -29,7 +29,8 @@ import {
   type Target,
   type TestLogin,
 } from '../shared/recheck.ts';
-import { clearSite } from './reset.ts';
+import { clearPageStorage, clearSite, storeOfWindow } from './reset.ts';
+import { hostOf, hostOnSite } from '../shared/site.ts';
 
 export type RunPhase = 'running' | 'paused' | 'comparing' | 'done';
 
@@ -188,9 +189,21 @@ export class Runner {
     };
     chrome.tabs.onRemoved.addListener(onRemoved);
     try {
-      if (opts.newVisitor) await clearSite(opts.site, opts.origins);
-      const from = await chrome.windows.get(opts.fromWindowId).catch(() => null);
-      const win = await chrome.windows.create({ url: 'about:blank', focused: true, type: 'normal', ...placeBeside(from, opts.panelWidth) });
+      const from = await chrome.windows.get(opts.fromWindowId, { populate: true }).catch(() => null);
+      // Started from an incognito window, the run is incognito too, with that window's cookies.
+      const incognito = !!from?.incognito;
+      if (opts.newVisitor) {
+        const store = await storeOfWindow(opts.fromWindowId);
+        await clearSite(opts.site, opts.origins, store);
+        // Chrome's reset may not reach an incognito window's storage: clear it from the page the TAM has open.
+        const onSite = (t: chrome.tabs.Tab) => {
+          const h = t.url ? hostOf(t.url) : null;
+          return !!h && hostOnSite(h, opts.site);
+        };
+        const here = from?.tabs?.find((t) => t.active && onSite(t));
+        if (incognito && here?.id !== undefined) await clearPageStorage(here.id, true);
+      }
+      const win = await chrome.windows.create({ url: 'about:blank', focused: true, type: 'normal', incognito, ...placeBeside(from, opts.panelWidth) });
       const tabId = win?.tabs?.[0]?.id ?? null;
       if (tabId === null || !win) throw new Error('Chrome didn’t open the run’s window');
       // Marked before its first page, so the run's own browsing is never recorded.

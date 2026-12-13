@@ -2,6 +2,7 @@
 // page that explains it, under a header of facts, then what this page type is checked for. A
 // Purchase leads whenever one fires. Read from src/checks/dashboard.ts.
 
+import type { ComponentChildren } from 'preact';
 import type { Answer, Body, DashboardReport } from '../checks/dashboard.ts';
 import type { CheckStatus } from '../checks/types.ts';
 import { adminUrl } from '../shared/dy.ts';
@@ -91,6 +92,8 @@ export function DashboardPage(props: {
   qa: QaSummary | null;
   /** The fix list for everything in the log, for Share. */
   share: (() => FixList) | null;
+  /** Shown above the foot: the site's earlier visits, while following the tab. */
+  children?: ComponentChildren;
 }) {
   const { d, now } = props;
   const mask = useMask();
@@ -110,7 +113,7 @@ export function DashboardPage(props: {
           {file ? (
             <span class="file-pill" title={file.name}>
               <FileIcon size={12} />
-              {file.summary.kind === 'har' ? 'HAR' : 'Log'}
+              {file.visit ? 'Visit' : file.summary.kind === 'har' ? 'HAR' : 'Log'}
             </span>
           ) : (
             <span class="dsi-live">Live</span>
@@ -238,7 +241,9 @@ export function DashboardPage(props: {
         </section>
       )}
 
-      <p class="note dash-foot">{file ? 'Read from the file in this browser. Nothing leaves it.' : 'Watching only. Nothing leaves this browser.'}</p>
+      {props.children}
+
+      <p class="note dash-foot">{file?.visit ? 'Kept in this browser. Nothing leaves it.' : file ? 'Read from the file in this browser. Nothing leaves it.' : 'Watching only. Nothing leaves this browser.'}</p>
     </>
   );
 }

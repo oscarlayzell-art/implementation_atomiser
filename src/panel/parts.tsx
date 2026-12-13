@@ -8,6 +8,7 @@ import { fixForCheck, type FixList } from '../checks/fixes.ts';
 import { ticketMarkdown } from '../checks/share.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
 import type { FileSummary } from '../shared/har.ts';
+import type { VisitMeta } from '../shared/visits.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
 
@@ -27,6 +28,8 @@ export interface OpenedFile {
   summary: FileSummary;
   /** As read from the file (a saved log as it was exported). */
   log: LogEntry[];
+  /** An earlier visit the Atomiser kept, opened from Home, rather than a file. */
+  visit?: VisitMeta;
 }
 
 /** The file open in the panel, or null while it follows the tab. */

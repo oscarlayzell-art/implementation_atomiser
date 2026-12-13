@@ -1,6 +1,6 @@
 {
   "name": "implementation_atomiser",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "description": "Implementation Atomiser: a Chrome side panel that shows how Dynamic Yield runs on a site. Internal tool for DY TAMs.",
   "type": "module",
@@ -13,7 +13,8 @@
     "smoke": "node test/smoke/run.mjs",
     "smoke:recheck": "node test/smoke/recheck.mjs",
     "smoke:file": "node test/smoke/open-file.mjs",
-    "guide": "node scripts/guide.mjs"
+    "guide": "node scripts/guide.mjs",
+    "smoke:visits": "node test/smoke/visits.mjs"
   },
   "dependencies": {
     "preact": "^10.29.8"
