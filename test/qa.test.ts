@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { qaNote, qaReport, QA_STEPS } from '../src/checks/qa.ts';
 import type { LogEntry } from '../src/shared/log.ts';
-import { DYID, T0 } from './fixtures.ts';
+import { DYID, dpx, note, T0 } from './fixtures.ts';
 import { ADD, journey, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
 
 const states = (log: LogEntry[], since = T0 - 1, skipped: Parameters<typeof qaReport>[2] = []) =>
@@ -60,7 +60,7 @@ test('identity: the server must set _dyid_server on every load, and a returning 
   ];
   const id = qaReport(noRenewal, T0 - 1).steps.find((s) => s.id === 'identity')!;
   assert.equal(id.status, 'differs');
-  assert.match(id.text, /^Set on every load/);
+  assert.equal(id.text, '_dyid_server is there (matches _dyid, Secure and 365 days to run), but: set on every load: 1 of 2 loads. On the other, the page request sent _dyid_server and no response set it again, so its year never restarts.');
   // The journey began on a page that sent DY's cookies: the first visit wasn't tested.
   const returning = qaReport(shopLoad(MINUTE, '/', { type: 'HOMEPAGE' }, [SYNC([])]), T0).steps.find((s) => s.id === 'identity')!;
   assert.match(returning.text, /The journey started with DY’s cookies already set: clear this site’s cookies before Home to test a first visit\.$/);
@@ -82,4 +82,76 @@ test('the checklist note: a line per step, what differs indented, with the next 
   assert.ok(lines.includes('– Consent: Skipped: doesn’t apply to this site.'));
   // The latest good Add to Cart passes the step, even after a later one differs.
   assert.ok(lines.some((l) => l.startsWith('✓ Product: Add to Cart: productId SKU-1')));
+});
+
+// ---- Tried, DY saw nothing (0.6.2) -----------------------------------------------------------
+
+const click = (t: number, text: string, attrs: Record<string, string> = {}, url = 'https://www.example.com/') =>
+  note(t, 'user-click', { selector: 'button', tag: 'button', text, role: 'button', attrs, link: false }, url);
+
+test('a login form sent with no Login event is tried, and says why', () => {
+  const sent = note(T0 + 5 * MINUTE + 3000, 'user-login', { fields: 2, passwords: 1, password: { selector: '#password' }, user: { selector: '#email' }, submit: { selector: 'button' } }, 'https://www.example.com/account/login');
+  const quiet = [
+    ...shopLoad(0, '/', { type: 'HOMEPAGE' }, [SYNC([])]),
+    ...shopLoad(5 * MINUTE, '/account/login', null).filter((e) => !(e.k === 'dy' && /uia/.test(e.url))),
+    sent,
+    ...shopLoad(5 * MINUTE + 4000, '/account/', { type: 'OTHER' }),
+  ];
+  const login = qaReport(quiet, T0 - 1).steps.find((s) => s.id === 'login')!;
+  assert.equal(login.status, 'missed');
+  assert.match(login.text, /^Login form sent, but no Login event reached DY, though its scripts ran on \/account\/login and \/account\//);
+  assert.equal(login.page?.url, 'https://www.example.com/account/login');
+  // DY's scripts absent from both pages: said so.
+  const noDy = quiet.filter((e) => !(e.k === 'note' && e.kind === 'script-load' && e.t > T0 + 4 * MINUTE) && !(e.k === 'dy' && e.t > T0 + 4 * MINUTE));
+  assert.match(qaReport(noDy, T0 - 1).steps.find((s) => s.id === 'login')!.text, /DY’s scripts didn’t run on \/account\/login and \/account\/, so no Login event could reach DY\./);
+  // Only the login page opened: still to do, with the page.
+  const opened = qaReport(quiet.filter((e) => e !== sent && !(e.k === 'page' && e.url.endsWith('/account/'))), T0 - 1).steps.find((s) => s.id === 'login')!;
+  assert.equal(opened.status, 'todo');
+  assert.match(opened.text, /^Login page opened\./);
+  // A Login event that came wins.
+  assert.equal(qaReport([...quiet, dpx(T0 + 5 * MINUTE + 4900, 'Login', { dyType: 'login-v1', cuid: 'c0ffee-4711', cuidType: 'id' }, 'https://www.example.com/account/')], T0 - 1).steps.find((s) => s.id === 'login')!.status, 'ok');
+});
+
+test('an Add to cart click with no Add to Cart is tried, once DY had time to answer', () => {
+  const add = click(T0 + 2 * MINUTE + 1500, 'Add to basket', { id: 'add-to-basket' }, 'https://www.example.com/p/sku-1');
+  const log = [...shopLoad(2 * MINUTE, '/p/sku-1', { type: 'PRODUCT', data: ['SKU-1'] }, [SYNC([])]), add];
+  // Straight after the click: still waiting.
+  assert.equal(qaReport(log, T0 - 1).steps.find((s) => s.id === 'product')!.status, 'todo');
+  const later = [...log, ...shopLoad(3 * MINUTE, '/basket', { type: 'CART', data: [] }, [SYNC([])])];
+  const product = qaReport(later, T0 - 1).steps.find((s) => s.id === 'product')!;
+  assert.equal(product.status, 'missed');
+  assert.equal(product.text, '“Add to basket” clicked on PRODUCT · SKU-1, but no Add to Cart reached DY, though its scripts ran on /p/sku-1.');
+  // Other clicks don't count.
+  assert.equal(qaReport([...later.filter((e) => e !== add), click(add.t, 'Size guide')], T0 - 1).steps.find((s) => s.id === 'product')!.status, 'todo');
+});
+
+test('a home, cart or confirmation page DY was told nothing of is tried', () => {
+  const log = [
+    ...shopLoad(0, '/', { type: 'OTHER' }, [SYNC([])]),
+    ...shopLoad(MINUTE, '/basket', { type: 'OTHER' }, [SYNC([])]),
+    ...shopLoad(2 * MINUTE, '/checkout/order-confirmation', { type: 'OTHER' }, [SYNC([])]),
+    ...shopLoad(3 * MINUTE, '/c/dresses', { type: 'CATEGORY', data: ['Women'] }, [SYNC([])]),
+  ];
+  const q = qaReport(log, T0 - 1);
+  const s = (id: string) => q.steps.find((x) => x.id === id)!;
+  assert.deepEqual([s('home').status, s('home').text], ['missed', 'Home page opened, but the context was OTHER.']);
+  assert.deepEqual([s('cart').status, s('cart').text], ['missed', 'Cart page opened, but the context was OTHER.']);
+  assert.equal(s('confirmation').status, 'missed');
+  assert.match(s('confirmation').text, /^Order confirmation page opened, but no Purchase reached DY/);
+  assert.equal(qaNote(q, null, () => 'now').split('\n')[1], '! Home: Home page opened, but the context was OTHER.');
+});
+
+test('consent turned down in the banner while DY kept hearing true is tried', () => {
+  const banner = [
+    click(T0 + MINUTE + 2000, 'Manage Cookie Preferences', { id: 'onetrust-footer' }),
+    note(T0 + MINUTE + 3000, 'user-choice', { target: { selector: 'input[name="ot-group-id-C0004"]', tag: 'input', text: '', attrs: { name: 'ot-group-id-C0004' }, checked: false } }),
+    click(T0 + MINUTE + 4000, 'Set Preferences', {}),
+  ];
+  const log = [...shopLoad(0, '/', { type: 'HOMEPAGE' }, [SYNC([])]), ...shopLoad(MINUTE, '/', { type: 'HOMEPAGE' }, [SYNC([])]), ...banner, ...shopLoad(2 * MINUTE, '/', { type: 'HOMEPAGE' }, [SYNC([])])];
+  const consent = qaReport(log, T0 - 1).steps.find((s) => s.id === 'consent')!;
+  assert.equal(consent.status, 'missed');
+  assert.match(consent.text, /stayed true on the page loads after/);
+  // Opening the banner and accepting again changes nothing.
+  const again = [...log.filter((e) => !(banner as LogEntry[]).includes(e)), click(T0 + MINUTE + 2000, 'Manage Cookie Preferences', { id: 'onetrust-footer' }), click(T0 + MINUTE + 4000, 'Accept all', { id: 'onetrust-accept-btn-handler' })];
+  assert.equal(qaReport(again, T0 - 1).steps.find((s) => s.id === 'consent')!.status, 'todo');
 });

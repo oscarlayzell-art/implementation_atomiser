@@ -259,7 +259,18 @@ function addValue(rows: PropRow[], p: Record<string, unknown>): void {
   const items = cartItems(p.cart);
   const value = num(p.value);
   const quantity = num(p.quantity);
-  if (value === null) return;
+  if (value === null) {
+    // Missing: name the value the cart line it sent points to, so the fix is concrete.
+    const line = items?.find((x) => x.productId !== null && x.productId === String(p.productId ?? ''));
+    if (line && line.itemPrice !== null && quantity !== null && quantity > 0) {
+      const r = rows.find((x) => x.key === 'value');
+      if (r && isMissing(p.value)) {
+        r.check = `Missing. Its cart line gives price × quantity: ${money(line.itemPrice)} × ${quantity} = ${money(line.itemPrice * quantity)}`;
+        r.fix = `${FIX_ATC_VALUE}, as a number: here ${money(line.itemPrice * quantity)}`;
+      }
+    }
+    return;
+  }
   if (!items) {
     refine(rows, 'value', 'A number; no cart sent to compare it with', 'ok');
     return;

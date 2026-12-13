@@ -25,7 +25,7 @@ import {
 import { parseSetCookie } from '../shared/decode.ts';
 import { decisionHash, findDyIds, type DyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
-import { groupByPage, pageIndexAt, pagesOf, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
+import { blindCookieReads, groupByPage, pageIndexAt, pagesOf, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
 import { clockOf, HAR_ONLY, isKnownLoad, notesOf, scriptFileOf } from './setup.ts';
 import { ctxData, ctxMoments } from './signals.ts';
@@ -119,7 +119,9 @@ export class CookieTimeline {
         else this.facts.set(name, [fact]);
       }
     };
+    const unread = blindCookieReads(log);
     for (const e of sorted) {
+      if (e.k === 'cookies' && unread.has(e.t)) continue;
       if (e.k === 'cookies') {
         jar = new Map(e.cookies.map((c) => [key(c), c]));
         record(e.t, 'snapshot', TRACKED);

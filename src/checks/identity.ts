@@ -5,7 +5,7 @@
 
 import { daysToExpiry, parseSetCookie } from '../shared/decode.ts';
 import { isDyHost, isDyName } from '../shared/dy.ts';
-import { fromPageClock, groupByPage, type CookieInfo, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
+import { blindCookieReads, cookiesUnread, fromPageClock, groupByPage, type CookieInfo, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { isIpOrLocal, siteOf } from '../shared/site.ts';
 import { callerLabel, formatMs, hostText, lifeLabel } from '../shared/text.ts';
 import { clockOf, HAR_ONLY, htmlHeadOf, isHarLog, isKnownLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
@@ -134,6 +134,9 @@ export interface IdentityReport {
   storage: StorageRow[];
   /** When the log ends: remaining lives count from here. */
   now: number;
+  /** Chrome's newest read of the site's cookies came back empty though the site had DY cookies,
+   * so the cookies shown are the ones Chrome reported being set (see blindCookieReads). */
+  cookiesUnread: boolean;
 }
 
 interface Load {
@@ -141,11 +144,27 @@ interface Load {
   index: number;
 }
 
-/** The DY cookies on the site now: the latest snapshot, then every change after it. */
+/** A time the visitor withdrew consent: when accepted turned false, the last true before it, and
+ * when it turned true again (null if it didn't). */
+interface Withdrawal {
+  at: number;
+  from: number;
+  until: number | null;
+}
+
+/** Said when Chrome's reads of the site's cookies came back empty though the site had DY cookies. */
+export const COOKIES_UNREAD = 'Chrome answered the tool’s cookie reads for this site with nothing, though the page sent DY cookies. What shows here is what Chrome reported being set and removed. Reload the page to read the cookies again.';
+
+/** A false shorter than this, between two trues, is a page catching up with a stored choice. */
+const WITHDRAW_MIN_MS = 5000;
+
+/** The DY cookies on the site now: the latest snapshot, then every change after it. A read that
+ * came back empty though the site had DY cookies is left out (blindCookieReads). */
 export function currentCookies(log: LogEntry[]): CookieInfo[] {
+  const blind = blindCookieReads(log);
   const sorted = [...log].sort((a, b) => a.t - b.t);
   let snapAt = -1;
-  for (let i = sorted.length - 1; i >= 0; i--) if (sorted[i].k === 'cookies') { snapAt = i; break; }
+  for (let i = sorted.length - 1; i >= 0; i--) if (sorted[i].k === 'cookies' && !blind.has(sorted[i].t)) { snapAt = i; break; }
   const jar = new Map<string, CookieInfo>();
   const key = (c: CookieInfo) => `${c.name}|${c.domain.replace(/^\./, '')}|${c.path}`;
   if (snapAt >= 0) {
@@ -392,18 +411,44 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   // visitor's stored choice, then change it, so each load's last value is the one that counts.
   const consentLoads = groups.map((group) => consentSteps(group)).filter((steps) => steps.length);
   const allSteps = consentLoads.flat().sort((a, b) => a.t - b.t);
-  // The visitor withdrew consent: the visit ends on loads that settled on false after one that
-  // settled on true. It happened where accepted turned false on the first of them.
-  let withdrawnAt: number | null = null;
-  const settled = consentLoads.map((steps) => steps.at(-1)!.accepted);
-  let runStart = settled.length;
-  while (runStart > 0 && settled[runStart - 1] === false) runStart--;
-  if (runStart < settled.length && settled.slice(0, runStart).includes(true)) {
-    const steps = consentLoads[runStart];
-    const turn = steps.findIndex((x, i) => i > 0 && x.accepted === false && steps[i - 1].accepted === true);
-    withdrawnAt = (turn >= 0 ? steps[turn] : steps.at(-1)!).t;
+  // The visitor withdrew consent: accepted went from true to false and stayed false for a while
+  // (a site may set false on each load until its consent tool has read the stored choice, then
+  // turn it true within a moment), or until the log ends. A later true ends it: a journey may
+  // withdraw consent, check, then give it again.
+  const withdrawals: Withdrawal[] = [];
+  {
+    let lastTrue: number | null = null;
+    for (let i = 0; i < allSteps.length; i++) {
+      const x = allSteps[i];
+      if (x.accepted === true) lastTrue = x.t;
+      if (x.accepted !== false || lastTrue === null) continue;
+      const back = allSteps.slice(i + 1).find((y) => y.accepted === true) ?? null;
+      if (back && back.t - x.t < WITHDRAW_MIN_MS) continue;
+      if (withdrawals.some((w) => w.at === x.t)) continue;
+      withdrawals.push({ at: x.t, from: lastTrue, until: back?.t ?? null });
+      lastTrue = null;
+      if (back) i = allSteps.indexOf(back) - 1;
+      else break;
+    }
   }
-  const removedAfterOptOut = withdrawnAt === null ? undefined : serverSets.find((x) => x.deleted && x.t >= withdrawnAt!);
+  const inside = (w: Withdrawal, t: number) => t > w.from && (w.until === null || t < w.until);
+  const pageT = (l: Load) => l.group.page?.t ?? 0;
+  /** What happened to _dyid_server in a withdrawal: removed, written again by the site (from the
+   * load where accepted turned false on), and the loads after it turned false. */
+  const outcome = (w: Withdrawal) => {
+    const removed = serverSets.find((x) => x.deleted && inside(w, x.t)) ?? null;
+    const optLoad = [...loads].reverse().find((l) => pageT(l) <= w.at);
+    // Writes before accepted turned false count only on a load that began after the last true: the
+    // visitor opted out on an earlier page, and this load wrote it before the page said so.
+    const since = optLoad && pageT(optLoad) > w.from ? pageT(optLoad) : w.at;
+    const rewrites = serverSets.filter((x) => !x.deleted && !x.byDy && x.t >= since && inside(w, x.t));
+    const loadsAfter = loads.filter((l) => pageT(l) > w.at && inside(w, pageT(l))).length;
+    return { removed, rewrites, loadsAfter };
+  };
+  // The latest withdrawal that shows something, else the latest.
+  const decisive = [...withdrawals].reverse().find((w) => { const o = outcome(w); return o.removed || o.loadsAfter > 0; });
+  const withdrawal = decisive ?? withdrawals.at(-1) ?? null;
+  const removedAfterOptOut = withdrawal && withdrawal.until === null ? outcome(withdrawal).removed ?? undefined : undefined;
 
   // ---- _dyid_server checks --------------------------------------------------------------------
   const checks: Check[] = [];
@@ -536,17 +581,32 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   const OPT = 'Removed on opt-out';
   if (har) {
     checks.push(check('identity.opt-out', OPT, 'unknown', `${HAR_ONLY} So it can’t show the visitor opting out.`));
-  } else if (withdrawnAt === null || (!dyidServer && !removedAfterOptOut)) {
+  } else if (!withdrawal || (!dyidServer && !removedAfterOptOut && !outcome(withdrawal).removed)) {
     checks.push(check('identity.opt-out', OPT, 'unknown', 'Not tested yet'));
-  } else if (removedAfterOptOut) {
-    const r = removedAfterOptOut;
-    checks.push(check('identity.opt-out', OPT, 'ok', `Removed${r.how === 'server' ? ' by Set-Cookie' : r.how === 'script' ? ` ${r.by}` : ''}${at(r.at)}`));
   } else {
-    const loadsAfter = loads.filter((l) => (l.group.page?.t ?? 0) > withdrawnAt!).length;
-    checks.push(loadsAfter
-      ? check('identity.opt-out', OPT, 'differs', `Still there ${plural(loadsAfter, 'page load')} after opting out`,
-        "Expire _dyid_server when consent is withdrawn. The QA journey's consent step tests this")
-      : check('identity.opt-out', OPT, 'unknown', 'Opted out: load another page to see if it goes'));
+    const { removed, rewrites, loadsAfter } = outcome(withdrawal);
+    const back = withdrawal.until !== null ? `. Consent was given again ${Math.max(1, Math.round((withdrawal.until - withdrawal.at) / 1000)).toLocaleString('en-GB')} s later` : '';
+    const rewrite = rewrites.find((x) => !removed || x.t < removed.t) ?? null;
+    const byText = (x: SetEvent) => (x.how === 'server' ? 'by Set-Cookie' : x.how === 'script' ? x.by : 'by something the log didn’t see');
+    const after = removed ? rewrites.find((x) => x.t > removed.t) ?? null : null;
+    if (removed && !after && !rewrite) {
+      checks.push(check('identity.opt-out', OPT, 'ok', `Removed${removed.how === 'server' ? ' by Set-Cookie' : removed.how === 'script' ? ` ${removed.by}` : ''}${at(removed.at)}${back}`));
+    } else if (rewrite) {
+      const then = removed
+        ? `; then removed${removed.how === 'script' ? ` ${removed.by}` : removed.how === 'server' ? ' by Set-Cookie' : ''}${at(removed.at)}`
+        : loadsAfter ? `, and still there ${plural(loadsAfter, 'page load')} after opting out` : '';
+      checks.push(check('identity.opt-out', OPT, 'differs',
+        `Written again ${byText(rewrite)}${at(rewrite.at)} on the first load after opting out${rewrite.t < withdrawal.at ? ', before the page set accepted to false' : ', while accepted was false'}${then}${back}`,
+        removed ? 'Write _dyid_server only once the visitor’s consent is known: not before the consent value is set on the page' : 'Expire _dyid_server when consent is withdrawn, and write it only while consent is given'));
+    } else if (after) {
+      checks.push(check('identity.opt-out', OPT, 'differs', `Removed${at(removed!.at)}, then written again ${byText(after)}${at(after.at)} while consent was still withdrawn${back}`,
+        "Expire _dyid_server when consent is withdrawn, and don't write it again until consent is given"));
+    } else if (loadsAfter) {
+      checks.push(check('identity.opt-out', OPT, 'differs', `Still there ${plural(loadsAfter, 'page load')} after opting out${back}`,
+        "Expire _dyid_server when consent is withdrawn. The QA journey's consent step tests this"));
+    } else {
+      checks.push(check('identity.opt-out', OPT, 'unknown', 'Opted out: load another page to see if it goes'));
+    }
   }
 
   // ---- Consent --------------------------------------------------------------------------------
@@ -701,6 +761,7 @@ export function identityReport(log: LogEntry[]): IdentityReport {
     local,
     storage,
     now,
+    cookiesUnread: !har && cookiesUnread(log),
   };
 }
 

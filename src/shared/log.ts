@@ -418,3 +418,40 @@ export function sinceStart(e: LogEntry, page: PageEntry | null): string {
   const ms = Math.round(e.t - page.t);
   return `${ms >= 0 ? '+' : ''}${ms} ms`;
 }
+
+/**
+ * Cookie reads that came back empty though the site had DY cookies: the page request just before
+ * sent some, or Chrome had reported one set and not removed. Chrome answers a read from another
+ * cookie store (an incognito tab's cookies live in their own) or without the site's access with
+ * nothing at all, and an empty read must not wipe out the cookies Chrome reported. Returns the
+ * times of those reads.
+ */
+export function blindCookieReads(log: LogEntry[]): Set<number> {
+  const sorted = [...log].sort((a, b) => a.t - b.t);
+  const live = new Set<string>();
+  const key = (c: CookieInfo) => `${c.name}|${c.domain.replace(/^\./, '')}|${c.path}`;
+  let sent: string[] = [];
+  const blind = new Set<number>();
+  for (const e of sorted) {
+    if (e.k === 'page' && !e.speculative && e.from !== 'har') sent = e.sentDyCookies ?? [];
+    else if (e.k === 'cookie-change') {
+      if (e.removed) live.delete(key(e.cookie));
+      else live.add(key(e.cookie));
+    } else if (e.k === 'cookies') {
+      if (!e.cookies.length && (live.size > 0 || sent.length > 0)) blind.add(e.t);
+      else {
+        live.clear();
+        for (const c of e.cookies) live.add(key(c));
+      }
+    }
+  }
+  return blind;
+}
+
+/** The newest cookie read came back empty though the site had DY cookies: see blindCookieReads. */
+export function cookiesUnread(log: LogEntry[]): boolean {
+  const blind = blindCookieReads(log);
+  if (!blind.size) return false;
+  const last = log.filter((e) => e.k === 'cookies').reduce((m, e) => Math.max(m, e.t), -Infinity);
+  return blind.has(last);
+}

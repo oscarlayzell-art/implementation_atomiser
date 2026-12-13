@@ -9,12 +9,13 @@ import { clock, pathOf } from './view.ts';
 
 function StepIcon({ status }: { status: QaStatus }) {
   if (status === 'ok' || status === 'differs') return <StatusIcon status={status} size={14} />;
+  if (status === 'missed') return <span class="qa-missed" role="img" aria-label="Tried, DY saw nothing">!</span>;
   if (status === 'na') return <StatusIcon status="na" size={14} />;
   return <span class="qa-todo" role="img" aria-label="Not seen yet" />;
 }
 
 function Step({ s, onSkip }: { s: QaStep; onSkip: (skip: boolean) => void }) {
-  const [open, setOpen] = useState(s.status === 'differs');
+  const [open, setOpen] = useState(s.status === 'differs' || s.status === 'missed');
   const mask = useMask();
   return (
     <li class={`qa-step qa-step--${s.status}`}>
@@ -99,7 +100,7 @@ export function QaPage(props: {
       <PageHeader
         title="Go-live QA"
         where={file ? `${file.name} · ${q.loads} page ${q.loads === 1 ? 'load' : 'loads'}` : `Started ${clock(q.since)} · ${q.loads} page ${q.loads === 1 ? 'load' : 'loads'}`}
-        aside={<Capsule kind={q.steps.some((s) => s.status === 'differs') ? 'differs' : complete ? 'ok' : 'none'}>{q.done} of {q.total}</Capsule>}
+        aside={<Capsule kind={q.steps.some((s) => s.status === 'differs' || s.status === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{q.done} of {q.total}</Capsule>}
       >
         {file
           ? 'The journey in this file, step by step. A step it doesn’t cover says what to do when recording one.'

@@ -305,3 +305,10 @@ test('a page that loads itself again right after its page view counts twice, unl
   // Seconds later, it's a page view of its own.
   assert.equal(eventsReport([...home(T0), ...home(T0 + 5000)]).groups[0].checks.find((c) => c.id === 'event.views')?.status, 'ok');
 });
+
+test('Add to Cart with value null names the value its cart line gives', () => {
+  const r = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, value: null }]])), 'Add to Cart');
+  assert.equal(prop(r, 'value')?.status, 'differs');
+  assert.match(prop(r, 'value')?.check ?? '', /^Missing\. Its cart line gives price × quantity: \d/);
+  assert.match(r.fix ?? '', /^Send price times quantity of the items added, as a number: here \d/);
+});

@@ -125,7 +125,7 @@ test("DY's format: capitals, an array of strings, one SKU on a product page, lng
   assert.deepEqual(f({ type: 'product', data: ['SKU-1'] })[0], ['context.type', 'differs', "product isn't in capitals."]);
   assert.deepEqual(f({ type: 'PDP', data: ['SKU-1'] })[0], ['context.type', 'differs', "PDP isn't one of DY's page types: HOMEPAGE, CATEGORY, PRODUCT, CART, OTHER, POST."]);
   assert.deepEqual(f({ type: 'PRODUCT', data: 'SKU-1' })[1], ['context.data', 'differs', 'data is a string, not an array.']);
-  assert.deepEqual(f({ type: 'PRODUCT', data: [123] })[1], ['context.data', 'differs', 'data holds numbers, not only strings.']);
+  assert.deepEqual(f({ type: 'PRODUCT', data: [123] })[1], ['context.data', 'differs', 'data holds numbers, not only strings: 123.']);
   assert.deepEqual(f({ type: 'PRODUCT', data: ['A', 'B'] })[1], ['context.data', 'differs', 'data has 2 SKUs, not one.']);
   assert.deepEqual(f({ type: 'CART' })[1], ['context.data', 'differs', 'No data was sent. An empty cart sends [].']);
   assert.deepEqual(f({ type: 'CART', data: [] })[1], ['context.data', 'ok', 'An empty cart.']);

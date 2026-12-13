@@ -1,7 +1,7 @@
 // The Identity page: _dyid against _dyid_server, and consent timing, from src/checks/identity.ts.
 
 import { useMemo } from 'preact/hooks';
-import { consentStory, identityReport, type IdCookie, type IdentityReport, type LocalCopy } from '../checks/identity.ts';
+import { consentStory, COOKIES_UNREAD, identityReport, type IdCookie, type IdentityReport, type LocalCopy } from '../checks/identity.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { lifeLabel, maskId } from '../shared/text.ts';
 import { CheckResult, Led, MaskButton, PageHeader, Section, StatusIcon } from './parts.tsx';
@@ -21,6 +21,8 @@ export function IdentityPage(props: { log: LogEntry[]; report?: IdentityReport; 
       >
         How DY recognises this visitor, and whether the site's server keeps that ID alive.
       </PageHeader>
+
+      {r.cookiesUnread && <p class="api-warn ids-unread">{COOKIES_UNREAD}</p>}
 
       <section class="block ids" aria-label="The two IDs">
         <IdCard name="_dyid" who={r.dyidBy ?? (r.dyid ? before : null)} cookie={r.dyid} local={r.local._dyid} now={r.now} show={show} />

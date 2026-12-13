@@ -182,8 +182,12 @@ test('opting out: removed passes, still there after a load differs, not yet test
 
   const stayed = identityReport(journey({ loads: third, extra: [optOut(LOAD2 + 5 * S)] }));
   assert.equal(status(stayed, 'identity.opt-out'), 'differs');
-  assert.equal(detail(stayed, 'identity.opt-out'), 'Still there 1 page load after opting out');
-  assert.equal(fix(stayed, 'identity.opt-out'), "Expire _dyid_server when consent is withdrawn. The QA journey's consent step tests this");
+  assert.equal(detail(stayed, 'identity.opt-out'), 'Written again by Set-Cookie at +40 ms on the first load after opting out, while accepted was false, and still there 1 page load after opting out');
+  assert.equal(fix(stayed, 'identity.opt-out'), 'Expire _dyid_server when consent is withdrawn, and write it only while consent is given');
+  // Nothing set it again: only still there.
+  const kept = identityReport(journey({ loads: third, sets: (t0) => (t0 === T0 ? serverSets(t0 + 40) : []), extra: [optOut(LOAD2 + 5 * S)] }));
+  assert.equal(detail(kept, 'identity.opt-out'), 'Still there 1 page load after opting out');
+  assert.equal(fix(kept, 'identity.opt-out'), "Expire _dyid_server when consent is withdrawn. The QA journey's consent step tests this");
 
   const waiting = identityReport(journey({ extra: [optOut(LOAD2 + 5 * S)] }));
   assert.equal(status(waiting, 'identity.opt-out'), 'unknown');
@@ -330,9 +334,15 @@ test("DY's own consent call is a change too; a visit that ends opted out after a
 
   const out = identityReport(journey({ loads: [{}, { consentValue: { accepted: false } }, { consentValue: { accepted: false } }] }));
   assert.equal(status(out, 'identity.opt-out'), 'differs');
-  // Accepting again later means the visit didn't end opted out.
+  // Accepting again later still leaves the withdrawal in between to judge: here the server set it
+  // again while accepted was false.
   const back = identityReport(journey({ loads: [{}, { consentValue: { accepted: false } }, {}] }));
-  assert.equal(detail(back, 'identity.opt-out'), 'Not tested yet');
+  assert.equal(status(back, 'identity.opt-out'), 'differs');
+  assert.equal(detail(back, 'identity.opt-out'),
+    'Written again by Set-Cookie at +40 ms on the first load after opting out, while accepted was false, and still there 1 page load after opting out. Consent was given again 60 s later');
+  // A false that lasts a moment before the page reads the stored choice is no withdrawal.
+  const flicker = identityReport(journey({ loads: [{}, { consentValue: { accepted: false }, extra: [(t0: number) => note(t0 + 900, 'consent-changed', { value: { accepted: true }, how: 'in place', by: [`${SITE}/consent.js:1:1`] })] }] }));
+  assert.equal(detail(flicker, 'identity.opt-out'), 'Not tested yet');
 });
 
 test("DY's copy of _dyid in local storage shows with the cookie, not in other storage", () => {
@@ -359,4 +369,28 @@ test('a server set a moment before the page turns consent true answered a visito
   // Set while the value stayed false, it differs as before.
   const late = identityReport(journey({ loads: [{}, { consentValue: { accepted: false }, extra: [(t0: number) => note(t0 + 900, 'consent-changed', { value: { accepted: true }, how: 'in place', by: [`${SITE}/consent.js:1:1`] })] }], sets: (t0) => (t0 === T0 ? serverSets(t0 + 40) : serverSets(t0 + 29)) }));
   assert.equal(status(late, 'consent.wait'), 'differs');
+});
+
+test('a cookie read that came back empty while the site had DY cookies is left out', () => {
+  // Chrome reported both set, and the page requests sent them, but every read came back empty
+  // (another cookie store, such as an incognito window's).
+  const log = [
+    ...load({ t0: T0, sent: [] }),
+    ...serverSets(T0 + 40),
+    { k: 'cookie-change', t: T0 + 41, cookie: cookie('_dyid', DYID), removed: false, cause: 'explicit' } as LogEntry,
+    snapshot(T0 + 600, []),
+    ...load({ t0: LOAD2, sent: ['_dyid', '_dyid_server'] }),
+    ...serverSets(LOAD2 + 40),
+    snapshot(LOAD2 + 600, []),
+  ];
+  const r = identityReport(log);
+  assert.equal(r.cookiesUnread, true);
+  assert.equal(r.dyidServer?.value, DYID);
+  assert.equal(status(r, 'identity.match'), 'ok');
+  // An empty read with nothing to contradict it still counts: no cookies.
+  const none = identityReport([...load({ t0: T0, sent: [] }), snapshot(T0 + 600, [])]);
+  assert.equal(none.cookiesUnread, false);
+  assert.equal(none.dyidServer, null);
+  // A read that sees them again ends it.
+  assert.equal(identityReport([...log, snapshot(LOAD2 + 4600, [cookie('_dyid', DYID), cookie('_dyid_server', DYID)])]).cookiesUnread, false);
 });

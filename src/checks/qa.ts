@@ -2,18 +2,23 @@
 // step ticks once the tool has seen it pass, from the moment the TAM started the journey, so
 // nothing on the list depends on memory. Built from the same checks as the pages.
 
-import { groupByPage, type LogEntry, type PageGroup } from '../shared/log.ts';
+import { groupByPage, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { contextReport, formatChecks } from './context.ts';
 import type { EventRow } from './events.ts';
 import { reportsOf, rowFindings, type Reports } from './findings.ts';
-import { isKnownLoad } from './setup.ts';
+import { consentSteps } from './identity.ts';
+import { isKnownLoad, scriptRanAt } from './setup.ts';
+import { dataOf } from './types.ts';
 import { ctxMoments, ctxText, pageViews, type Ctx } from './signals.ts';
 import type { Check } from './types.ts';
 
 export type QaStepId = 'home' | 'category' | 'product' | 'cart' | 'confirmation' | 'login' | 'identity' | 'consent';
 
-/** todo: not seen pass yet. ok: seen pass. differs: seen, and something differs. na: skipped or doesn't apply. */
-export type QaStatus = 'todo' | 'ok' | 'differs' | 'na';
+/**
+ * todo: not seen pass yet. ok: seen pass. differs: seen, and something differs. missed: the TAM
+ * did it (a click, a form sent, a page opened) and DY saw nothing of it. na: skipped or doesn't apply.
+ */
+export type QaStatus = 'todo' | 'ok' | 'differs' | 'missed' | 'na';
 
 export interface QaStep {
   id: QaStepId;
@@ -66,6 +71,85 @@ interface Load {
   ctxs: Ctx[];
 }
 
+
+// ---- Attempts: what the TAM did, so a step DY saw nothing of reads "tried", not "not seen" ----------
+
+/** How long after a click or a form sent DY's event may still come, unless a page loads first. */
+export const ATTEMPT_WAIT_MS = 10_000;
+const ADD_WORDS = /\badd(ed)?\s*(it\s*)?to\s*(cart|basket|bag|trolley)\b|\badd[-_]?to[-_]?(cart|basket|bag|trolley)\b|\bin den warenkorb\b|\bajouter au panier\b|\ba[nñ]adir (a la|al) (cesta|carrito)\b|\baggiungi al carrello\b|\bin winkelwagen\b/i;
+const CART_PATH = /(^|\/)(cart|basket|bag|trolley|shopping-?cart|shopping-?bag|warenkorb|panier|carrito|cesta|carrello|winkelwagen)(\/|$|\.)/i;
+const CONFIRM_PATH = /(^|\/)(order-?confirmation|order-?received|order-?complete|order-?success|thank-?you|thankyou|confirmation|success|bestellbestaetigung|danke)(\/|$|\.)/i;
+const LOGIN_PATH = /(^|\/)(log-?in|sign-?in|signin|register|registration|sign-?up|signup|create-?account|anmelden|connexion|inloggen)(\/|$|\.)/i;
+const CONSENT_UI = /onetrust|ot-pc|ot-sdk|cookiebot|cybot|didomi|usercentrics|uc-|cookie|consent|cmp|privacy|truste|quantcast|sp_message/i;
+const LOCALE_ROOT = /^\/([a-z]{2}([-_][a-z]{2})?\/?)?$/i;
+
+function pathOfUrl(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+}
+
+/** DY's scripts ran on this load: the watcher saw one of them run, or the load sent DY a page view. */
+function dyRan(g: PageGroup): boolean {
+  return scriptRanAt(g, 'api_dynamic.js') !== null || scriptRanAt(g, 'api_static.js') !== null || pageViews(g).length > 0;
+}
+
+interface Journey {
+  loads: Load[];
+  notes: NoteEntry[];
+  /** The newest moment in the log. */
+  now: number;
+}
+
+/** The load a moment fell in. */
+function loadOf(j: Journey, t: number): Load | null {
+  return [...j.loads].reverse().find((l) => (l.group.page?.t ?? Infinity) <= t) ?? null;
+}
+
+/** Long enough since t for DY's answer to have come: a page loaded after it, or the wait passed. */
+function settled(j: Journey, t: number): boolean {
+  return j.now - t >= ATTEMPT_WAIT_MS || j.loads.some((l) => (l.group.page?.t ?? 0) > t);
+}
+
+/** Why DY saw nothing, from the loads involved: its scripts didn't run there, or they did and sent nothing. */
+function whyNothing(loads: Load[], what: string): string {
+  const paths = [...new Set(loads.map((l) => pathOfUrl(l.group.page?.url ?? '')))];
+  const ran = loads.filter((l) => dyRan(l.group));
+  if (!loads.length) return `no ${what} reached DY.`;
+  if (!ran.length) return `DY’s scripts didn’t run on ${list(paths)}, so no ${what} could reach DY.`;
+  const quiet = ran.every((l) => !pageViews(l.group).length);
+  return `no ${what} reached DY, though its scripts ran on ${list([...new Set(ran.map((l) => pathOfUrl(l.group.page?.url ?? '')))])}${quiet ? `. No context was set there, so DY got no page view either` : ''}.`;
+}
+
+/** What the page told DY on a load, in a few words. */
+function toldDy(l: Load): string {
+  if (!dyRan(l.group)) return 'DY’s scripts didn’t run there';
+  const type = l.ctxs.at(-1)?.type;
+  return type ? `the context was ${type}` : 'no context was set';
+}
+
+const lowerFirst = (t: string): string => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t);
+const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
+
+/** A click's element, or a choice's (user-choice notes keep it under target). */
+const targetOf = (n: NoteEntry) => {
+  const d = dataOf(n.data);
+  return d.target ? dataOf(d.target) : d;
+};
+const clickText = (n: NoteEntry): string => {
+  const d = targetOf(n);
+  const attrs = dataOf(d.attrs);
+  return [d.text, attrs['aria-label'], attrs.id, attrs.name, attrs.value, d.selector].filter((x) => typeof x === 'string').join(' ');
+};
+const clickLabel = (n: NoteEntry): string => {
+  const d = targetOf(n);
+  const attrs = dataOf(d.attrs);
+  const label = [d.text, attrs['aria-label'], attrs.id].find((x) => typeof x === 'string' && x.trim());
+  return typeof label === 'string' ? label.trim().slice(0, 40) : 'the button';
+};
+
 function step(id: QaStepId, status: QaStatus, text: string, checks: Check[] = [], page: QaStep['page'] = null): QaStep {
   const def = QA_STEPS.find((s) => s.id === id)!;
   const ordered = [...differing(checks), ...checks.filter((c) => c.status !== 'differs')];
@@ -74,7 +158,12 @@ function step(id: QaStepId, status: QaStatus, text: string, checks: Check[] = []
 
 function homeStep(log: LogEntry[], loads: Load[], r: Reports): QaStep {
   const homes = loads.filter((l) => isKnownLoad(l.group) && l.ctxs[0]?.type === 'HOMEPAGE');
-  if (!homes.length) return step('home', 'todo', 'Open the home page.');
+  if (!homes.length) {
+    // The home page opened, but DY wasn't told it was one.
+    const opened = [...loads].reverse().find((l) => isKnownLoad(l.group) && LOCALE_ROOT.test(pathOfUrl(l.group.page!.url)));
+    if (opened) return step('home', 'missed', `Home page opened, but ${toldDy(opened)}.`, [], pageOf(opened.group));
+    return step('home', 'todo', 'Open the home page.');
+  }
   let worst: QaStep | null = null;
   for (const l of [...homes].reverse()) {
     const c = contextReport(log, l.group.page!.t);
@@ -115,14 +204,37 @@ function rowChecks(row: EventRow, label: string): Check[] {
   return differs.length ? differs : [{ id: `event.${row.dyType ?? 'row'}`, label, status: row.status === 'ok' ? 'ok' : 'unknown', detail: row.summary }];
 }
 
-function productStep(loads: Load[], r: Reports): QaStep {
+/** A row's properties that passed, as checks, so a step shows what was right as well. */
+function passed(row: EventRow, label: string): Check[] {
+  return row.props
+    .filter((p) => p.status === 'ok' && !p.sub)
+    .map((p) => ({ id: `event.${p.key.replace(/\s+/g, '-')}`, label: `${label}: ${p.key}`, status: 'ok' as const, detail: `Sent ${p.sent}: ${p.check}` }));
+}
+
+/** What differs, in a line: "Add to Cart: value sent null: Missing. …", then how many more. */
+function findingText(checks: Check[]): string {
+  const [first, ...rest] = checks;
+  if (!first) return '';
+  const head = /^Sent /.test(first.detail) ? `${first.label} sent ${first.detail.slice(5)}` : `${first.label}: ${first.detail}`;
+  return `${head.replace(/\.$/, '')}${rest.length ? `. Also: ${rest.map((c) => c.label).join('; ')}` : ''}.`;
+}
+
+function productStep(j: Journey, r: Reports): QaStep {
+  const { loads } = j;
   const adds = rowsOf(r, 'add-to-cart-v1');
   const good = adds.filter((x) => x.row.status === 'ok').at(-1);
   if (good) return step('product', 'ok', `Add to Cart: ${good.row.summary}.`, rowChecks(good.row, 'Add to Cart'), pageOf(loadAt(loads, good.t)));
   const bad = adds.at(-1);
   if (bad) {
-    const checks = rowChecks(bad.row, 'Add to Cart');
-    return step('product', bad.row.status === 'differs' ? 'differs' : 'todo', bad.row.status === 'differs' ? differing(checks).map((c) => c.label).join('; ') : `Add to Cart seen: ${bad.row.summary}.`, checks, pageOf(loadAt(loads, bad.t)));
+    const checks = [...rowChecks(bad.row, 'Add to Cart'), ...passed(bad.row, 'Add to Cart')];
+    return step('product', bad.row.status === 'differs' ? 'differs' : 'todo', bad.row.status === 'differs' ? findingText(differing(checks)) : `Add to Cart seen: ${bad.row.summary}.`, checks, pageOf(loadAt(loads, bad.t)));
+  }
+  // An add-to-cart button clicked, and no Add to Cart reached DY.
+  const click = j.notes.filter((n) => n.kind === 'user-click' && ADD_WORDS.test(clickText(n)) && settled(j, n.t)).at(-1);
+  if (click) {
+    const l = loadOf(j, click.t);
+    const ctx = l ? [...l.ctxs].reverse().find((c) => c.type === 'PRODUCT') : null;
+    return step('product', 'missed', `“${clickLabel(click)}” clicked${ctx ? ` on ${ctxText(ctx)}` : ''}, but ${whyNothing(l ? [l] : [], 'Add to Cart')}`, ctx ? formatChecks(ctx) : [], pageOf(l?.group));
   }
   for (const l of [...loads].reverse()) {
     const ctx = [...l.ctxs].reverse().find((c) => c.type === 'PRODUCT');
@@ -146,24 +258,52 @@ function cartStep(log: LogEntry[], loads: Load[]): QaStep {
     if (differing(checks).length) other ??= step('cart', 'differs', differing(checks)[0].detail, checks, pageOf(l.group));
     else other ??= step('cart', 'todo', `${ctxText(c.ctx)} seen. ${cart?.detail ?? 'Nothing to compare it with yet.'}`, checks, pageOf(l.group));
   }
-  return other ?? step('cart', 'todo', 'Open the cart page, with something in the cart.');
+  if (other) return other;
+  const opened = [...loads].reverse().find((l) => isKnownLoad(l.group) && CART_PATH.test(pathOfUrl(l.group.page!.url)));
+  if (opened) return step('cart', 'missed', `Cart page opened, but ${toldDy(opened)}.`, [], pageOf(opened.group));
+  return step('cart', 'todo', 'Open the cart page, with something in the cart.');
 }
 
-function eventStep(id: 'confirmation' | 'login', loads: Load[], r: Reports, dyTypes: string[], name: string, todo: string): QaStep {
+function eventStep(id: 'confirmation' | 'login', loads: Load[], r: Reports, dyTypes: string[], name: string, todo: string, tried: () => QaStep | null = () => null): QaStep {
   const rows = dyTypes.flatMap((d) => rowsOf(r, d)).sort((a, b) => a.row.t - b.row.t);
   const good = rows.filter((x) => x.row.status === 'ok').at(-1);
   if (good) return step(id, 'ok', `${good.row.label ?? name}: ${good.row.summary}.`, rowChecks(good.row, good.row.label ?? name), pageOf(loadAt(loads, good.t)));
   const last = rows.at(-1);
-  if (!last) return step(id, 'todo', todo);
+  if (!last) return tried() ?? step(id, 'todo', todo);
   const checks = rowChecks(last.row, last.row.label ?? name);
   return last.row.status === 'differs'
     ? step(id, 'differs', differing(checks).map((c) => c.label).join('; '), checks, pageOf(loadAt(loads, last.t)))
     : step(id, 'todo', `${last.row.label ?? name} seen: ${last.row.summary}.`, checks, pageOf(loadAt(loads, last.t)));
 }
 
-const IDENTITY_IDS = ['identity.present', 'identity.server', 'identity.every-load', 'identity.secure', 'identity.match', 'identity.expiry'];
+const IDENTITY_IDS = ['identity.present', 'identity.server', 'identity.every-load', 'identity.secure', 'identity.match', 'identity.expiry', 'identity.scope', 'identity.same-site'];
 /** What the step needs to see pass. "On the device" shows only when _dyid_server is missing. */
-const IDENTITY_NEEDED = IDENTITY_IDS.filter((id) => id !== 'identity.present');
+const IDENTITY_NEEDED = ['identity.server', 'identity.every-load', 'identity.secure', 'identity.match', 'identity.expiry'];
+/** Why the server must set it, said when a script does. */
+const SAFARI = 'Safari keeps a cookie that a script writes for 7 days at most, so a returning Safari visitor would get a new ID.';
+
+/** The identity checks in a plain sentence: what is right in a few words, then what differs. */
+function identityText(checks: Check[], r: Reports): string {
+  const by = (id: string) => checks.find((c) => c.id === id);
+  const good: string[] = [];
+  if (by('identity.match')?.status === 'ok') good.push('matches _dyid');
+  if (by('identity.secure')?.status === 'ok') good.push('Secure');
+  const exp = by('identity.expiry');
+  if (exp?.status === 'ok') good.push(`${exp.detail} to run`);
+  const every = by('identity.every-load');
+  if (every?.status === 'ok') good.push(`set on ${every.detail}`);
+  const bad = differing(checks);
+  const present = by('identity.present');
+  const lead = present?.status === 'differs' ? `_dyid is set, but ${present.detail.replace(/^_dyid_server/, '_dyid_server')}.`
+    : `_dyid_server is there${good.length ? ` (${list(good)})` : ''}${bad.length ? ', but:' : '.'}`;
+  // Some details read alone ("written by gtm.js …"); others need their check's name ("1 of 2 loads").
+  const alone = ['identity.server', 'identity.scope', 'identity.same-site'];
+  const parts = bad.filter((c) => c.id !== 'identity.present')
+    .map((c) => (alone.includes(c.id) ? lowerFirst(c.detail) : `${lowerFirst(c.label)}: ${c.detail}`).replace(/\.$/, ''));
+  const why = by('identity.server')?.status === 'differs' && /^Written /.test(by('identity.server')!.detail) ? ` ${SAFARI}` : '';
+  const unread = r.identity.cookiesUnread ? ' Chrome’s reads of this site’s cookies came back empty, so this uses the changes Chrome reported.' : '';
+  return `${lead}${parts.length ? ` ${parts.join('; ')}.` : ''}${why}${unread}`;
+}
 
 function identityStep(loads: Load[], r: Reports): QaStep {
   const checks = [
@@ -174,7 +314,7 @@ function identityStep(loads: Load[], r: Reports): QaStep {
   const returning = !!first?.sentDyCookies?.includes('_dyid');
   const fresh = returning ? ' The journey started with DY’s cookies already set: clear this site’s cookies before Home to test a first visit.' : '';
   if (!loads.some((l) => isKnownLoad(l.group))) return step('identity', 'todo', 'Clear this site’s cookies, then open the home page.', checks);
-  if (differing(checks).length) return step('identity', 'differs', `${differing(checks).map((c) => c.label).join('; ')}.${fresh}`, checks, pageOf(first ? loads[0].group : null));
+  if (differing(checks).length) return step('identity', 'differs', `${identityText(checks, r)}${fresh}`, checks, pageOf(first ? loads[0].group : null));
   const ok = IDENTITY_NEEDED.every((id) => checks.find((c) => c.id === id)?.status === 'ok');
   const fullLoads = loads.filter((l) => isKnownLoad(l.group)).length;
   if (ok && fullLoads >= 2) return step('identity', 'ok', `Set by the server on every page load, Secure, matching _dyid, with ${checks.find((c) => c.id === 'identity.expiry')?.detail ?? 'about a year'} to run.${fresh}`, checks);
@@ -183,17 +323,64 @@ function identityStep(loads: Load[], r: Reports): QaStep {
   return step('identity', 'todo', `${fullLoads < 2 ? 'Load another page: every page load should set it. ' : ''}${waiting}${fresh}`.trim(), checks);
 }
 
-function consentStep(r: Reports): QaStep {
+/** Clicks in a consent banner after the visitor had consented, with a page load after them that kept
+ * accepted true throughout: the settings changed (likely withdrawn) and DY wasn't told. */
+function consentUnchanged(j: Journey): NoteEntry | null {
+  const steps = j.loads.map((l) => ({ l, steps: consentSteps(l.group) }));
+  const firstTrue = steps.flatMap((x) => x.steps).find((x) => x.accepted === true);
+  if (!firstTrue) return null;
+  // A click in the banner, and the clicks and choices on the same page within a minute after it
+  // (a settings panel's switches and its save button may carry no consent words of their own).
+  const all = j.notes.filter((n) => (n.kind === 'user-click' || n.kind === 'user-choice') && n.t > firstTrue.t);
+  const opens = all.filter((n) => CONSENT_UI.test(clickText(n)));
+  const clicks = all.filter((n) => opens.some((o) => n.t >= o.t && n.t - o.t <= 60_000 && n.url === o.url));
+  const last = clicks.at(-1);
+  if (!last) return null;
+  const after = steps.filter((x) => (x.l.group.page?.t ?? 0) > last.t && x.steps.length);
+  if (!after.length || after.some((x) => x.steps.some((y) => y.accepted === false))) return null;
+  // A click that only opened the banner and accepted again changes nothing: a choice switched
+  // off, or a button that saves the choices, says something changed.
+  const changed = clicks.some((n) => n.kind === 'user-choice' && targetOf(n).checked === false)
+    || clicks.some((n) => /reject|decline|refuse|essential|necessary|only|ablehnen|refuser|rechazar/i.test(clickLabel(n)));
+  return changed ? last : null;
+}
+
+function consentStep(j: Journey, r: Reports): QaStep {
   const consent = r.identity.consent;
   const opt = r.identity.checks.find((c) => c.id === 'identity.opt-out');
   const checks = [...consent.checks, ...(opt ? [opt] : [])];
   if (r.identity.har) return step('consent', 'todo', 'A HAR can’t show DY.userActiveConsent, so this step needs the live site.', checks);
   if (!consent.used) return step('consent', 'todo', 'DY.userActiveConsent hasn’t been set on a page in this journey. If the site doesn’t use it, skip this step.', checks);
-  if (differing(checks).length) return step('consent', 'differs', differing(checks).map((c) => c.label).join('; '), checks);
+  if (differing(checks).length) {
+    const [first, ...rest] = differing(checks);
+    return step('consent', 'differs', `${first.label}: ${lowerFirst(first.detail.replace(/\.$/, ''))}.${rest.length ? ` Also: ${rest.map((c) => c.label).join('; ')}.` : ''}`, checks);
+  }
   const timing = consent.checks.find((c) => c.id === 'consent.timing');
   if (timing?.status !== 'ok') return step('consent', 'todo', timing?.detail ?? 'Waiting for api_static.js.', checks);
+  const unchanged = opt?.detail === 'Not tested yet' ? consentUnchanged(j) : null;
+  if (unchanged) {
+    return step('consent', 'missed', 'Consent was turned down in the site’s banner, but DY.userActiveConsent stayed true on the page loads after, so DY was never told.', checks, pageOf(loadOf(j, unchanged.t)?.group));
+  }
   if (opt?.status !== 'ok') return step('consent', 'todo', `Set before api_static.js. Now withdraw consent in the site’s banner and load another page.${opt && opt.detail !== 'Not tested yet' ? ` (${opt.detail})` : ''}`, checks);
   return step('consent', 'ok', `Set before api_static.js, and _dyid_server went after consent was withdrawn: ${opt.detail}.`, checks);
+}
+
+function confirmationTried(j: Journey): QaStep | null {
+  const opened = [...j.loads].reverse().find((l) => isKnownLoad(l.group) && CONFIRM_PATH.test(pathOfUrl(l.group.page!.url)) && settled(j, l.group.page!.t));
+  return opened ? step('confirmation', 'missed', `Order confirmation page opened, but ${whyNothing([opened], 'Purchase')}`, [], pageOf(opened.group)) : null;
+}
+
+function loginTried(j: Journey): QaStep | null {
+  const sent = j.notes.filter((n) => n.kind === 'user-login' && settled(j, n.t)).at(-1);
+  if (sent) {
+    const d = dataOf(sent.data);
+    const signup = Number(d.passwords) > 1 || Number(d.fields) > 4;
+    const at = j.loads.findIndex((l) => l === loadOf(j, sent.t));
+    const involved = at >= 0 ? j.loads.slice(at, at + 2) : [];
+    return step('login', 'missed', `${signup ? 'Sign-up' : 'Login'} form sent, but ${whyNothing(involved, signup ? 'Signup event' : 'Login event')}`, [], pageOf(involved[0]?.group));
+  }
+  const page = [...j.loads].reverse().find((l) => LOGIN_PATH.test(pathOfUrl(l.group.page?.url ?? '')));
+  return page ? step('login', 'todo', 'Login page opened. Log in or sign up with a test account to finish this step.', [], pageOf(page.group)) : null;
 }
 
 /** The journey from `since`, with the steps the TAM skipped. */
@@ -202,21 +389,23 @@ export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = [
   const groups = groupByPage(journey);
   const loads: Load[] = groups.filter((g) => g.page).map((group) => ({ group, ctxs: contextsOf(group) }));
   const r = reportsOf(journey);
+  const notes = journey.filter((e): e is NoteEntry => e.k === 'note').sort((a, b) => a.t - b.t);
+  const j: Journey = { loads, notes, now: journey.reduce((m, e) => Math.max(m, e.t), since) };
   const steps = [
     homeStep(journey, loads, r),
     categoryStep(loads),
-    productStep(loads, r),
+    productStep(j, r),
     cartStep(journey, loads),
-    eventStep('confirmation', loads, r, ['purchase-v1'], 'Purchase', 'Place a test order and reach the confirmation page.'),
-    eventStep('login', loads, r, ['login-v1', 'signup-v1'], 'Login', 'Log in or sign up with a test account.'),
+    eventStep('confirmation', loads, r, ['purchase-v1'], 'Purchase', 'Place a test order and reach the confirmation page.', () => confirmationTried(j)),
+    eventStep('login', loads, r, ['login-v1', 'signup-v1'], 'Login', 'Log in or sign up with a test account.', () => loginTried(j)),
     identityStep(loads, r),
-    consentStep(r),
+    consentStep(j, r),
   ].map((s) => (skipped.includes(s.id) && s.status !== 'ok' ? { ...s, status: 'na' as const, skipped: true, text: 'Skipped: doesn’t apply to this site.' } : s));
   const applies = steps.filter((s) => s.status !== 'na');
   return { since, steps, done: applies.filter((s) => s.status === 'ok').length, total: applies.length, loads: loads.filter((l) => isKnownLoad(l.group)).length };
 }
 
-const MARK: Record<QaStatus, string> = { ok: '✓', differs: '✕', todo: '○', na: '–' };
+const MARK: Record<QaStatus, string> = { ok: '✓', differs: '✕', missed: '!', todo: '○', na: '–' };
 
 const sentence = (text: string): string => {
   const t = text.trim();
@@ -233,4 +422,4 @@ export function qaNote(q: QaReport, site: string | null, stamp: (t: number) => s
   return lines.join('\n');
 }
 
-export const QA_STATUS_WORDS: Record<QaStatus, string> = { ok: 'Seen pass', differs: 'Differs', todo: 'Not seen yet', na: 'Skipped' };
+export const QA_STATUS_WORDS: Record<QaStatus, string> = { ok: 'Seen pass', differs: 'Differs', missed: 'Tried, DY saw nothing', todo: 'Not seen yet', na: 'Skipped' };

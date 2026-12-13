@@ -72,7 +72,15 @@ tool sees each pass, and only what happens after the start counts:
 - **Consent:** `DY.userActiveConsent` set before `api_static.js`, and `_dyid_server` gone after
   consent is withdrawn in the site's banner.
 
-A step that differs says what, with a link to the page load that showed it. A step that doesn't
+A step that differs says what, with a link to the page load that showed it. A step you tried that
+DY saw nothing of reads **Tried, DY saw nothing** rather than **Not seen yet**, and says whether
+DY's scripts ran there: a login or sign-up form sent with no Login or Signup event, an Add to cart
+(basket, bag) button clicked with no Add to Cart, a home, cart or order-confirmation address opened
+without the matching context or Purchase, or consent turned down in the site's banner while
+`DY.userActiveConsent` stayed true. It waits 10 seconds, or for the next page load, before saying
+so. The Identity step leads with a plain sentence: what is right, then each thing that differs
+(with why the server must set `_dyid_server`: Safari keeps a cookie a script writes for 7 days at
+most). A step that doesn't
 apply (a site without logins, say) can be skipped and leaves the count. **Copy the checklist**
 copies every step and what differs as plain text, for the go-live sign-off. The journey stays with
 the tab until **End the journey**, and its progress shows on Home.
@@ -298,8 +306,15 @@ DY supports:
   a Strict cookie out, so the server can't read it for Choose on those landings; DY sets its own
   cookies Lax, and the check names a landing that came without it); set again
   on every page load that had an ID to copy (a load whose request sent `_dyid_server` and got no
-  new one back leaves its year running down); removed when consent is withdrawn (shown as not
-  tested until the visit includes an opt-out).
+  new one back leaves its year running down); removed when consent is withdrawn, at any point in
+  the visit, even if consent is given again later (shown as not tested until the visit includes
+  an opt-out; a false that turns true within 5 seconds is a consent tool reading the stored
+  choice, not an opt-out). Written again by the site on the first load after opting out, before
+  the page set `accepted` to false, differs even if DY then removes it.
+- The cookies come from Chrome's reads of the site's cookies as pages load, read from the tab's
+  own cookie store (an incognito window has its own), and every change Chrome reports. A read
+  that comes back empty while the page is still sending DY cookies is left out, and the page says
+  so: an empty read must not wipe out cookies Chrome has just reported.
 - **Consent:** whether `DY.userActiveConsent` is used; its latest value, and on the last load each
   value it took, when and by which script (a consent tool often sets `false` first and changes it
   once it has read the visitor's stored choice); whether a true or false value was set before

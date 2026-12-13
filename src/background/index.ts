@@ -572,9 +572,24 @@ function toInfo(c: chrome.cookies.Cookie): CookieInfo {
   };
 }
 
+// Each tab's cookie store. An incognito tab's cookies live in a store of their own: read without
+// its storeId, Chrome answers from the normal profile's store, which can hold none of them.
+const tabStores = new Map<number, string>();
+
+async function storeOfTab(tabId: number): Promise<string | undefined> {
+  const known = tabStores.get(tabId);
+  if (known !== undefined) return known;
+  const stores = await chrome.cookies.getAllCookieStores().catch(() => [] as chrome.cookies.CookieStore[]);
+  for (const s of stores) for (const id of s.tabIds) tabStores.set(id, s.id);
+  return tabStores.get(tabId);
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => tabStores.delete(tabId));
+
 async function snapshotCookies(tabId: number, url: string): Promise<void> {
   if (!isAllowedUrl(url)) return;
-  const all = await chrome.cookies.getAll({ url }).catch(() => [] as chrome.cookies.Cookie[]);
+  const storeId = await storeOfTab(tabId);
+  const all = await chrome.cookies.getAll(storeId ? { url, storeId } : { url }).catch(() => [] as chrome.cookies.Cookie[]);
   push(tabId, { k: 'cookies', t: Date.now(), url, cookies: all.filter((c) => isDyName(c.name)).map(toInfo) });
 }
 
@@ -589,6 +604,9 @@ chrome.cookies.onChanged.addListener((change) => {
       if (!isAllowedUrl(page)) continue;
       const host = new URL(page).hostname;
       if (siteOf(host) !== siteOf(domain)) continue;
+      // A change in another cookie store (an incognito window's, or the normal one's) isn't this tab's.
+      const store = await storeOfTab(tabId);
+      if (store !== undefined && change.cookie.storeId && store !== change.cookie.storeId) continue;
       const c = change.cookie;
       if (!cookieFilter(tabId).keep(c.name, c.domain, c.path, c.value, change.removed)) continue;
       push(tabId, { k: 'cookie-change', t: Date.now(), cookie: toInfo(c), removed: change.removed, cause: change.cause });

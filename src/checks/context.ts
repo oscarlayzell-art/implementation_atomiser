@@ -177,7 +177,14 @@ export function formatChecks(c: Ctx): Check[] {
     out.push(check('context.data', DATA, 'differs', `data is ${typeof data === 'string' ? 'a string' : `a ${typeof data}`}, not an array.`, FIX_FORMAT));
   } else if (data.some((x) => typeof x !== 'string')) {
     const odd = [...new Set(data.filter((x) => typeof x !== 'string').map((x) => (x === null ? 'null' : typeof x)))];
-    out.push(check('context.data', DATA, 'differs', `data holds ${list(odd.map((x) => `${x}${x === 'null' ? '' : 's'}`))}, not only strings.`, FIX_FORMAT));
+    // Name the values, and how they should be sent, so the fix needs no lookup.
+    const bad = data.filter((x) => typeof x !== 'string').slice(0, 3);
+    const shown = bad.map((x) => JSON.stringify(x) ?? String(x));
+    const quoted = bad.filter((x) => typeof x === 'number').map((x) => `"${x}"`);
+    const more = data.filter((x) => typeof x !== 'string').length - bad.length;
+    out.push(check('context.data', DATA, 'differs',
+      `data holds ${list(odd.map((x) => `${x}${x === 'null' ? '' : 's'}`))}, not only strings: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
+      quoted.length ? `Send each SKU as a string, such as ${quoted[0]}` : FIX_FORMAT));
   } else if (type === 'PRODUCT' && data.length !== 1) {
     out.push(check('context.data', DATA, 'differs', data.length ? `data has ${data.length} SKUs, not one.` : 'data is empty.', FIX_FORMAT));
   } else if (type === 'CATEGORY' && !data.length) {
