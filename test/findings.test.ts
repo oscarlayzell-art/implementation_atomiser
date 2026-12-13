@@ -63,3 +63,15 @@ test('leading puts High-confidence checks that differ first', () => {
   const out = leading([c('context.lng', 'differs'), c('setup.found', 'ok'), c('event.value', 'differs'), c('identity.match', 'differs')]);
   assert.deepEqual(out.map((x) => x.id), ['event.value', 'identity.match', 'context.lng']);
 });
+
+test("the Context page's findings wait until the page load settles", async () => {
+  const { contextReport } = await import('../src/checks/context.ts');
+  const { load } = await import('./fixtures.ts');
+  const log = load({ contextValue: { type: 'PRODUCT', data: [1] }, url: 'https://www.example.com/p/1' });
+  const r = reportsOf(log);
+  const at = contextReport(log).settleAt;
+  const ctx = (now: number) => findingsOf(r, now).filter((f) => f.page === 'context').map((f) => f.check.id);
+  assert.deepEqual(ctx(at - 1), []);
+  assert.ok(ctx(at).includes('context.data'));
+  assert.ok(findingsOf(r).some((f) => f.page === 'context'), 'an opened file has settled');
+});

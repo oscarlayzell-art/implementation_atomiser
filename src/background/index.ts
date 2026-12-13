@@ -256,8 +256,12 @@ async function updateBadge(tabId: number, given?: LogEntry[]): Promise<void> {
       const host = page ? hostOf(page) : null;
       const good = host && !runTabs.has(tabId) ? goodRun(await siteRuns(siteOf(host))) : null;
       const reports = log.length ? reportsOf(alignNotes(log)) : null;
-      keys = reports ? [...findingsOf(reports), ...liveDifferences(reports, good)].map((f) => f.key) : [];
+      const now = Date.now();
+      keys = reports ? [...findingsOf(reports, now), ...liveDifferences(reports, good)].map((f) => f.key) : [];
       findingKeys.set(tabId, keys);
+      // The Context page's findings wait for the page load to settle: count again once it has.
+      const settle = reports?.context.settleAt ?? -Infinity;
+      if (settle > now && settle - now < 60_000) scheduleBadge(tabId, log, settle - now + 100);
     }
     const sk = seenKey(tabId);
     const seen = new Set(((await chrome.storage.session.get(sk))[sk] ?? []) as string[]);

@@ -178,9 +178,35 @@ exported log is never masked: it is the evidence.
   what the log showed.
 - A load timeline (ms from the page start) and each script's status, size and time.
 
-**Context** is about what DY was told on the page load shown, and how it fits the visit:
+**Context** leads with the whole site, then the page shown (from 0.6.5):
 
-- **During this load:** when the page set the context, when DY's scripts ran, each uia page view
+- **Context on this site:** a headline ("Set well on 3 of 4 page types"), a line for each page
+  type whose latest page differs and for page loads where DY's scripts ran but the page set no
+  context, then who set it (and on how many page loads), when against `api_dynamic.js` (how far
+  ahead), whether DY ever had to use `OTHER`, whether it stayed steady and, on a single-page site,
+  whether it followed the URL.
+- **Page types:** a tile each for HOMEPAGE, CATEGORY, PRODUCT and CART (and a slim row for OTHER,
+  POST, any other type and "No context" once seen) with the status of the latest page of that type,
+  one line on it, its time and path, and how many of that type there were (or how many differed,
+  when the latest passes). Each page of a single-page site counts on its own: a check about one
+  moment (a page view, an Add to Cart, a URL change) goes to the page it happened on. Tap a tile to
+  open that page below, with Back to this page.
+- **This page:** its checks in one card: timing as one line when all is as expected ("Set 215 ms
+  before api_dynamic.js, once. One page view."), with the run order in ms behind **Timeline**;
+  format as one line; each signal. A check that differs opens with its next step. Then the context
+  as code, with a value that differs underlined. The category map shows on category and product
+  pages; the page's own facts and every context change in the tab are folded.
+- **Steady while a page loads:** the page shown stays the last one until the new page's context is
+  seen, under a "Checking /path" strip. Checks that can't change (format, and set before the
+  scripts once they ran) show at once; the rest say Checking until the load settles: the page has
+  loaded (or 4 s passed), DY's page view went out (or 4 s passed), and the context and page views
+  have been still for 2 s (about 4 s after the request on real sites). The summary, the dots and
+  the toolbar count change only then. A page load the watcher didn't see start gets a notice on
+  every page ("Reload to check it") instead of the whole panel turning into Reload.
+
+The checks behind it:
+
+- **Timing:** when the page set the context, when DY's scripts ran, each uia page view
   and each Add to Cart, Sync Cart or Purchase, in ms from the page start. Then whether the context
   was set before `api_dynamic.js` ran, by the page and not as an `OTHER` from DY (or to nothing,
   such as a tag manager's empty variable; nor emptied later, so that DY's next page view carried
@@ -197,8 +223,7 @@ exported log is never masked: it is the evidence.
 - **Format:** the type is one of DY's page types in capitals; data is an array of strings, with
   one SKU on a product page, the full path on a category page and the cart's SKUs (or `[]`) on a
   cart page; `lng` looks like `en_GB` when it is sent.
-- **As set on the page:** the context as code, and the script that set it.
-- **Checked against DY's other signals:** every page view carried a context the page set; each Add
+- **Against DY's other signals:** every page view carried a context the page set; each Add
   to Cart on a product page sent the product context's SKU (even where the page switches to a CART
   context as it adds); each Add to Cart reached DY before the next page context did, because DY
   credits an event to the campaigns of the context it last received; a cart context matches the
@@ -207,8 +232,8 @@ exported log is never masked: it is the evidence.
   any item a later event's cart lists that nothing added in between; on a single-page site, the
   context changed with each URL change.
 - **Category map:** the category paths DY received as you browse, as a tree, with each product
-  page opened from them. For reference, the page's breadcrumb (from its structured data, else its
-  breadcrumb nav) and `<html lang>`. Then every context in the tab, newest first.
+  page opened from them. For reference (folded), the page's breadcrumb (from its structured data,
+  else its breadcrumb nav) and `<html lang>`. Then every context in the tab, newest first (folded).
 
 **Events** lists every dpx event and uia page view in the tab, newest first, grouped by page load,
 with filters for dpx, uia and Differs. Open a row for each property as sent, what was checked, the

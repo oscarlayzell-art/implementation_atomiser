@@ -110,10 +110,10 @@ export function rowFindings(row: EventRow): Check[] {
   return out;
 }
 
-export function findingsOf(r: Reports): Finding[] {
+export function findingsOf(r: Reports, now = Infinity): Finding[] {
   const out: Finding[] = [];
   const seen = new Set<string>();
-  for (const f of checksOf(r, (c) => c.status === 'differs')) {
+  for (const f of checksOf(r, (c) => c.status === 'differs', now)) {
     if (seen.has(f.key)) continue;
     seen.add(f.key);
     out.push(f);
@@ -124,14 +124,16 @@ export function findingsOf(r: Reports): Finding[] {
 /**
  * Every check the pages show, with the page it is on and its finding key. Event rows add their
  * properties as checks, but only those that differ (the rest aren't checks of their own).
+ * The Context page's checks wait until the page load settles (`now`, on the browser's clock), so
+ * the dots and the toolbar count don't flicker while a page loads; opened files pass nothing.
  */
-export function checksOf(r: Reports, keep: (c: Check) => boolean = () => true): Finding[] {
+export function checksOf(r: Reports, keep: (c: Check) => boolean = () => true, now = Infinity): Finding[] {
   const out: Finding[] = [];
   const add = (page: FindingPage, key: string, c: Check) => {
     if (keep(c)) out.push({ page, key: `${page}:${key}`, check: c });
   };
   for (const c of r.setup?.checks ?? []) add('setup', c.id, c);
-  for (const c of [...r.context.timing, ...r.context.format, ...r.context.signals]) add('context', c.id, c);
+  if (now >= r.context.settleAt) for (const c of [...r.context.timing, ...r.context.format, ...r.context.signals]) add('context', c.id, c);
   for (const c of r.events.checks) add('events', c.id, c);
   for (const g of r.events.groups) {
     for (const c of g.checks) add('events', c.id, c);

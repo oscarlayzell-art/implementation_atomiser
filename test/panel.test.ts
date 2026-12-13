@@ -277,3 +277,20 @@ test('a uia page view leads with ctx and a dpx event with props, decoded', () =>
   assert.equal(oneLine({ a: 'x'.repeat(200) }, 20), '{ a: "xxxxxxxxxxxxx…');
   assert.equal(keyField(dy('script-static', 'https://cdn-eu.dynamicyield.com/api/9876543/api_static.js')), null);
 });
+
+test('a page load the watcher missed gets a notice, not the whole panel swapped for Reload', async () => {
+  const { missedLoad } = await import('../src/panel/view.ts');
+  const start: LogEntry = { k: 'note', t: 1050, url: '', kind: 'start', data: {} };
+  const pageAt = (t: number, url = 'https://www.example.com/'): PageGroup => ({ page: { k: 'page', t, url, sentDyCookies: [] }, entries: [] });
+  const watched = { ...pageAt(1000), entries: [start] };
+  // Watched before, then a page that never started: still watching, with a notice after 4 s.
+  assert.equal(panelState('www.example.com', true, [watched, pageAt(5000, 'https://www.example.com/checkout/')], 20_000), 'watching');
+  assert.equal(missedLoad([watched, pageAt(5000)], 6000)?.starting, true);
+  assert.equal(missedLoad([watched, pageAt(5000)], 9500)?.starting, false);
+  assert.equal(missedLoad([watched], 9500), null);
+  // Never watched on this site: Reload, as before.
+  assert.equal(panelState('www.example.com', true, [pageAt(5000)], 20_000), 'reload');
+  assert.equal(missedLoad([pageAt(5000)], 20_000), null);
+  // Watched on another site only: Reload.
+  assert.equal(panelState('shop.example.org', true, [watched, pageAt(5000, 'https://shop.example.org/')], 20_000), 'reload');
+});

@@ -192,18 +192,43 @@ export function exportFileName(site: string | null, at = new Date()): string {
 /**
  * Where the panel stands with the current tab:
  * no-site (not a web page), checking, ask (site not allowed), reload (allowed, watcher not running
- * on this page yet), watching.
+ * on this page yet), watching. Once the watcher has seen a page of this site start in the tab, the
+ * panel keeps watching: a later page it missed gets a notice on the page instead (missedLoad).
  */
 export type PanelState = 'no-site' | 'checking' | 'ask' | 'reload' | 'watching';
+
+/** How long a page load may go without the watcher's first note before it counts as missed. */
+export const START_WAIT_MS = 4000;
+
+const started = (g: PageGroup | null | undefined) => !!g?.entries.some((e) => e.k === 'note' && e.kind === 'start');
 
 export function panelState(host: string | null, allowed: boolean | null, groups: PageGroup[], now: number): PanelState {
   if (!host) return 'no-site';
   if (allowed === null) return 'checking';
   if (!allowed) return 'ask';
   const latest = groups.length ? groups[groups.length - 1] : null;
-  const started = !!latest?.entries.some((e) => e.k === 'note' && e.kind === 'start');
-  if (started) return 'watching';
+  if (started(latest)) return 'watching';
   // A page that started loading moments ago may not have sent its first note yet.
-  const fresh = !!latest?.page && now - latest.page.t < 4000;
-  return fresh ? 'watching' : 'reload';
+  const fresh = !!latest?.page && now - latest.page.t < START_WAIT_MS;
+  if (fresh) return 'watching';
+  const here = (g: PageGroup) => {
+    try {
+      return !!g.page && new URL(g.page.url).hostname === host;
+    } catch {
+      return false;
+    }
+  };
+  return groups.some((g) => started(g) && here(g)) ? 'watching' : 'reload';
+}
+
+/**
+ * The newest page load, when the watcher missed it: no first note START_WAIT_MS after its request,
+ * though it saw an earlier page start. The pages still show that earlier one. Null otherwise, and
+ * while the page may still be starting (then `starting` says so, for a short note).
+ */
+export function missedLoad(groups: PageGroup[], now: number): { group: PageGroup; starting: boolean } | null {
+  const latest = groups.at(-1);
+  if (!latest?.page || latest.page.from === 'har' || started(latest)) return null;
+  if (!groups.some((g) => started(g))) return null;
+  return { group: latest, starting: now - latest.page.t < START_WAIT_MS };
 }

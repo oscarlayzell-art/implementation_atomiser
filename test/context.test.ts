@@ -332,3 +332,80 @@ test('a context the page empties, so that DY sends OTHER, differs', () => {
   const own2 = find(contextReport(one({ ctx: { type: 'OTHER' }, url })), 'context.own');
   assert.equal(own2?.status, 'ok');
 });
+
+test('a load settles once loaded, its page view sent, and the context still for 2 s', () => {
+  // Loaded at +500 ms, page view at +200 ms, context set at +20 ms: the page view starts the 2 s.
+  const log = one();
+  const r = contextReport(log);
+  assert.equal(r.settleAt, T0 + 2200);
+  // A change later (a route on a single-page site) starts the wait again.
+  const later = contextReport(one({ extra: [(t0) => note(t0 + 6000, 'context', { value: CATEGORY, by: [`${SITE}/app.js:1:2`] }, `${SITE}/c/men`)] }));
+  assert.equal(later.settleAt, T0 + 8000);
+  // No load event or page view yet: wait 4 s for them at most.
+  const bare = contextReport(load({ contextValue: PRODUCT, url: `${SITE}/p/sku-1`, files: [] }).filter((e) => !(e.k === 'note' && e.kind === 'load')));
+  assert.equal(bare.settleAt, T0 + 4000);
+});
+
+test('each page of a single-page load is judged on its own, with the checks about it', () => {
+  const url = `${SITE}/c/men`;
+  const r = contextReport(one({
+    ctx: CATEGORY, url, views: [CATEGORY],
+    extra: [
+      (t0) => note(t0 + 6000, 'url-change', { how: 'pushState', url: `${SITE}/p/sku-1` }, url),
+      (t0) => note(t0 + 6100, 'context', { value: { type: 'PRODUCT', data: [123] }, by: [`${SITE}/app.js:1:200`] }, `${SITE}/p/sku-1`),
+      (t0) => uia(t0 + 6200, { type: 'PRODUCT', data: [123] }, `${SITE}/p/sku-1`),
+      (t0) => note(t0 + 9000, 'url-change', { how: 'pushState', url: `${SITE}/c/women` }, `${SITE}/p/sku-1`),
+      (t0) => note(t0 + 12_500, 'user-click', { selector: '#x', tag: 'a', text: 'x' }, `${SITE}/c/women`),
+    ],
+  }));
+  assert.deepEqual(r.pages.map((p) => [p.index, p.ctx?.type, p.status]), [[0, 'CATEGORY', 'ok'], [1, 'PRODUCT', 'differs'], [2, 'PRODUCT', 'differs']]);
+  const [first, product, women] = r.pages;
+  assert.deepEqual(first.checks.map((c) => c.id), ['context.before', 'context.own', 'context.steady', 'context.type', 'context.data', 'context.received']);
+  assert.equal(first.line, 'Men › Jackets');
+  assert.equal(first.ahead, 70);
+  assert.equal(product.line, 'data holds numbers, not only strings');
+  assert.deepEqual(product.checks.map((c) => [c.id, c.status]), [['context.route', 'ok'], ['context.type', 'ok'], ['context.data', 'differs'], ['context.sku', 'unknown']]);
+  // The context didn't follow the move to /c/women: DY kept the product's.
+  assert.equal(women.checks[0].id, 'context.route');
+  assert.equal(women.checks[0].detail, 'The URL changed to /c/women at +9.00 s, but the context stayed PRODUCT · 123.');
+});
+
+test('the summary gives the latest settled page of each type, and how the context is set across the site', async () => {
+  const { contextSummary } = await import('../src/checks/context-summary.ts');
+  const home = one({ ctx: { type: 'HOMEPAGE' }, url: `${SITE}/` });
+  const cat = one({ ctx: CATEGORY, url: `${SITE}/c/men`, t0: T0 + 10_000 });
+  const cart = one({ ctx: { type: 'CART', data: [40020571] }, url: `${SITE}/basket`, t0: T0 + 20_000 });
+  const login = load({ contextAt: null, url: `${SITE}/account/login`, t0: T0 + 30_000 }).filter((e) => !(e.k === 'dy' && e.kind === 'pageview'));
+  const cat2 = one({ ctx: { type: 'CATEGORY', data: ['Men', 'Coats'] }, url: `${SITE}/c/coats`, t0: T0 + 40_000 });
+  const log = [...home, ...cat, ...cart, ...login, ...cat2];
+  const s = contextSummary(log);
+  assert.equal(s.headline, 'Set well on 2 of 3 page types');
+  assert.equal(s.status, 'differs');
+  assert.deepEqual(s.issues.map((i) => `${i.type ?? ''}: ${i.text}`), [
+    'CART: data holds numbers, not only strings',
+    ": 1 page load had no context, where DY's scripts ran: /account/login",
+  ]);
+  assert.deepEqual(s.facts.map((f) => `${f.label} [${f.status}] ${f.text}`), [
+    'Set by [ok] an inline script, on every page load',
+    'Timing [ok] Before api_dynamic.js every time, 70 ms ahead',
+    'OTHER [ok] DY never had to use it',
+    'Steady [ok] No switches or bursts while pages loaded',
+  ]);
+  assert.deepEqual(s.tiles.map((t) => [t.type, t.latest?.status ?? null, t.count, t.latest?.line ?? null]), [
+    ['HOMEPAGE', 'ok', 1, 'Set before the scripts, one page view'],
+    ['CATEGORY', 'ok', 2, 'Men › Coats'],
+    ['PRODUCT', null, 0, null],
+    ['CART', 'differs', 1, 'data holds numbers, not only strings'],
+  ]);
+  assert.deepEqual(s.more.map((t) => [t.type, t.count, t.latest?.line]), [[null, 1, 'DY ran, the page set nothing']]);
+
+  // While the last page still loads, its tile keeps the earlier one and the summary waits.
+  const loading = contextSummary(log, -Infinity);
+  assert.equal(loading.settled, false);
+  assert.equal(loading.tiles[1].count, 1);
+  assert.equal(loading.tiles[1].latest?.line, 'Men › Jackets');
+  // A first page of its type says it is checking.
+  const first = contextSummary([...home, ...cart.map((e) => ({ ...e }))], -Infinity);
+  assert.equal(first.tiles[3].latest, null);
+  assert.equal(first.tiles[3].checking?.ctx?.type, 'CART');
+});

@@ -47,6 +47,7 @@ import {
   matchesFilter,
   offsetLabel,
   clock,
+  missedLoad,
   panelState,
   pathOf,
   type Filter,
@@ -176,6 +177,21 @@ function useNow(every: number): number {
     return () => clearInterval(t);
   }, [every]);
   return now;
+}
+
+/**
+ * The time once the clock passes `at`, re-rendering then: a page load settles on time, not at the
+ * next tick of useNow. 0 until then.
+ */
+function useWakeAt(at: number): number {
+  const [woke, setWoke] = useState(0);
+  useEffect(() => {
+    const wait = at - Date.now();
+    if (!(wait > 0) || wait > 60_000) return;
+    const t = setTimeout(() => setWoke(Date.now()), wait + 20);
+    return () => clearTimeout(t);
+  }, [at]);
+  return woke;
 }
 
 /** A value kept in session storage for one tab, live: the findings opened, the QA journey. */
@@ -1187,7 +1203,12 @@ function App() {
   const runs = useStored<SiteRuns>('local', site ? runsKey(site) : null);
   const good = useMemo(() => goodRun(runs), [runs]);
   const live = useMemo(() => liveDifferences(reports, good), [reports, good]);
-  const findings = useMemo(() => [...findingsOf(reports), ...live], [reports, live]);
+  // The Context page's findings wait until the page load settles, so the dots don't flicker.
+  const clockNow = Math.max(now, useWakeAt(reports.context.settleAt));
+  const settled = clockNow >= reports.context.settleAt;
+  const findings = useMemo(() => [...findingsOf(reports, settled ? Infinity : -Infinity), ...live], [reports, live, settled]);
+  // A page load the watcher didn't see start: the pages keep the last one and say so.
+  const missed = useMemo(() => missedLoad(groups, clockNow), [groups, clockNow]);
 
   // Masking for screen sharing: the visitor's IDs from this log, hidden wherever they show.
   const secrets = useMemo(() => secretsOf(log), [log]);
@@ -1406,6 +1427,9 @@ function App() {
         />
         <main class="main">
           {notice}
+          {missed && !missed.starting && missed.group.page && (
+            <MissedNotice path={pathOf(missed.group.page.url)} shown={current?.page ? pathOf(current.page.url) : null} onReload={() => void reload()} />
+          )}
           {page === 'home' && (
             <DashboardPage
               d={dash}
@@ -1428,7 +1452,7 @@ function App() {
           )}
           {page === 'setup' &&
             (current ? <SetupPage group={current} report={reports.setup} /> : <p class="empty">Waiting for the page to load…</p>)}
-          {page === 'context' && <ContextPage log={log} report={reports.context} />}
+          {page === 'context' && <ContextPage log={log} report={reports.context} now={clockNow} starting={missed?.starting ? missed.group.page?.url ?? null : null} />}
           {page === 'events' && <EventsPage log={log} report={reports.events} onClear={() => void clear()} />}
           {page === 'api' && <ApiPage log={log} report={reports.api} onNavigate={setPage} />}
           {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} />}
@@ -1517,6 +1541,20 @@ function App() {
       {log.length > 0 && <LogList {...logView} />}
       {footer}
       {extras}
+    </div>
+  );
+}
+
+/** A page load the watcher didn't see start: shown on every page, instead of swapping the panel for Reload. */
+function MissedNotice({ path, shown, onReload }: { path: string; shown: string | null; onReload: () => void }) {
+  return (
+    <div class="card missed" role="status">
+      <p>
+        The watcher didn’t see <span class="dsi-mono">{path}</span> start{shown ? <>, so these pages still show <span class="dsi-mono">{shown}</span></> : ''}.
+      </p>
+      <button type="button" class="btn" onClick={onReload}>
+        Reload to check it
+      </button>
     </div>
   );
 }

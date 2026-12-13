@@ -344,26 +344,51 @@ try {
   check(text.includes('api_dynamic.js') && /load timeline/i.test(text), 'Setup shows the timeline and the scripts');
   await shots('setup');
 
-  // Context: the product page's context, its timing, the SKU against the Add to Cart events, the
-  // category map from the category page before it, and the page's own facts for reference.
+  // Context: the site's summary and page-type tiles, then the product page's context, its timing
+  // (the run order behind Timeline), the SKU against the Add to Cart events, the category map from
+  // the category page before it, and the page's own facts for reference (folded).
   await openPage('Context');
+  await panel.locator('.ctx-checking').waitFor({ state: 'detached', timeout: 8000 }).catch(() => undefined);
   text = await panel.locator('main').innerText();
   check((await panel.locator('.type-capsule').innerText().catch(() => '')) === 'PRODUCT', 'Context shows the type capsule');
+  const siteCard = (await panel.locator('.site-card').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(/^Context on this site 2 page loads/i.test(siteCard) && siteCard.includes('Set well on 1 of 2 page types') && siteCard.includes('PRODUCT: 1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123')
+    && siteCard.includes('Set by an inline script, on every page load') && /Timing Before api_dynamic\.js every time, \d+ (to \d+ )?ms ahead/.test(siteCard),
+    `Context: the site's summary (${siteCard.slice(0, 400)})`);
+  const typeTiles = (await panel.locator('.type-grid .type-tile').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
+  check(typeTiles.length === 4 && /^HOMEPAGE Not seen yet$/.test(typeTiles[0]) && /^CATEGORY ×1 Clothing › Socks \d\d:\d\d:\d\d · \/category\/socks$/.test(typeTiles[1])
+    && /^PRODUCT ×1 1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123 This page · \d\d:\d\d:\d\d$/.test(typeTiles[2]) && /^CART Not seen yet$/.test(typeTiles[3]),
+    `Context: the page-type tiles, latest of each (${typeTiles.join(' | ')})`);
+  check(/Set \d+ ms before api_dynamic\.js, once\. One page view\./.test(text) && !text.includes('api_dynamic.js ran'), `Context: timing in one line, the run order folded (${(/Set \d+ ms[^\n]*/.exec(text) ?? ['none'])[0]})`);
+  await panel.locator('.page-checks').getByRole('button', { name: 'Timeline' }).click();
+  await wait(200);
+  text = await panel.locator('main').innerText();
   check(text.includes('Context set: PRODUCT · SKU-123') && text.includes('api_dynamic.js ran') && text.includes('uia page view sent: PRODUCT'), 'Context timeline: set, scripts ran, page view');
-  check(/Set at \+\d+ ms, \d+ ms before api_dynamic\.js ran\./.test(text) && text.includes('DY assigned no OTHER.'), `Context set before the scripts, no OTHER (${(/Set at [^\n]*/.exec(text) ?? ['none'])[0]})`);
   check(text.includes('DY.recommendationContext = {') && text.includes('type: "PRODUCT"') && text.includes('by an inline script (line 3)'), 'Context shows the code as set, and who set it');
   const ctxChecks = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', '')]));
   const ctxState = (label) => ctxChecks.find(([l]) => l === label)?.[1];
   check(ctxState('Same SKU as the Add to Cart on this page') === 'differs' && text.includes('1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123.'),
     `Context: the SKU-2 adds differ from the product page's SKU (${ctxChecks.map((c) => c.join('=')).join(', ')})`);
-  check(ctxState('DY received the context the page set') === 'ok' && ctxState('type is a DY page type, in capitals') === 'ok' && ctxState('data is an array with one SKU') === 'ok', 'Context format and page view as expected');
+  check(ctxState('DY received the context the page set') === 'ok' && /Format: type and data as DY expects/.test(text), `Context format and page view as expected (${(/Format:[^\n]*/.exec(text) ?? ['none'])[0]})`);
   // An ok check keeps its detail folded: read it from the row.
   const orderDetail = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).first().locator('.check-detail').textContent();
   check(ctxState('Reached DY before the next page context') === 'ok' && /DY got (it|each) while PRODUCT · SKU-123 was the latest page context\./.test(orderDetail ?? ''),
     `Context: the adds reached DY while the product context was the latest (${orderDetail})`);
   check(text.includes('This SKU was opened from Clothing › Socks') && (await panel.locator('.node--current').innerText().catch(() => '')).includes('Socks'), 'Category map: SKU-123 under Clothing › Socks');
+  check(!text.includes('Home › Socks › Merino socks') && !/CATEGORY\s+Clothing › Socks\s+Page load/.test(text), 'Reference and the change list start folded');
+  for (const summary of await panel.locator('.fold summary').all()) await summary.click();
+  await wait(200);
+  text = await panel.locator('main').innerText();
   check(text.includes('Home › Socks › Merino socks') && text.includes('en-GB'), "Reference: the page's breadcrumb and html lang");
   check(/CATEGORY\s+Clothing › Socks/.test(text) && /PRODUCT\s+SKU-123/.test(text), 'Context changes list the category page and the product page');
+  // A tile opens that type's latest page below, with Back to this page.
+  await panel.locator('.type-tile').filter({ has: panel.locator('.tile-type', { hasText: /^CATEGORY$/ }) }).click();
+  await wait(200);
+  const openedCat = (await panel.locator('section.opened').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(/^CATEGORY PAGE \d\d:\d\d:\d\d · \/category\/socks Back to this page/.test(openedCat) && openedCat.includes('type: "CATEGORY"'), `Context: the CATEGORY tile opens its page (${openedCat.slice(0, 160)})`);
+  await panel.getByRole('button', { name: 'Back to this page' }).click();
+  await wait(200);
+  check((await panel.locator('section.opened').count()) === 0 && (await panel.locator('section[aria-label="This page"]').count()) === 1, 'Context: Back to this page');
   await shots('context');
 
   // Events: every dpx and uia on both pages, checked.
@@ -631,9 +656,40 @@ try {
   // The rest of the journey: add the scarf to the cart, open the cart, and place the order.
   await shop.click('#atc');
   await wait(500);
+  // The Context page while the cart page loads: it keeps the product page until the cart context
+  // is seen, says it is checking, and no check shows a result it later changes.
+  await openPage('Context');
   await shop.click('#to-cart');
-  await shop.waitForURL('**/cart');
-  await wait(2500);
+  const samples = [];
+  let loadingShot = false;
+  for (let i = 0; i < 45; i++) {
+    samples.push(await panel.evaluate(() => ({
+      type: document.querySelector('.page-header .type-capsule, .page-header .capsule')?.textContent ?? '',
+      checking: !!document.querySelector('.ctx-checking'),
+      headline: document.querySelector('.site-title')?.textContent ?? '',
+      rows: [...document.querySelectorAll('section[aria-label="This page"] .check')].map((el) => [el.querySelector('.check-label')?.textContent ?? '', el.className.replace(/.*check--/, '')]),
+    })));
+    if (!loadingShot && samples.at(-1).checking && samples.at(-1).type === 'CART') {
+      loadingShot = true;
+      await panel.screenshot({ path: join(out, 'context-loading-440.png'), fullPage: true });
+    }
+    await wait(100);
+  }
+  const types = samples.map((x) => x.type).filter((t, i, a) => i === 0 || t !== a[i - 1]);
+  check(types.join(' > ') === 'PRODUCT > CART' && samples.some((x) => x.checking) && !samples.at(-1).checking,
+    `Context while the cart loads: PRODUCT until the cart context, then CART, checking until it settles (${types.join(' > ')}; checking in ${samples.filter((x) => x.checking).length} of ${samples.length})`);
+  const flips = [];
+  const lastState = new Map();
+  for (const x of samples.filter((x) => x.type === 'CART')) {
+    for (const [label, state] of x.rows) {
+      const was = lastState.get(label);
+      if (was && was !== 'checking' && state !== was) flips.push(`${label}: ${was} > ${state}`);
+      lastState.set(label, state);
+    }
+  }
+  const headlines = samples.map((x) => x.headline).filter((t, i, a) => i === 0 || t !== a[i - 1]);
+  check(!flips.length && headlines.length <= 2, `Context while the cart loads: no check changes once shown, the summary changes once (${flips.join('; ') || 'none'} | ${headlines.join(' > ')})`);
+  await wait(500);
   await openPage('Home');
   const cartBody = (await panel.locator('section[aria-label="On this cart page"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
   check(cartBody.includes('Cart context SKU-123, SKU-2, SKU-888') && cartBody.includes('Sync Cart 3 items') && cartBody.includes('Added in this visit 4 Add to Cart events'),

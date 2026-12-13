@@ -217,7 +217,8 @@ export function StatusIcon({ status, size = 12 }: { status: CheckStatus; size?: 
   );
 }
 
-export type LedKind = 'ok' | 'differs' | 'none';
+/** none: grey, nothing to judge. checking: violet, a page still loading. */
+export type LedKind = 'ok' | 'differs' | 'none' | 'checking';
 
 export function Led({ kind }: { kind: LedKind }) {
   return (
