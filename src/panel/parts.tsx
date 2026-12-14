@@ -12,7 +12,29 @@ import type { VisitMeta } from '../shared/visits.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
 
-export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'recheck' | 'log';
+export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
+
+type StorageListener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => void;
+
+/** A value in extension storage, live. */
+export function useStored<T>(area: 'local' | 'session', key: string | null): T | null {
+  const [value, setValue] = useState<T | null>(null);
+  useEffect(() => {
+    setValue(null);
+    if (!key) return;
+    let alive = true;
+    void chrome.storage[area].get(key).then((r) => alive && setValue((r[key] ?? null) as T | null));
+    const on: StorageListener = (changes, a) => {
+      if (a === area && changes[key]) setValue((changes[key].newValue ?? null) as T | null);
+    };
+    chrome.storage.onChanged.addListener(on);
+    return () => {
+      alive = false;
+      chrome.storage.onChanged.removeListener(on);
+    };
+  }, [area, key]);
+  return value;
+}
 
 /** Masking for screen sharing, set once for the whole panel. */
 export const MaskContext = createContext<Masker>(NO_MASK);
@@ -100,13 +122,6 @@ const ICONS: Record<PageId, preact.JSX.Element> = {
       <path d="M14 10h4M14 14h4" />
     </>
   ),
-  recheck: (
-    <>
-      <path d="M20 12a8 8 0 1 1-2.34-5.66" />
-      <path d="M20 4v5h-5" />
-      <path d="M9 12.5l2 2 4-4.5" />
-    </>
-  ),
   log: <path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />,
 };
 
@@ -114,6 +129,17 @@ export function RailIcon({ id }: { id: PageId }) {
   return (
     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
       {ICONS[id]}
+    </svg>
+  );
+}
+
+/** A loop with a play mark: replay a saved QA run. */
+export function ReplayIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style={{ flex: 'none' }}>
+      <path d="M4 12a8 8 0 1 0 2.3-5.7" />
+      <path d="M4 4v4h4" />
+      <path d="M10.5 9.5l4 2.5-4 2.5z" />
     </svg>
   );
 }

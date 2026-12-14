@@ -7,6 +7,7 @@
 import { closesOf, type CheckSeen, type FixItem, type FixList, type FixQuestion, type FixReview } from './fixes.ts';
 import { summaryText } from './fixes-catalogue.ts';
 import type { QaReport, QaStatus } from './qa.ts';
+import type { PlanStep } from './recording.ts';
 import type { ValidationTicket } from './validation-ticket.ts';
 
 export type Priority = 'high' | 'medium' | 'low';
@@ -43,7 +44,24 @@ export interface QaRunStep {
   optional?: boolean;
 }
 
-export type RunEnd = 'button' | 'tab-closed' | 'left-site' | 'restart';
+export type RunEnd = 'button' | 'tab-closed' | 'left-site' | 'restart' | 'replay';
+
+/** How a replay of a saved run went (from 0.7.8). */
+export interface ReplayInfo {
+  /** The start of the run it replayed. */
+  of: number;
+  /** Steps in the journey, and how many it got through. */
+  steps: number;
+  done: number;
+  /** Started as a new visitor, and the first page sent no old _dyid. */
+  newVisitor: boolean;
+  /** Each time it waited for the TAM, in a sentence. */
+  pauses: string[];
+  /** Steps that failed or were skipped, in a sentence each. */
+  problems: string[];
+  /** Why it stopped before the end. */
+  stopped?: string;
+}
 
 export interface QaRun {
   /** `${site}-${since}`. */
@@ -67,6 +85,10 @@ export interface QaRun {
   firstSeen: Record<string, number>;
   /** The implementation validation ticket, as filled from the run (from 0.7.6). */
   ticket?: ValidationTicket;
+  /** The pages and clicks to repeat when it's replayed (from 0.7.8). Never what was typed. */
+  journey?: PlanStep[];
+  /** When the run is a replay of an earlier one (from 0.7.8). */
+  replay?: ReplayInfo;
 }
 
 export const MAX_RUNS = 10;
@@ -118,6 +140,8 @@ export function snapshotRun(o: {
   before: QaRun | null;
   visitId?: string;
   ticket?: ValidationTicket;
+  journey?: PlanStep[];
+  replay?: ReplayInfo;
 }): QaRun {
   const firstSeen: Record<string, number> = {};
   for (const f of o.fixes.fixes) {
@@ -141,6 +165,8 @@ export function snapshotRun(o: {
     coverage: o.coverage,
     firstSeen,
     ...(o.ticket ? { ticket: o.ticket } : {}),
+    ...(o.journey?.length ? { journey: o.journey } : {}),
+    ...(o.replay ? { replay: o.replay } : {}),
   };
 }
 

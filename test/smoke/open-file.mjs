@@ -1,6 +1,6 @@
 // Open-a-file smoke test. With no site open, the panel offers "Or open a HAR or a saved log". A HAR
 // of the stand-in shop opens from Choose a file: the banner names it, every page reads it, the rail
-// keeps Open and leaves out Re-check, and a copied note says which file it came from. Download log
+// keeps Open, and a copied note says which file it came from. Download log
 // saves it as an Atomiser log, which opens again when dropped on the panel and reads the same. A
 // file that isn't a HAR says why, and Close goes back to the tab. The developers' guide downloads
 // as a PDF and an image, and a HAR saved without cookies offers it in its banner. Nothing here reaches DY: the

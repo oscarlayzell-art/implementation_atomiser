@@ -7,7 +7,7 @@ import type { Target } from '../shared/recheck.ts';
 import { isChooseUrl } from '../shared/placement.ts';
 import { PageIdScanner } from './page-ids.ts';
 import { Placer, showSelector } from './placer.ts';
-import { acceptConsent, act, fillLogin, findResult, loginNoteFor, probe, SIGN_IN_WORDS } from './replay.ts';
+import { acceptConsent, act, fillLogin, findResult, findTarget, loginNoteFor, probe, SIGN_IN_WORDS } from './replay.ts';
 import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDeep, roleOf, selectorFor } from './selector.ts';
 
 (() => {
@@ -86,6 +86,17 @@ import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDe
     add({ kind: 'user-login', t: lastLogin, url: location.href, data });
   }
 
+  /** A click as a 'user-click' note keeps it: what the element is and the DY content it holds. */
+  function clickOf(where: EventTarget | null): UserClick | null {
+    const el = clickTarget(where);
+    if (!el) return null;
+    const click: UserClick = { selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: labelOf(el), role: roleOf(el) ?? undefined, attrs: attrsOf(el), link: isLink(el) };
+    if (!click.role) delete click.role;
+    const dy = ids.clickIds(where);
+    if (dy) click.dy = dy;
+    return click;
+  }
+
   // The TAM's own clicks (trusted ones only, so a scripted click never records itself).
   window.addEventListener(
     'click',
@@ -94,11 +105,8 @@ import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDe
       try {
         const where = eventTarget(e);
         const el = clickTarget(where);
-        if (!el) return;
-        const click: UserClick = { selector: selectorFor(el), tag: el.tagName.toLowerCase(), text: labelOf(el), role: roleOf(el) ?? undefined, attrs: attrsOf(el), link: isLink(el) };
-        if (!click.role) delete click.role;
-        const dy = ids.clickIds(where);
-        if (dy) click.dy = dy;
+        const click = clickOf(where);
+        if (!el || !click) return;
         add({ kind: 'user-click', t: now(), url: location.href, data: click });
         // A sign-in button on a page with no form: its form submit never fires.
         const form = (el as HTMLButtonElement).form ?? el.closest('form');
@@ -150,9 +158,25 @@ import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDe
     if (msg.type === 'rc-find' || msg.type === 'rc-act' || msg.type === 'rc-consent' || msg.type === 'rc-login' || msg.type === 'rc-probe') {
       try {
         if (msg.type === 'rc-find') sendResponse(findResult(msg.target));
-        else if (msg.type === 'rc-act') sendResponse(act(msg.target));
-        else if (msg.type === 'rc-consent') sendResponse(acceptConsent());
-        else if (msg.type === 'rc-login') sendResponse(fillLogin(msg.login, msg.user, msg.password, msg.submit !== false));
+        else if (msg.type === 'rc-act') {
+          // A QA replay's click stands in for the visitor's: noted as theirs (replayed), so the QA steps
+          // and the API page count it. Noted before the click, as a trusted one would be.
+          const found = msg.asVisitor ? findTarget(msg.target).el : null;
+          const click = found ? clickOf(found) : null;
+          const t = now();
+          const r = act(msg.target);
+          if (r.done && click) add({ kind: 'user-click', t, url: location.href, data: { ...click, replayed: true } });
+          sendResponse(r);
+        } else if (msg.type === 'rc-consent') sendResponse(acceptConsent());
+        else if (msg.type === 'rc-login') {
+          // The replay's sign-in, noted as the visitor's: Go-live QA's Login step then knows one was tried.
+          if (msg.asVisitor && msg.login.password && msg.submit !== false) {
+            const pw = findTarget(msg.login.password).el;
+            const form = pw instanceof HTMLInputElement ? pw.form : null;
+            noteLogin(form, msg.login.submit ? findTarget(msg.login.submit).el : null);
+          }
+          sendResponse(fillLogin(msg.login, msg.user, msg.password, msg.submit !== false));
+        }
         else sendResponse(probe(msg.consent));
       } catch (e) {
         sendResponse({ error: String(e) });

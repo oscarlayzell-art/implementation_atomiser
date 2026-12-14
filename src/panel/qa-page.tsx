@@ -14,8 +14,12 @@ import {
 } from '../checks/qa-runs.ts';
 import { loginKey, type TestLogin } from '../shared/recheck.ts';
 import type { LoginResult, ToBridge } from '../shared/messages.ts';
-import { Capsule, CheckRow, CopyButton, PageHeader, ShareContext, StatusIcon, useFile, useMask } from './parts.tsx';
-import { useStored } from './recheck-page.tsx';
+import { Capsule, CheckRow, CopyButton, PageHeader, ReplayIcon, ShareContext, StatusIcon, useFile, useMask, useStored } from './parts.tsx';
+import { stepTitle, type PlanStep } from '../checks/recording.ts';
+import { pathText, type StepKind } from '../shared/recheck.ts';
+import type { RunControl } from '../shared/messages.ts';
+import { runner, type RunState } from './runner.ts';
+import { VisitorIcon } from './new-visitor.tsx';
 import { ShareMenu } from './share-menu.tsx';
 import { clock, pathOf } from './view.ts';
 
@@ -122,7 +126,7 @@ function QaLogin({ site, tabId }: { site: string; tabId: number | null }) {
   );
 }
 
-function Step({ s, was, onSkip, site, tabId }: { s: QaStep; was?: QaStatus; onSkip: (skip: boolean) => void; site?: string | null; tabId?: number | null }) {
+function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaStatus; onSkip: ((skip: boolean) => void) | null; site?: string | null; tabId?: number | null; waiting?: boolean }) {
   const [open, setOpen] = useState(s.status === 'differs' || s.status === 'missed');
   const mask = useMask();
   // The test login stays in view on the Login step until the step passes.
@@ -134,7 +138,7 @@ function Step({ s, was, onSkip, site, tabId }: { s: QaStep; was?: QaStatus; onSk
         <span class="qa-step-body">
           <span class="qa-step-title">
             {s.title}
-            <span class="qa-step-word">{stepWord(s.status, was, s.optional)}</span>
+            <span class={waiting ? 'qa-step-word qa-step-word--you' : 'qa-step-word'}>{waiting ? 'Waiting for you' : stepWord(s.status, was, s.optional)}</span>
           </span>
           <span class="qa-step-text">{mask.text(s.text)}</span>
         </span>
@@ -157,7 +161,7 @@ function Step({ s, was, onSkip, site, tabId }: { s: QaStep; was?: QaStatus; onSk
               ))}
             </ul>
           )}
-          {s.status !== 'ok' && (
+          {s.status !== 'ok' && onSkip && (
             <button type="button" class="link" onClick={() => onSkip(!s.skipped)}>
               {s.skipped ? 'Include this step again' : 'Skip: doesn’t apply to this site'}
             </button>
@@ -406,7 +410,7 @@ function FixesTab(props: {
   );
 }
 
-function CompareCard({ c }: { c: Comparison }) {
+function CompareCard({ c, live }: { c: Comparison; live?: boolean }) {
   const stat = (n: number, word: string, kind: string) => (
     <span class={`cmp-stat cmp-stat--${kind}`}>
       <b>{n}</b>
@@ -416,7 +420,9 @@ function CompareCard({ c }: { c: Comparison }) {
   return (
     <section class="cmp" aria-label="Since the last run">
       <span class="cmp-head">
-        <span>Since the last run</span>
+        <span>
+          Since the last run{live && <span class="cmp-live"> · filling in</span>}
+        </span>
         <span class="cmp-when">{when(c.against.since)}</span>
       </span>
       <span class="cmp-stats">
@@ -445,6 +451,7 @@ function RunsList({ runs, shown, onOpen, onDelete }: { runs: QaRun[]; shown: str
               <span class="runs-what">
                 {r.loads} page {r.loads === 1 ? 'load' : 'loads'} · {r.fixes.fixes.length} {r.fixes.fixes.length === 1 ? 'fix' : 'fixes'}
                 {r.fixes.questions.length ? `, ${r.fixes.questions.length} ${r.fixes.questions.length === 1 ? 'question' : 'questions'}` : ''}
+                {r.replay ? ` · replay of ${clock(r.replay.of).slice(0, 5)}` : ''}
               </span>
               {r.id === shown && <span class="runs-shown">Shown</span>}
             </button>
@@ -476,7 +483,7 @@ function RunsList({ runs, shown, onOpen, onDelete }: { runs: QaRun[]; shown: str
           </li>
         ))}
       </ul>
-      <p class="note">The last 10 runs per site, kept in this browser.</p>
+      <p class="note">The last 10 runs per site, kept in this browser. A replay is a run like any other: Share, priority and done work the same.</p>
     </section>
   );
 }
@@ -495,8 +502,13 @@ export interface QaPageProps {
   triage: Triage;
   onTriage: ((key: string, e: TriageEntry) => void) | null;
   site: string | null;
-  onStart: () => void;
+  /** Start a run by hand: as a new visitor (the site cleared and the page opened again), or as the tab is. */
+  onStart: (newVisitor: boolean) => void;
   onStop: () => void;
+  /** Replay a saved run: the steps of its journey kept, as a new visitor or not. Null where it can't (a file, another site). */
+  onReplay?: ((run: QaRun, steps: PlanStep[], newVisitor: boolean) => void) | null;
+  /** The replay going on, or just ended, on this site. */
+  replay?: RunState | null;
   onSkip: (id: QaStepId, skip: boolean) => void;
   onOpenRun: (id: string) => void;
   /** The fix list Share sends, for Share and each finding's Copy as ticket. */
@@ -525,11 +537,17 @@ export function QaPage(props: QaPageProps) {
       <>
         <PageHeader title="Go-live QA">A checklist that fills itself as you browse a test journey. Each step ticks once the tool has seen it pass.</PageHeader>
         <section class="card qa-start">
-          <p class="lead">Before you start, clear this site’s cookies in Chrome so the first visit is new, then start here and open the home page.</p>
-          <button type="button" class="btn btn--primary" onClick={props.onStart}>
-            Start the QA journey
-          </button>
-          <p class="note">Only what happens after you start counts. It watches only: you browse, add to the cart and place the test order yourself.</p>
+          <p class="lead">Start as a new visitor: the tool clears this site’s cookies and storage in this tab, opens the page again, and starts watching. No need to clear cookies in Chrome first.</p>
+          <span class="qa-actions">
+            <button type="button" class="btn btn--primary" onClick={() => props.onStart(true)}>
+              <VisitorIcon />
+              Start as a new visitor
+            </button>
+            <button type="button" class="btn" onClick={() => props.onStart(false)}>
+              Start as I am
+            </button>
+          </span>
+          <p class="note">Only what happens after you start counts. It watches only: you browse, add to the cart and place the test order yourself. Your pages and clicks are kept with the run, so you can replay it later.</p>
         </section>
         <ol class="qa-steps qa-steps--preview">
           {QA_STEPS.map((s) => (
@@ -550,6 +568,8 @@ export function QaPage(props: QaPageProps) {
       </>
     );
   }
+  const rp = props.replay ?? null;
+  const replaying = !!rp && rp.phase !== 'done';
   const done = q ? q.done : saved!.done;
   const total = q ? q.total : saved!.total;
   const loads = q ? q.loads : saved!.loads;
@@ -557,7 +577,13 @@ export function QaPage(props: QaPageProps) {
   const complete = total > 0 && done === total;
   const checklist = () => (q ? mask.text(qaNote(q, props.site, stampOf)) : mask.text(savedNote(saved!, props.site)));
   const loadsText = `${loads} page ${loads === 1 ? 'load' : 'loads'}`;
-  const where = file ? `${file.name} · ${loadsText}` : q ? `Started ${clock(q.since)} · ${loadsText}` : `Ended ${when(saved!.until).replace(/^Today, /, '')} · ${loadsText}`;
+  const where = file
+    ? `${file.name} · ${loadsText}`
+    : replaying
+      ? `Replay of the ${clock(rp!.replayOfSince).slice(0, 5)} run · step ${Math.min(rp!.index + 1, rp!.total)} of ${rp!.total}`
+      : q
+        ? `Started ${clock(q.since)} · ${loadsText}`
+        : `${saved!.replay ? 'Replay ended' : 'Ended'} ${when(saved!.until).replace(/^Today, /, '')} · ${loadsText}`;
   const list = tab === 'fixes' && props.fixes ? props.fixes() : null;
   const latest = props.runs[0]?.id ?? null;
   return (
@@ -574,33 +600,49 @@ export function QaPage(props: QaPageProps) {
       >
         {file
           ? 'The journey in this file, step by step. A step it doesn’t cover says what to do when recording one.'
-          : q
+          : replaying
+            ? null
+            : q
             ? 'Browse the journey: home, a category, a product with an Add to Cart, the cart, a test order, and a login. Each step ticks once the tool has seen it pass.'
             : null}
       </PageHeader>
+      {replaying && <ReplayRunning run={rp!} />}
+      {!replaying && rp?.message && <p class="note qa-replay-message" role="status">{rp.message}</p>}
       {saved && (
         <section class="card qa-saved">
-          <span class="qa-saved-title">{saved.id === latest ? 'Run saved' : `A run from ${when(saved.since)}`}</span>
+          <span class="qa-saved-title">
+            {saved.replay ? 'Replay saved as a new run' : saved.id === latest ? 'Run saved' : `A run from ${when(saved.since)}`}
+          </span>
           <span class="qa-saved-text">
-            {saved.id === latest
-              ? `${ENDED[saved.endedBy](clock(saved.until).slice(0, 5))} It stays here, and under Runs on this site, after you close the tab or start the next run. Share works on it as before.`
-              : `It ran from ${clock(saved.since).slice(0, 5)} to ${clock(saved.until).slice(0, 5)}. Share sends this run’s fixes.`}
+            {saved.replay
+              ? replayText(saved)
+              : saved.id === latest
+                ? `${ENDED[saved.endedBy](clock(saved.until).slice(0, 5))} When the site’s team says they’ve fixed things, replay it: the tool repeats this journey in a window of its own, and the replay is compared with this run.`
+                : `It ran from ${clock(saved.since).slice(0, 5)} to ${clock(saved.until).slice(0, 5)}. Share sends this run’s fixes.`}
           </span>
-          <span class="qa-actions">
-            <button type="button" class="btn btn--primary" onClick={props.onStart}>
-              Start the next run
-            </button>
-            {saved.id !== latest && latest && (
-              <button type="button" class="btn" onClick={() => props.onOpenRun(latest)}>
-                Show the latest run
-              </button>
-            )}
-          </span>
-          {saved.id === latest && <span class="note">The next run is compared with this one as you browse, so you see what the site’s team fixed.</span>}
+          {saved.replay && saved.replay.pauses.length + saved.replay.problems.length > 0 && (
+            <ul class="qa-replay-notes">
+              {[...saved.replay.pauses, ...saved.replay.problems].map((t, i) => (
+                <li key={i}>{mask.text(t)}</li>
+              ))}
+            </ul>
+          )}
+          {!replaying && (
+            <ReplayOffer
+              key={saved.id}
+              run={saved}
+              canReplay={!file && !!props.onReplay}
+              again={!!saved.replay}
+              onReplay={props.onReplay ?? null}
+              onStart={() => props.onStart(false)}
+              latest={saved.id === latest ? null : latest}
+              onOpenLatest={() => latest && props.onOpenRun(latest)}
+            />
+          )}
         </section>
       )}
-      {c && <CompareCard c={c} />}
-      {q && (
+      {c && <CompareCard c={c} live={replaying} />}
+      {q && !replaying && (
         <div class="qa-bar qa-bar--big" aria-hidden="true">
           <i style={{ width: `${total ? Math.round((done / total) * 100) : 0}%` }} />
         </div>
@@ -620,18 +662,21 @@ export function QaPage(props: QaPageProps) {
       ) : (
         <ol class="qa-steps">
           {q
-            ? q.steps.map((s) => <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={(skip) => props.onSkip(s.id, skip)} site={file ? null : props.site} tabId={props.tabId ?? null} />)
+            ? q.steps.map((s) => (
+                <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={replaying ? null : (skip) => props.onSkip(s.id, skip)} site={file || replaying ? null : props.site} tabId={props.tabId ?? null} waiting={replaying && rp!.pause?.reason === 'order' && s.id === 'confirmation'} />
+              ))
             : saved!.steps.map((s) => <SavedStep key={s.id} s={s} was={c?.steps[s.id]} />)}
         </ol>
       )}
-      {q && !file && (
+      {replaying && <p class="note">Steps tick from the replay’s window only. Your own tabs keep their own visits.</p>}
+      {q && !file && !replaying && (
         <div class="actions qa-actions">
           <button type="button" class="btn" onClick={props.onStop}>
             End the journey
           </button>
         </div>
       )}
-      {!q && props.runs.length > 0 && <RunsList runs={props.runs} shown={saved?.id ?? null} onOpen={props.onOpenRun} onDelete={props.onDeleteRun ?? null} />}
+      {!q && !replaying && props.runs.length > 0 && <RunsList runs={props.runs} shown={saved?.id ?? null} onOpen={props.onOpenRun} onDelete={props.onDeleteRun ?? null} />}
     </ShareContext.Provider>
   );
 }
@@ -643,6 +688,7 @@ const ENDED: Record<QaRun['endedBy'], (at: string) => string> = {
   'tab-closed': (at) => `Its tab closed at ${at}, before End, so it was kept from that tab’s visit.`,
   'left-site': (at) => `Its tab left the site at ${at}, before End, so it was kept from that tab’s visit.`,
   restart: (at) => `Chrome closed at ${at}, before End, so it was kept from that tab’s visit.`,
+  replay: (at) => `The replay ended at ${at}.`,
 };
 
 function savedNote(r: QaRun, site: string | null): string {
@@ -651,3 +697,171 @@ function savedNote(r: QaRun, site: string | null): string {
   lines.push('', `${r.version ? `Implementation Atomiser ${r.version}` : 'Implementation Atomiser'}`);
   return lines.join('\n');
 }
+
+const STEP_TAG: Record<StepKind, string> = { page: 'Page', consent: 'Click', cart: 'Click', click: 'Click', login: 'Login', optout: 'Click', order: '' };
+
+/** How a replay went, in a sentence or two. */
+function replayText(r: QaRun): string {
+  const p = r.replay!;
+  const of = clock(p.of).slice(0, 5);
+  const mins = Math.max(1, Math.round((r.until - r.since) / 60_000));
+  const went = p.stopped
+    ? `It stopped after ${p.done} of ${p.steps} steps of the ${of} run: ${p.stopped.replace(/^Stopped:?\s*/i, '').replace(/\.$/, '')}.`
+    : `All ${p.steps} steps of the ${of} run went through in about ${mins} ${mins === 1 ? 'minute' : 'minutes'}${p.newVisitor ? ', as a new visitor' : ''}.`;
+  const you = p.pauses.length ? ` It needed you ${p.pauses.length === 1 ? 'once' : `${p.pauses.length} times`}.` : '';
+  return `${went}${you} What it confirmed fixed is marked done on the Fixes tab.`;
+}
+
+/**
+ * Replay this run: its journey, in the order the TAM went, each step one that can be left out.
+ * Starts as a new visitor by default. The test order is shown as a hand-over, never run.
+ */
+function ReplayOffer(props: {
+  run: QaRun;
+  canReplay: boolean;
+  again: boolean;
+  onReplay: ((run: QaRun, steps: PlanStep[], newVisitor: boolean) => void) | null;
+  onStart: () => void;
+  latest: string | null;
+  onOpenLatest: () => void;
+}) {
+  const mask = useMask();
+  const journey = props.run.journey ?? [];
+  const [out, setOut] = useState<Set<string>>(new Set());
+  const [fresh, setFresh] = useState(true);
+  const kept = journey.filter((s) => !out.has(s.key));
+  const can = props.canReplay && kept.some((s) => s.kind === 'page');
+  return (
+    <>
+      <span class="qa-actions">
+        {props.canReplay && journey.length > 0 && (
+          <button type="button" class="btn btn--primary" disabled={!can} onClick={() => props.onReplay?.(props.run, kept, fresh)}>
+            <ReplayIcon />
+            {props.again ? 'Replay again' : 'Replay this run'}
+          </button>
+        )}
+        <button type="button" class={props.canReplay && journey.length > 0 ? 'btn' : 'btn btn--primary'} onClick={props.onStart}>
+          Start the next run by hand
+        </button>
+        {props.latest && (
+          <button type="button" class="btn" onClick={props.onOpenLatest}>
+            Show the latest run
+          </button>
+        )}
+      </span>
+      {props.canReplay && journey.length === 0 && <span class="note">This run kept no pages to replay (runs saved before 0.7.8 didn’t). The next run you make can be replayed.</span>}
+      {props.canReplay && journey.length > 0 && (
+        <div class="qa-replay">
+          <span class="fix-group-title">What the replay repeats ({kept.filter((s) => s.kind !== 'order').length} {kept.length === 1 ? 'step' : 'steps'})</span>
+          <ol class="qa-journey">
+            {journey.map((s, i) => {
+              const left = out.has(s.key);
+              const hand = s.kind === 'order';
+              const n = journey.slice(0, i + 1).filter((x) => x.kind !== 'order').length;
+              return (
+                <li key={s.key} class={`qa-journey-step${left ? ' qa-journey-step--out' : ''}${hand ? ' qa-journey-step--you' : ''}`}>
+                  <span class="qa-journey-n" aria-hidden="true">
+                    {hand ? <HandIcon /> : n}
+                  </span>
+                  <span class="qa-journey-body">
+                    <span class="qa-journey-title">{stepTitle(s)}</span>
+                    <span class="qa-journey-sub dsi-mono">{hand ? 'checkout is never opened by the replay' : mask.text(s.kind === 'page' ? pathText(s.url) : s.label)}</span>
+                  </span>
+                  {STEP_TAG[s.kind] && <span class="qa-journey-tag">{STEP_TAG[s.kind]}</span>}
+                  <button
+                    type="button"
+                    class="qa-journey-out"
+                    aria-pressed={left}
+                    aria-label={left ? `Put ${stepTitle(s)} back in the replay` : `Leave ${stepTitle(s)} out of the replay`}
+                    title={left ? 'Put it back' : 'Leave it out'}
+                    onClick={() => {
+                      const next = new Set(out);
+                      if (left) next.delete(s.key);
+                      else next.add(s.key);
+                      setOut(next);
+                    }}
+                  >
+                    {left ? '+' : '×'}
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          <label class="rc-check">
+            <input type="checkbox" checked={fresh} onChange={(e) => setFresh((e.target as HTMLInputElement).checked)} />
+            <span>Start as a new visitor (recommended, as DY’s first-visit checks need it)</span>
+          </label>
+          <span class="note">Taken from this run, in the order you did it. It never places an order: at checkout it stops and asks you. Your test login is filled in from this browser and never shared.</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+function HandIcon() {
+  return (
+    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V11M11 10V4.5a1.5 1.5 0 0 1 3 0V11M14 10.5V6a1.5 1.5 0 0 1 3 0v7c0 4-2.5 7-6 7-2.5 0-4-1.2-5.5-3.5L3.8 13.6a1.5 1.5 0 0 1 2.4-1.8L8 14" />
+    </svg>
+  );
+}
+
+// The runner lives in the panel that started it: a panel's own message never reaches its own
+// listener, so this panel tells its runner directly, and any other panel's runner by message.
+const control = (action: RunControl['action']) => {
+  if (runner.busy) runner.control(action);
+  else void chrome.runtime.sendMessage({ type: 'run-control', action } satisfies RunControl).catch(() => undefined);
+};
+
+const PAUSE_BUTTONS: Partial<Record<NonNullable<RunState['pause']>['reason'], [string, string]>> = {
+  order: ['I placed it, carry on', 'Skip the order'],
+  captcha: ['I’m past it, carry on', 'Skip this page'],
+};
+
+/** The replay going on: its progress bar, a hand-over when it waits for the TAM, and Stop. */
+function ReplayRunning({ run }: { run: RunState }) {
+  const mask = useMask();
+  const pct = run.total ? Math.round((Math.min(run.index, run.total) / run.total) * 100) : 0;
+  const [go, skip] = run.pause ? (PAUSE_BUTTONS[run.pause.reason] ?? ['Carry on', 'Skip this step']) : ['', ''];
+  return (
+    <>
+      <div class="qa-bar qa-bar--big" aria-hidden="true">
+        <i style={{ width: `${pct}%` }} />
+      </div>
+      {run.pause && (
+        <section class="card qa-handover" role="status">
+          <span class="qa-saved-title">
+            <HandIcon />
+            {run.pause.reason === 'order' ? 'Your turn: the test order' : 'Your turn'}
+          </span>
+          <span class="qa-saved-text">{mask.text(run.pause.text)}</span>
+          <span class="qa-actions">
+            <button type="button" class="btn btn--primary" onClick={() => control('continue')}>
+              {go}
+            </button>
+            <button type="button" class="btn" onClick={() => control('skip')}>
+              {skip}
+            </button>
+          </span>
+        </section>
+      )}
+      <section class="card qa-replay-window">
+        <span class="qa-replay-window-body">
+          <span class="qa-replay-window-title">
+            Replay window{run.newVisitor ? ' · new visitor' : ''}
+            {run.phase === 'saving' ? ' · saving' : ''}
+          </span>
+          <span class="qa-replay-window-sub dsi-mono">
+            {run.label}
+            {run.path && run.kind === 'page' ? ` · ${mask.text(run.path)}` : ''}
+            {run.wait ? ` · ${run.wait}` : ''}
+          </span>
+        </span>
+        <button type="button" class="btn" onClick={() => control('stop')} disabled={run.phase === 'saving'}>
+          Stop
+        </button>
+      </section>
+    </>
+  );
+}
+

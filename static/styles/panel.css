@@ -1055,3 +1055,34 @@ a.fact-link:hover { border-color: var(--accent); }
 .runs-confirm { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; padding: 0 0 12px; }
 .runs-confirm-text { font-size: 12px; line-height: 1.45; color: var(--ink-2); }
 .runs-confirm-actions { display: flex; align-items: center; gap: 12px; }
+/* 0.7.8: Re-check folded into Go-live QA. New visitor in Home's header; replay a saved run. */
+.dash-visitor { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.nv-button svg, .qa-actions .btn svg { flex: none; }
+.nv-confirm { align-self: stretch; }
+.nv-status { margin: 0; }
+.qa-step-word--you, .qa-step .qa-step-word.qa-step-word--you { color: var(--accent); }
+.qa-replay { align-self: stretch; display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.qa-journey { list-style: none; margin: 0; padding: 2px 6px 2px 12px; border-radius: 12px; background: var(--surface-sunken); border: 1px solid var(--line); }
+.qa-journey-step { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 0; }
+.qa-journey-step + .qa-journey-step { border-top: 1px solid var(--line); }
+.qa-journey-n { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--surface-raised); color: var(--ink-2); font-size: 10.5px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
+.qa-journey-step--you .qa-journey-n { background: #2e2d52; color: #d6d5ff; }
+.qa-journey-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.qa-journey-title { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.qa-journey-sub { font-size: 10.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qa-journey-tag { flex: none; padding: 1px 7px; border-radius: 6px; background: var(--surface-raised); border: 1px solid var(--line-strong); color: var(--ink-2); font-size: 10.5px; font-weight: 600; }
+.qa-journey-out { flex: none; width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-3); font-size: 15px; line-height: 1; cursor: pointer; }
+.qa-journey-out:hover { background: var(--surface-raised); color: var(--ink); }
+.qa-journey-step--you .qa-journey-out { visibility: hidden; }
+.qa-journey-step--out .qa-journey-title, .qa-journey-step--out .qa-journey-sub { color: var(--ink-3); text-decoration: line-through; }
+.qa-journey-step--out .qa-journey-n, .qa-journey-step--out .qa-journey-tag { opacity: 0.45; }
+.qa-handover { gap: 10px; align-items: flex-start; background: #16152a; border-color: #3a3960; }
+.qa-handover .qa-saved-title { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); }
+.qa-handover .qa-saved-title svg { color: var(--accent); }
+.qa-replay-window { flex-direction: row; align-items: center; gap: 10px; padding: 10px 12px; }
+.qa-replay-window-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.qa-replay-window-title { font-size: 12.5px; font-weight: 600; }
+.qa-replay-window-sub { font-size: 10.5px; color: var(--ink-3); overflow-wrap: anywhere; }
+.qa-replay-notes { margin: 0; padding-left: 18px; font-size: 11.5px; line-height: 1.45; color: var(--ink-2); }
+.qa-replay-message { margin: 0; }
+.cmp-live { font-weight: 500; color: var(--accent); }

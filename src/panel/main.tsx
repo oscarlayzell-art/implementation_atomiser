@@ -13,12 +13,12 @@ import type { NoteContext } from '../checks/notes.ts';
 import { qaReport, type QaStepId } from '../checks/qa.ts';
 import { compareRuns, coverageOf, previousRun, qaRunsKey, reviewOf, triageKey, type QaRun, type Triage } from '../checks/qa-runs.ts';
 import { validationTicket, type ValidationTicket } from '../checks/validation-ticket.ts';
-import { goodRun, liveDifferences } from '../checks/recheck.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { MAX_FILE_BYTES, openFile } from '../shared/har.ts';
 import { alignNotes, logKey, qaKey, seenKey, type LogEntry, type PageGroup, type QaState } from '../shared/log.ts';
 import { masker, secretsOf } from '../shared/mask.ts';
-import { runsKey, type SiteRuns } from '../shared/recheck.ts';
+import { RUN_STATE_KEY } from '../shared/recheck.ts';
+import type { PlanStep } from '../checks/recording.ts';
 import { targetKey, type ActiveTarget, type ClickTestResult, type ToBackground } from '../shared/messages.ts';
 import { hostOf, siteOf, sitePatterns } from '../shared/site.ts';
 import { visitsKey, type SiteVisits, type VisitMeta } from '../shared/visits.ts';
@@ -29,12 +29,13 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, type OpenedFile, type PageId } from './parts.tsx';
+import { FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, useStored, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
 import { logMarkOf, readLogMarks } from './log-marks.ts';
-import { RecheckPage, useStored } from './recheck-page.tsx';
-import { clearPageStorage, clearSite, storeOfTab } from './reset.ts';
+import { NewVisitor } from './new-visitor.tsx';
+import { originsOf, runner, type RunState } from './runner.ts';
+import { clearPageStorage, clearSite, siteOrigins, storeOfTab } from './reset.ts';
 import { SetupPage } from './setup-page.tsx';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
@@ -233,6 +234,26 @@ function useTabValue<T>(key: string | null): [T | undefined, (v: T | undefined) 
     void (v === undefined ? chrome.storage.session.remove(key) : chrome.storage.session.set({ [key]: v })).catch(() => undefined);
   };
   return [value, set, loaded === key && key !== null];
+}
+
+/** A replay whose panel stopped refreshing its state this long ago ended with that panel. */
+const REPLAY_STALE_MS = 12_000;
+
+/** The QA replay going on (or just ended) on this site: this panel's own, or another window's. */
+function useReplay(site: string | null): RunState | null {
+  const [mine, setMine] = useState<RunState | null>(runner.state);
+  useEffect(() => {
+    const off = runner.subscribe(setMine);
+    return () => {
+      off();
+    };
+  }, []);
+  const stored = useStored<RunState>('session', RUN_STATE_KEY);
+  const now = useNow(3000);
+  const s = mine ?? stored;
+  if (!s || !site || s.site !== site) return null;
+  if (s !== mine && s.phase !== 'done' && now - s.at > REPLAY_STALE_MS) return null;
+  return s;
 }
 
 /** Whether the panel is on screen: findings count as opened only when the TAM can see them. */
@@ -666,13 +687,13 @@ function Footer(props: {
   );
 }
 
-/** The pages, then Re-check (only for the live site), the Log, and Open at the foot. */
+/** The pages, then the Log, and Open at the foot. */
 function Rail(props: {
   page: PageId;
   onPage: (p: PageId) => void;
   unseen: Record<FindingPage, number>;
   qa: { done: number; total: number } | null;
-  /** The opened file: the logo carries a file badge, and Re-check, which needs the live site, is left out. */
+  /** The opened file: the logo carries a file badge. */
   file: OpenedFile | null;
   site: string | null;
   onOpen: () => void;
@@ -715,21 +736,6 @@ function Rail(props: {
           );
         })}
         <span class="rail-rule" aria-hidden="true" />
-        {!file && (
-          <button
-            type="button"
-            class="dsi-rail-item"
-            aria-current={page === 'recheck' ? 'page' : undefined}
-            aria-label={unseen.recheck ? `Re-check, ${unseen.recheck} new ${unseen.recheck === 1 ? 'difference' : 'differences'} from the good run` : undefined}
-            onClick={() => props.onPage('recheck')}
-          >
-            <span class="rail-icon">
-              <RailIcon id="recheck" />
-              {unseen.recheck > 0 && <span class="rail-dot" aria-hidden="true" />}
-            </span>
-            Re-check
-          </button>
-        )}
         <button type="button" class="dsi-rail-item" aria-current={page === 'log' ? 'page' : undefined} onClick={() => props.onPage('log')}>
           <span class="rail-icon">
             <RailIcon id="log" />
@@ -1240,14 +1246,10 @@ function App() {
   const state = resetting ? 'watching' : panelState(host, allowed, groups, now);
   const latest = groups.length ? groups[groups.length - 1] : null;
   const dash = useMemo(() => dashboardReport(reports), [reports]);
-  // Re-check: this page against the site's good run, while browsing by hand.
-  const runs = useStored<SiteRuns>('local', site ? runsKey(site) : null);
-  const good = useMemo(() => goodRun(runs), [runs]);
-  const live = useMemo(() => liveDifferences(reports, good), [reports, good]);
   // The Context page's findings wait until the page load settles, so the dots don't flicker.
   const clockNow = Math.max(now, useWakeAt(reports.context.settleAt));
   const settled = clockNow >= reports.context.settleAt;
-  const findings = useMemo(() => [...findingsOf(reports, settled ? Infinity : -Infinity), ...live], [reports, live, settled]);
+  const findings = useMemo(() => findingsOf(reports, settled ? Infinity : -Infinity), [reports, settled]);
   // A page load the watcher didn't see start: the pages keep the last one and say so.
   const missed = useMemo(() => missedLoad(groups, clockNow), [groups, clockNow]);
 
@@ -1277,7 +1279,15 @@ function App() {
   // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
   const logMarks = useMemo(readLogMarks, [page]);
   const logMark = useMemo(() => logMarkOf(reports.api, logMarks), [reports, logMarks]);
-  const qaRun = useMemo(() => (qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMark) : null), [log, qa, logMark]);
+  // A replay of a saved run on this site, going on in a window of its own: QA shows its tab's journey.
+  const replay = useReplay(site);
+  const replaying = !!replay && replay.phase !== 'done';
+  const replayRaw = useLog(replaying ? replay!.tabId : null);
+  const replayLog = useMemo(() => (replaying ? alignNotes(replayRaw).filter((e) => e.t >= replay!.started) : null), [replaying, replayRaw, replay?.started]);
+  const qaRun = useMemo(() => {
+    if (replaying && replayLog) return qaReport(replayLog, replay!.started, replay!.skipped, logMark);
+    return qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMark) : null;
+  }, [log, qa, logMark, replaying, replayLog, replay?.started, replay?.skipped]);
   // Runs kept for this site, and the account manager's choices on its fixes (src/checks/qa-runs.ts).
   const qaRuns = useStored<QaRun[]>('local', site ? qaRunsKey(site) : null) ?? NO_RUNS;
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
@@ -1288,9 +1298,10 @@ function App() {
   }, [site, visitIndex]);
   // With no run going, QA shows a saved one: the newest, or the one picked from the list.
   const [shownRun, setShownRun] = useState<string | null>(null);
-  const savedRun = qa ? null : qaRuns.find((r) => r.id === shownRun) ?? qaRuns[0] ?? null;
-  const qaLog = useMemo(() => (qa ? log.filter((e) => e.t >= qa.since) : null), [log, qa]);
-  const before = useMemo(() => previousRun(qaRuns, qa ? qa.since : savedRun ? savedRun.since : 0), [qaRuns, qa, savedRun]);
+  const savedRun = qa || replaying ? null : qaRuns.find((r) => r.id === shownRun) ?? qaRuns[0] ?? null;
+  const qaLog = useMemo(() => (replaying ? replayLog : qa ? log.filter((e) => e.t >= qa.since) : null), [log, qa, replaying, replayLog]);
+  const qaSince = replaying ? replay!.started : qa ? qa.since : savedRun ? savedRun.since : 0;
+  const before = useMemo(() => previousRun(qaRuns, qaSince), [qaRuns, qaSince]);
   // This run's fixes and every check it saw, while the QA page is open: the comparison updates as you browse.
   const qaNow = useMemo(() => {
     if (!qaLog || !qaRun || page !== 'qa') return null;
@@ -1299,9 +1310,9 @@ function App() {
   }, [qaLog, qaRun, page, logMark]);
   const comparison = useMemo(() => {
     if (!before) return null;
-    if (qa) return qaNow ? compareRuns(before, qaNow) : null;
+    if (qa || replaying) return qaNow ? compareRuns(before, qaNow) : null;
     return savedRun ? compareRuns(before, savedRun) : null;
-  }, [before, qa, qaNow, savedRun]);
+  }, [before, qa, replaying, qaNow, savedRun]);
   // Share: the fix list, built on the click, with the account manager's choices. Home shares
   // everything in the tab; QA the run on screen, against the run before it.
   const share = useCallback((): FixList => reviewOf(fixList(log, { version: VERSION, reports, logMark }), { triage }), [log, reports, triage, logMark]);
@@ -1349,7 +1360,7 @@ function App() {
   }, [resetting, resetAt, log, now]);
 
   /** "New visitor": the page leaves the tab first, so nothing on it can write the old visitor back; then the site is cleared and the page opened again. */
-  async function newVisitor(origins: string[]): Promise<boolean> {
+  async function newVisitor(origins: string[], beforeReload?: () => void): Promise<boolean> {
     if (!tab?.url || !site) return false;
     const { tabId, url } = tab;
     const since = Date.now();
@@ -1365,6 +1376,7 @@ function App() {
       // The journey so far is kept as an earlier visit, ended by New visitor.
       await send<boolean>({ type: 'clear', tabId, reason: 'new-visitor' }).catch(() => false);
       setOpenRows(new Set());
+      beforeReload?.();
       await chrome.tabs.update(tabId, { url });
       setResetAt(Date.now());
       return true;
@@ -1374,6 +1386,42 @@ function App() {
       return false;
     }
   }
+
+  /** The site's addresses this tab has opened, for clearing each one's storage. */
+  const tabOrigins = (): string[] => (site ? siteOrigins(site, [...new Set(log.filter((e) => e.k === 'page').map((e) => e.url))]) : []);
+
+  /** Start a QA run by hand: as a new visitor (the site cleared and the page opened again), or as the tab is. */
+  async function startQa(fresh: boolean): Promise<void> {
+    setShownRun(null);
+    if (!fresh) {
+      setQa({ since: Date.now(), skipped: [] });
+      return;
+    }
+    const ok = await newVisitor(tabOrigins(), () => setQa({ since: Date.now(), skipped: [] }));
+    if (!ok) setStatus('Couldn’t start as a new visitor: the page didn’t open again. Start as you are, or try again.');
+  }
+
+  /** Replay a saved run in a window of its own; it is saved as the site's next run. */
+  function startReplay(run: QaRun, steps: PlanStep[], fresh: boolean): void {
+    if (!site || windowId === null || runner.busy) return;
+    const swaps = (run.journey ?? []).filter((s) => s.kind === 'page' && s.pageKind === 'product').map((s) => ({ url: s.url, category: s.category, pattern: s.pattern }));
+    void runner.start({
+      site,
+      run,
+      steps,
+      newVisitor: fresh,
+      origins: siteOrigins(site, originsOf(steps, tab?.url ? [tab.url] : [])),
+      fromWindowId: windowId,
+      panelWidth: window.innerWidth,
+      version: VERSION,
+      swaps,
+    });
+  }
+
+  // When a replay ends, QA shows the run it was saved as.
+  useEffect(() => {
+    if (replay?.phase === 'done' && replay.runId) setShownRun(replay.runId);
+  }, [replay?.phase, replay?.runId]);
 
   /** Open the first of the files picked or dropped: a HAR, or a log the Atomiser saved. */
   async function openFiles(files: File[]): Promise<void> {
@@ -1555,6 +1603,7 @@ function App() {
               onNavigate={setPage}
               qa={qaRun ? { done: qaRun.done, total: qaRun.total } : null}
               share={share}
+              visitor={site && <NewVisitor site={site} tabId={tab.tabId} log={log} resetAt={resetAt} busy={replaying || !!resetting} onNewVisitor={() => newVisitor(tabOrigins())} />}
             >
               {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={(v) => void showVisit(v)} />}
             </DashboardPage>
@@ -1569,10 +1618,9 @@ function App() {
               triage={triage}
               onTriage={site ? (key, e) => void setTriage(site, key, e) : null}
               site={site}
-              onStart={() => {
-                setShownRun(null);
-                setQa({ since: Date.now(), skipped: [] });
-              }}
+              onStart={(fresh) => void startQa(fresh)}
+              onReplay={site ? startReplay : null}
+              replay={replay}
               onStop={() => void endRun()}
               onSkip={(id, skip) => qa && setQa({ ...qa, skipped: skip ? [...new Set([...qa.skipped, id])] : qa.skipped.filter((x) => x !== id) })}
               onOpenRun={setShownRun}
@@ -1591,21 +1639,6 @@ function App() {
           {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} tabId={tab.tabId} />}
           {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
           {page === 'errors' && <ErrorsPage r={reports.errors} />}
-          {page === 'recheck' && site && (
-            <RecheckPage
-              site={site}
-              tabId={tab.tabId}
-              tabUrl={tab.url}
-              windowId={windowId}
-              log={log}
-              runs={runs}
-              live={live}
-              liveGood={good}
-              now={now}
-              onNewVisitor={newVisitor}
-              resetAt={resetAt}
-            />
-          )}
           {page === 'log' && (
             <>
               <PageHeader title="Log" where={site ? `${site} · ${NAME} ${VERSION}` : null}>

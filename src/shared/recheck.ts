@@ -1,8 +1,6 @@
-// Re-check: what the extension records as the TAM browses a site, the replay runs it makes from
-// that, and where each is kept. Types and small URL helpers, shared by the background, the panel,
-// the page bridge and the tests. Nothing here reads the page or the network.
-
-import type { CheckStatus } from '../checks/types.ts';
+// Replaying a Go-live QA run: the pages and clicks a run's journey is made of, the steps a replay
+// repeats, the site's test login and where each is kept. Types and small URL helpers, shared by the
+// background, the panel, the page bridge and the tests. Nothing here reads the page or the network.
 
 /** The kinds of page a replay set keeps several of. Home, category, product and cart follow DY's page type. */
 export type PageKind = 'home' | 'category' | 'product' | 'search' | 'cart' | 'other' | 'account';
@@ -61,8 +59,9 @@ export interface RecPage {
   drop?: boolean;
 }
 
-/** consent: accept the cookie banner. cart: Add to Cart. click: another click DY answered. order and signup are never run. */
-export type ActionKind = 'consent' | 'cart' | 'click' | 'login' | 'order' | 'signup';
+/** consent: accept the cookie banner. cart: Add to Cart. click: another click DY answered, or a click on
+ * content Choose picked. optout: withdraw consent. order and signup are never run. */
+export type ActionKind = 'consent' | 'cart' | 'click' | 'login' | 'optout' | 'order' | 'signup';
 
 /** Something the TAM did that DY answered within 2 seconds, with the choices made just before it. */
 export interface RecAction {
@@ -90,18 +89,8 @@ export interface RecAction {
   learned?: number;
 }
 
-export interface Recording {
-  site: string;
-  since: number;
-  updated: number;
-  /** The TAM paused recording on this site. */
-  paused?: boolean;
-  pages: RecPage[];
-  actions: RecAction[];
-}
-
-export const MAX_PAGES = 400;
-export const MAX_ACTIONS = 60;
+/** A replay repeats at most this many steps of a journey. */
+export const MAX_STEPS = 40;
 
 /** A test login for one site: test accounts only. Kept in this browser alone, never synced or exported. */
 export interface TestLogin {
@@ -110,104 +99,24 @@ export interface TestLogin {
   saved: number;
 }
 
-export type RunMode = 'quick' | 'full';
+// ---- Replay steps ----------------------------------------------------------------------------------
 
-// ---- Runs and their shapes ------------------------------------------------------------------------
+/** page: open it. consent: accept the banner. cart, click: repeat a click. login: the test login.
+ * optout: withdraw consent, as the run did. order: hand the test order to the TAM (never run). */
+export type StepKind = 'page' | 'consent' | 'cart' | 'click' | 'login' | 'optout' | 'order';
 
-export type Area = 'Setup' | 'Context' | 'Events' | 'API calls' | 'Identity' | 'Errors';
-
-/** A check's result as a run keeps it: enough to say what changed, nothing more. */
-export interface CheckMark {
-  s: CheckStatus;
-  label: string;
-  detail: string;
-  area: Area;
-}
-
-/** One DY event as a run keeps it: how often, the type of each property (never the values), and its checks. */
-export interface EventShape {
-  name: string;
-  count: number;
-  /** Property → its type in words: number, text, true or false, a list, an object, empty. */
-  props: Record<string, string>;
-  checks: Record<string, CheckMark>;
-}
-
-/** What DY did on one step of a run, as shapes rather than values. */
-export interface Shape {
-  /** DY's page type and how its data looked: 1 item, 3 items, empty, no data. Null when no page view. */
-  ctx: { type: string | null; data: string } | null;
-  /** uia page views on the load. */
-  views: number;
-  events: Record<string, EventShape>;
-  /** Choose selector name → whether it decided. */
-  chooses: Record<string, 'decided' | 'no-decision'>;
-  /** Selector name → the variation IDs served, to tell variations apart (never counted as a change). */
-  variations: Record<string, string>;
-  checks: Record<string, CheckMark>;
-}
-
-export type StepKind = 'page' | 'consent' | 'cart' | 'click' | 'login';
-
-export interface StepResult {
-  key: string;
-  kind: StepKind;
-  label: string;
-  pageKind: PageKind;
-  url: string;
-  /** done; learned: the TAM's click showed the run a new button; swapped: another product stood in. */
-  status: 'done' | 'learned' | 'swapped' | 'skipped' | 'failed';
-  note?: string;
-  from: number;
-  to: number;
-  /** URL pattern of the page, for saying where a change happened. */
-  pattern: string;
-  shape?: Shape;
-  /** Action steps: whether DY answered the action. */
-  answered?: boolean;
-}
-
-export interface RunRecord {
-  id: string;
-  site: string;
-  mode: RunMode;
-  started: number;
-  ended: number;
-  /** Every step ran (some may have been skipped by the TAM): such a run can be the good run. */
-  complete: boolean;
-  newVisitor: boolean;
-  version: string;
-  steps: StepResult[];
-  /** Checks across the whole run: Sync Cart on every load, currency, identity and consent. */
-  visit: Record<string, CheckMark>;
-  /** How many times the run paused for the TAM, and why, in words. */
-  pauses: string[];
-  /** Anything else to know about the run, such as an old _dyid sent after the reset. */
-  notes?: string[];
-  /** Every Choose came back NO_DECISION: the visitor may be in DY's global control group. */
-  allNoDecision: boolean;
-  chooses: number;
-}
-
-/** Runs kept for a site: the newest first, and the good run of each mode by ID. */
-export interface SiteRuns {
-  runs: RunRecord[];
-  good: Partial<Record<RunMode, string>>;
-}
-
-export const MAX_RUNS = 6;
+/** How a replay step went. learned: the TAM's click showed the replay a new button; swapped: another product stood in. */
+export type StepStatus = 'done' | 'learned' | 'swapped' | 'skipped' | 'failed';
 
 // ---- Storage keys ------------------------------------------------------------------------------------
 
-/** chrome.storage.local: what was recorded on a site. */
-export const recKey = (site: string): string => `rec:${site}`;
+/** chrome.storage.local, before 0.7.8: Re-check's recording and runs. Removed on update. */
+export const OLD_KEY = /^(rec|runs):/;
 /** chrome.storage.local: the site's test login. Never synced or exported. */
 export const loginKey = (site: string): string => `login:${site}`;
-/** chrome.storage.local: the site's runs and its good runs. */
-export const runsKey = (site: string): string => `runs:${site}`;
-/** chrome.storage.session: tabs a run opened, which are never recorded. */
+/** chrome.storage.session: tabs a replay opened, which never make visits of their own. */
 export const RUN_TABS_KEY = 'runTabs';
-/** chrome.storage.session: the run in progress, for every panel to show. */
+/** chrome.storage.session: the replay in progress, for every panel to show. */
 export const RUN_STATE_KEY = 'run';
 
 // ---- Addresses -----------------------------------------------------------------------------------------

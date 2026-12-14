@@ -94,6 +94,8 @@ export function DashboardPage(props: {
   share: (() => FixList) | null;
   /** Shown above the foot: the site's earlier visits, while following the tab. */
   children?: ComponentChildren;
+  /** New visitor, on its own (from 0.7.8): in the header, while following the tab. */
+  visitor?: ComponentChildren;
 }) {
   const { d, now } = props;
   const mask = useMask();
@@ -120,6 +122,7 @@ export function DashboardPage(props: {
           )}
           <MaskButton on={props.masked} onToggle={props.onMask} />
         </div>
+        {props.visitor && <div class="dash-visitor">{props.visitor}</div>}
         <div class="facts">
           {d.sectionId ? (
             <a class="dsi-fact fact-link fact-id" href={adminUrl(d.sectionId)} target="_blank" rel="noreferrer" aria-label={`Open section ${d.sectionId} in DY's admin`}>

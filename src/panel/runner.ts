@@ -1,81 +1,86 @@
-// A re-check run, driven from the panel that started it. It opens its own window, starts as a new
-// visitor unless the TAM said otherwise, and goes through the replay set: it opens each page and
-// waits for DY to settle, accepts the cookie banner, repeats recorded actions with the choices
-// before them, and signs in with the site's test login. It pauses and asks the TAM to click when a
-// button is missing or a scripted click is ignored, hands over at a bot check, and swaps a sold-out
-// product for another in its category. It never places an order. Then it keeps each step's shape
-// for the comparison with the good run.
+// Replaying a saved Go-live QA run, driven from the panel that started it. It opens its own
+// window, starts as a new visitor unless the TAM said otherwise, and repeats the run's journey in
+// order: it opens each page and waits for DY to settle, accepts the cookie banner, repeats the
+// clicks DY answered with the choices before them, signs in with the site's test login and
+// withdraws consent as the run did. It pauses and asks the TAM to click when a button is missing or
+// a scripted click is ignored, hands over at a bot check, and swaps a sold-out product for another
+// in its category. It never opens checkout or places an order: at the test order it hands over to
+// the TAM. Then the replay is saved as the site's next QA run, so the re-test compare fills in.
 
-import { shapeRun, type StepWindow } from '../checks/recheck.ts';
+import { qaReport, type QaStepId } from '../checks/qa.ts';
+import { previousRun, qaRunsKey, type QaRun } from '../checks/qa-runs.ts';
+import { reportsOf } from '../checks/findings.ts';
 import { targetOfClick, type PlanStep } from '../checks/recording.ts';
 import { dpxEvent, isDpx } from '../checks/signals.ts';
 import { dataOf } from '../checks/types.ts';
-import { logKey, type LogEntry, type NoteEntry } from '../shared/log.ts';
-import type { ActResult, LoginResult, ProbeResult, RecEdit, RunControl, ToBackground, ToBridge, UserClick } from '../shared/messages.ts';
-import {
-  loginKey,
-  MAX_RUNS,
-  pageKey,
-  pathText,
-  RUN_STATE_KEY,
-  runsKey,
-  targetText,
-  type Recording,
-  type RunMode,
-  type RunRecord,
-  type SiteRuns,
-  type StepKind,
-  type StepResult,
-  type Target,
-  type TestLogin,
-} from '../shared/recheck.ts';
-import { clearPageStorage, clearSite, storeOfWindow } from './reset.ts';
+import { engagementItems } from '../shared/api.ts';
+import { alignNotes, logKey, type LogEntry, type NoteEntry } from '../shared/log.ts';
+import type { ActResult, LoginResult, ProbeResult, RunControl, ToBackground, ToBridge, UserClick } from '../shared/messages.ts';
+import { loginKey, pageKey, pathText, RUN_STATE_KEY, targetText, type StepKind, type StepStatus, type Target, type TestLogin } from '../shared/recheck.ts';
 import { hostOf, hostOnSite } from '../shared/site.ts';
+import { logMarkOf, readLogMarks } from './log-marks.ts';
+import { saveRun } from './qa-store.ts';
+import { clearPageStorage, clearSite, storeOfWindow } from './reset.ts';
 
-export type RunPhase = 'running' | 'paused' | 'comparing' | 'done';
+export type RunPhase = 'running' | 'paused' | 'saving' | 'done';
 
 export interface Pause {
-  reason: 'missing' | 'ignored' | 'captcha' | 'login' | 'consent' | 'choice';
+  reason: 'missing' | 'ignored' | 'captcha' | 'login' | 'consent' | 'choice' | 'order' | 'optout';
   /** What the TAM should do, in a sentence. */
   text: string;
   since: number;
 }
 
-/** What every panel shows of the run, kept in session storage while it goes. */
+/** What every panel shows of the replay, kept in session storage while it goes. */
 export interface RunState {
   phase: RunPhase;
   site: string;
-  mode: RunMode;
+  /** The saved run being replayed: its ID and start. */
+  replayOf: string;
+  replayOfSince: number;
+  newVisitor: boolean;
   total: number;
   index: number;
   label: string;
+  kind: StepKind | null;
   path: string;
-  /** What the run is waiting for, in a few words. */
+  /** What the replay is waiting for, in a few words. */
   wait: string;
   pause: Pause | null;
   tabId: number | null;
   windowId: number | null;
   started: number;
+  /** QA steps left out: the test order when the TAM skipped it. */
+  skipped: QaStepId[];
+  /** The run it was saved as, once it ended. */
   runId: string | null;
-  /** How it ended, when it didn't end on its own. */
+  /** How it ended, when it didn't end on its own, or anything else to know. */
   message: string | null;
-  /** The runner's panel is alive: others treat a state not refreshed in a while as over. */
+  /** The replay's panel is alive: others treat a state not refreshed in a while as over. */
   at: number;
 }
 
 export interface RunOptions {
   site: string;
-  mode: RunMode;
+  /** The saved run to replay, and the steps of its journey the TAM kept. */
+  run: QaRun;
   steps: PlanStep[];
   newVisitor: boolean;
   /** Addresses on the site, so the reset clears storage on each of them. */
   origins: string[];
-  /** The window the panel is in: the run's window opens beside its side panel. */
+  /** The window the panel is in: the replay's window opens beside its side panel. */
   fromWindowId: number;
   panelWidth: number;
   version: string;
   /** Product pages to swap in when one is sold out, by category. */
   swaps: Array<{ url: string; category: string | null; pattern: string }>;
+}
+
+interface StepResult {
+  status: StepStatus;
+  note?: string;
+  answered?: boolean;
+  pause?: string;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -92,6 +97,10 @@ const SIGNAL_MS = 4000;
 const USER_SIGNAL_MS = 8000;
 const BANNER_WAIT_MS = 6000;
 const LOGIN_MS = 12_000;
+/** A click on content Choose picked: the page it opens, or its Engagement call, this soon. */
+const ENGAGE_MS = 5000;
+/** Engagements of these types report a click. */
+const CLICK_TYPES = new Set(['CLICK', 'SLOT_CLICK']);
 
 class Stopped extends Error {}
 
@@ -102,6 +111,8 @@ export class Runner {
   private log: LogEntry[] = [];
   private tabGone = false;
   private beat: ReturnType<typeof setInterval> | undefined;
+  /** The journey as replayed: buttons learned from the TAM's clicks replace the old ones. */
+  private journey: PlanStep[] = [];
 
   constructor() {
     chrome.runtime.onMessage.addListener((msg: RunControl) => {
@@ -161,36 +172,42 @@ export class Runner {
     this.flags = { stop: false, skip: false, cont: false };
     this.log = [];
     this.tabGone = false;
+    this.journey = opts.steps.map((s) => ({ ...s }));
     const started = Date.now();
     this.state = {
       phase: 'running',
       site: opts.site,
-      mode: opts.mode,
+      replayOf: opts.run.id,
+      replayOfSince: opts.run.since,
+      newVisitor: opts.newVisitor,
       total: opts.steps.length,
       index: 0,
       label: 'Starting',
+      kind: null,
       path: '',
-      wait: opts.newVisitor ? 'Clearing this site’s cookies and storage' : 'Opening the run’s window',
+      wait: opts.newVisitor ? 'Clearing this site’s cookies and storage' : 'Opening the replay’s window',
       pause: null,
       tabId: null,
       windowId: null,
       started,
+      skipped: [],
       runId: null,
       message: null,
       at: started,
     };
     this.set({});
     this.beat = setInterval(() => this.set({}), 3000);
-    const results: StepResult[] = [];
-    const pauses: string[] = [];
+    let done = 0;
     let message: string | null = null;
+    const pauses: string[] = [];
+    const problems: string[] = [];
     const onRemoved = (tabId: number) => {
       if (tabId === this.state?.tabId) this.tabGone = true;
     };
     chrome.tabs.onRemoved.addListener(onRemoved);
     try {
       const from = await chrome.windows.get(opts.fromWindowId, { populate: true }).catch(() => null);
-      // Started from an incognito window, the run is incognito too, with that window's cookies.
+      // Started from an incognito window, the replay is incognito too, with that window's cookies.
       const incognito = !!from?.incognito;
       if (opts.newVisitor) {
         const store = await storeOfWindow(opts.fromWindowId);
@@ -205,22 +222,23 @@ export class Runner {
       }
       const win = await chrome.windows.create({ url: 'about:blank', focused: true, type: 'normal', incognito, ...placeBeside(from, opts.panelWidth) });
       const tabId = win?.tabs?.[0]?.id ?? null;
-      if (tabId === null || !win) throw new Error('Chrome didn’t open the run’s window');
-      // Marked before its first page, so the run's own browsing is never recorded.
+      if (tabId === null || !win) throw new Error('Chrome didn’t open the replay’s window');
+      // Marked before its first page: the replay keeps its own run, so the tab makes no visit.
       await this.send({ type: 'run-tab', tabId, on: true });
-      this.set({ tabId, windowId: win.id ?? null });
+      this.set({ tabId, windowId: win.id ?? null, started: Date.now() });
       const used = new Set<string>();
-      for (let i = 0; i < opts.steps.length; i++) {
+      for (let i = 0; i < this.journey.length; i++) {
         this.check();
-        const step = opts.steps[i];
+        const step = this.journey[i];
         this.flags.skip = false;
-        this.set({ index: i, label: step.label, path: pathText(step.url), wait: '' });
-        const t0 = Date.now();
-        let r: Partial<StepResult> & { pause?: string };
+        this.set({ index: i, label: step.label, kind: step.kind, path: pathText(step.url), wait: '' });
+        let r: StepResult;
         try {
           if (step.kind === 'page') r = await this.page(step.url);
           else if (step.kind === 'consent') r = await this.consent(step);
           else if (step.kind === 'login') r = await this.login(step);
+          else if (step.kind === 'order') r = await this.order();
+          else if (step.kind === 'optout') r = await this.optout(step);
           else r = await this.action(step, opts.swaps, used);
         } catch (e) {
           if (e instanceof Stopped) throw e;
@@ -228,67 +246,65 @@ export class Runner {
         }
         used.add(pageKey(step.url));
         if (r.pause) pauses.push(r.pause);
-        results.push({
-          key: step.key,
-          kind: step.kind,
-          label: step.label,
-          pageKind: step.pageKind,
-          url: step.url,
-          pattern: step.pattern,
-          status: r.status ?? 'done',
-          ...(r.note ? { note: r.note } : {}),
-          ...(r.answered !== undefined ? { answered: r.answered } : {}),
-          from: t0,
-          to: Date.now(),
-        });
+        if (r.status === 'failed' || (r.status === 'skipped' && r.note && step.kind !== 'order')) problems.push(`${step.label}: ${r.note ?? 'failed'}`);
+        done++;
       }
     } catch (e) {
-      message = e instanceof Stopped ? (this.tabGone ? 'Stopped: the run’s window was closed.' : 'Stopped before the end.') : `Stopped: ${e instanceof Error ? e.message : String(e)}`;
+      message = e instanceof Stopped ? (this.tabGone ? 'Stopped: the replay’s window was closed.' : 'Stopped before the end.') : `Stopped: ${e instanceof Error ? e.message : String(e)}`;
     } finally {
       chrome.tabs.onRemoved.removeListener(onRemoved);
     }
     const tabId = this.state.tabId;
     if (tabId !== null) await this.send({ type: 'run-pause', tabId, text: null });
-    this.set({ phase: 'comparing', pause: null, label: 'Comparing with the good run', path: '', wait: '' });
+    this.set({ phase: 'saving', pause: null, label: 'Saving the replay as a run', path: '', wait: '' });
     let runId: string | null = null;
     try {
       await sleep(this.tabGone ? 0 : 800);
-      const log = await this.readLog();
-      // Let the panel draw "Comparing" before the work, which holds the page for a moment.
+      const raw = await this.readLog();
+      // Let the panel draw "Saving" before the work, which holds the page for a moment.
       await sleep(50);
-      const windows: StepWindow[] = results.map((r) => ({ key: r.key, kind: r.kind, from: r.from, to: r.to }));
-      const shaped = shapeRun(log, windows);
-      for (const r of results) {
-        const shape = shaped.shapes.get(r.key);
-        if (shape) r.shape = shape;
-      }
-      // A new visitor sends no _dyid with its first page. A tab still open on the site can write the old one back.
+      const since = this.state.started;
+      const log = alignNotes(raw).filter((e) => e.t >= since);
       const notes: string[] = [];
-      const first = log.find((e) => e.k === 'page' && !e.speculative && e.t >= started);
-      const oldId = opts.newVisitor && first?.k === 'page' && first.sentDyCookies.includes('_dyid');
-      if (oldId) notes.push('Not a new visitor after all: the first page sent a _dyid. Another tab on the site may have written it back after the reset, so close those tabs before the next run.');
-      const record: RunRecord = {
-        id: `${started.toString(36)}-${opts.mode}`,
-        site: opts.site,
-        mode: opts.mode,
-        started,
-        ended: Date.now(),
-        complete: !message && results.length === opts.steps.length,
-        newVisitor: opts.newVisitor && !oldId,
-        version: opts.version,
-        steps: results,
-        visit: shaped.visit,
-        pauses,
-        ...(notes.length ? { notes } : {}),
-        allNoDecision: shaped.allNoDecision,
-        chooses: shaped.chooses,
-      };
-      runId = record.id;
-      await saveRun(record);
-      // A run that went to the end closes its window; one that stopped stays open, to see where.
-      if (record.complete && this.state.windowId !== null) await chrome.windows.remove(this.state.windowId).catch(() => undefined);
+      // A new visitor sends no _dyid with its first page. A tab still open on the site can write the old one back.
+      const first = log.find((e) => e.k === 'page' && !e.speculative);
+      if (opts.newVisitor && first?.k === 'page' && first.sentDyCookies.includes('_dyid')) {
+        notes.push('Not a new visitor after all: the first page sent a _dyid. Another tab on the site may have written it back, so close those tabs before the next replay.');
+      }
+      if (log.some((e) => e.k === 'page' && !e.speculative)) {
+        const skipped = this.state.skipped;
+        const logMark = logMarkOf(reportsOf(log).api, readLogMarks());
+        const report = qaReport(log, since, skipped, logMark);
+        const key = qaRunsKey(opts.site);
+        const runs = ((await chrome.storage.local.get(key))[key] ?? []) as QaRun[];
+        const run = await saveRun({
+          site: opts.site,
+          log,
+          report,
+          skipped,
+          endedBy: 'replay',
+          version: opts.version,
+          before: previousRun(runs, since),
+          logMark,
+          journey: this.journey,
+          replay: {
+            of: opts.run.since,
+            steps: this.journey.length,
+            done,
+            newVisitor: opts.newVisitor && !notes.length,
+            pauses,
+            problems,
+            ...(message ? { stopped: message } : {}),
+          },
+        });
+        runId = run.id;
+      } else if (!message) message = 'Nothing loaded in the replay’s window, so nothing was saved.';
+      if (notes.length) message = [message, ...notes].filter(Boolean).join(' ');
+      // A replay that went to the end closes its window; one that stopped stays open, to see where.
+      const complete = done === this.journey.length && !this.flags.stop && !this.tabGone;
+      if (complete && runId && this.state.windowId !== null) await chrome.windows.remove(this.state.windowId).catch(() => undefined);
     } catch (e) {
-      message = `${message ?? ''} The run couldn’t be kept: ${e instanceof Error ? e.message : String(e)}`.trim();
+      message = `${message ?? ''} The replay couldn’t be kept: ${e instanceof Error ? e.message : String(e)}`.trim();
     }
     clearInterval(this.beat);
     this.set({ phase: 'done', runId, message, label: message ? 'Stopped' : 'Done', wait: '' });
@@ -297,7 +313,7 @@ export class Runner {
   // ---- Steps ---------------------------------------------------------------------------------
 
   /** Open a page and give DY time to finish: its page view, then quiet on DY's hosts. */
-  private async page(url: string): Promise<Partial<StepResult> & { pause?: string }> {
+  private async page(url: string): Promise<StepResult> {
     const tabId = this.state!.tabId!;
     const t0 = Date.now();
     this.set({ wait: 'Loading the page' });
@@ -307,7 +323,7 @@ export class Runner {
     await this.settle(loaded);
     const p = await this.probe(null);
     if (p?.captcha) {
-      const text = `${p.captcha.charAt(0).toUpperCase()}${p.captcha.slice(1)} is showing. Get past it in the run’s window: the run carries on by itself.`;
+      const text = `${p.captcha.charAt(0).toUpperCase()}${p.captcha.slice(1)} is showing. Get past it in the replay’s window: the run carries on by itself.`;
       const went = await this.pauseUntil('captcha', text, async () => !(await this.probe(null))?.captcha);
       if (!went) return { status: 'skipped', note: `Skipped at ${p.captcha}.`, pause: `Handed over at ${p.captcha}.` };
       await this.settle(Date.now());
@@ -368,6 +384,18 @@ export class Runner {
             (e.k === 'cookie-change' && !e.removed && e.cookie.name === '_dyid')),
       );
     }
+    if (signal === 'optout') {
+      return log.some(
+        (e) =>
+          e.t > t0 &&
+          ((e.k === 'note' && e.kind === 'consent-changed' && dataOf(dataOf(e.data).value).accepted === false) ||
+            (e.k === 'cookie-change' && e.removed && e.cookie.name === '_dyid_server')),
+      );
+    }
+    if (signal === 'engagement') {
+      return log.some((e) => e.t > t0 && ((e.k === 'page' && !e.speculative) || (e.k === 'dy' && e.kind === 'engagement-api' && engagementItems(e.body?.value).some((i) => CLICK_TYPES.has(i.type)))));
+    }
+    if (signal === 'order') return log.some((e) => e.t > t0 && isDpx(e) && dpxEvent(e).dyType === 'purchase-v1');
     if (signal === 'login' || signal === 'event:login-v1') {
       return log.some((e) => e.t > t0 && ((e.k === 'page' && !e.speculative) || (isDpx(e) && dpxEvent(e).dyType === 'login-v1')));
     }
@@ -414,7 +442,7 @@ export class Runner {
     return (c as (NoteEntry & { data: UserClick }) | undefined) ?? null;
   }
 
-  private async consent(step: PlanStep): Promise<Partial<StepResult> & { pause?: string }> {
+  private async consent(step: PlanStep): Promise<StepResult> {
     const target = step.action?.target ?? null;
     this.set({ wait: 'Looking for the cookie banner' });
     const until = Date.now() + BANNER_WAIT_MS;
@@ -435,17 +463,17 @@ export class Runner {
     const gone = r?.done && !(await this.probe(target))?.consent.found;
     if (gone) return { status: 'done', answered: false, note: 'The banner closed, but DY set no cookie and saw no consent change.' };
     const since = Date.now();
-    const went = await this.pauseUntil('consent', 'Accept the cookie banner in the run’s window. The run carries on after your click.', async () => !!this.clickSince(since) && (this.answered(this.log, since, 'consent') || !(await this.probe(target))?.consent.found));
+    const went = await this.pauseUntil('consent', 'Accept the cookie banner in the replay’s window. The run carries on after your click.', async () => !!this.clickSince(since) && (this.answered(this.log, since, 'consent') || !(await this.probe(target))?.consent.found));
     if (!went) return { status: 'skipped', note: 'The cookie banner wasn’t accepted.', pause: 'Paused at the cookie banner, and you skipped it.' };
     const click = this.clickSince(since);
-    if (click) await this.learn(step, targetOfClick(click.data));
+    if (click) this.learn(step, targetOfClick(click.data));
     return { status: 'learned', answered: this.answered(this.log, since, 'consent'), pause: `Paused at the cookie banner: you accepted it${click ? ` with ${quote(click.data.text || click.data.tag)}` : ''}, and the run learned the button.` };
   }
 
-  private async learn(step: PlanStep, target: Target): Promise<void> {
+  /** The TAM's click showed a new button: the saved journey keeps it for the next replay. */
+  private learn(step: PlanStep, target: Target): void {
     if (!step.action) return;
-    const edit: RecEdit = { action: step.action.key, learned: target };
-    await this.send({ type: 'rec-edit', site: this.state!.site, edit });
+    step.action = { ...step.action, target, learned: Date.now() };
   }
 
   private async onPage(url: string): Promise<void> {
@@ -456,7 +484,7 @@ export class Runner {
   }
 
   /** Add to Cart, or another recorded click: the choices before it, then it, then DY's answer. */
-  private async action(step: PlanStep, swaps: RunOptions['swaps'], used: Set<string>): Promise<Partial<StepResult> & { pause?: string }> {
+  private async action(step: PlanStep, swaps: RunOptions['swaps'], used: Set<string>): Promise<StepResult> {
     const a = step.action!;
     await this.onPage(step.url);
     const choose = async () => {
@@ -470,7 +498,7 @@ export class Runner {
     await choose();
     this.set({ wait: `Clicking ${quote(targetText(a.target))}` });
     let t0 = Date.now();
-    let r = await this.bridge<ActResult>({ type: 'rc-act', target: a.target });
+    let r = await this.bridge<ActResult>({ type: 'rc-act', target: a.target, asVisitor: true });
     let swapped: string | null = null;
     if (step.kind === 'cart' && (!r?.done && (r?.error === 'disabled' || r?.error === 'missing'))) {
       const p = await this.probe(null);
@@ -482,11 +510,19 @@ export class Runner {
         await this.onPage(other.url);
         await choose();
         t0 = Date.now();
-        r = await this.bridge<ActResult>({ type: 'rc-act', target: a.target });
+        r = await this.bridge<ActResult>({ type: 'rc-act', target: a.target, asVisitor: true });
       }
     }
     if (r?.error === 'order' || r?.error === 'payment') return { status: 'skipped', note: r.error === 'order' ? 'Not clicked: it would place an order.' : 'Not clicked: the page takes card details.' };
     const swapNote = swapped ? `${pathText(step.url)} was sold out, so ${swapped} stood in for the ${a.label}.` : undefined;
+    if (r?.done && a.signal === 'engagement') {
+      // The click opens a page, or reports itself: the QA step judges the Engagement call, so no pause here.
+      this.set({ wait: 'Waiting for the page the click opens' });
+      const moved = await this.waitAnswer(t0, 'engagement', ENGAGE_MS);
+      const loaded = moved ? await this.waitLoad(t0) : null;
+      if (loaded) await this.settle(loaded);
+      return { status: 'done', answered: moved };
+    }
     if (r?.done) {
       this.set({ wait: `Waiting for DY’s ${a.label} event` });
       if (await this.waitAnswer(t0, a.signal, SIGNAL_MS)) return { status: swapped ? 'swapped' : 'done', answered: true, ...(swapNote ? { note: swapNote } : {}) };
@@ -497,8 +533,8 @@ export class Runner {
     const tab = await chrome.tabs.get(this.state!.tabId!).catch(() => null);
     const where = tab?.url ? pathText(tab.url) : pathText(step.url);
     const text = r?.done
-      ? `The page ignored the scripted click on ${what}. Click it yourself in the run’s window: the run carries on after your click.`
-      : `Can’t find ${what} on this page${r?.error === 'several' ? ' (several match)' : ''}. Click it yourself in the run’s window: the run learns the new button and carries on.`;
+      ? `The page ignored the scripted click on ${what}. Click it yourself in the replay’s window: the run carries on after your click.`
+      : `Can’t find ${what} on this page${r?.error === 'several' ? ' (several match)' : ''}. Click it yourself in the replay’s window: the run learns the new button and carries on.`;
     const since = Date.now();
     let heard = false;
     const went = await this.pauseUntil(r?.done ? 'ignored' : 'missing', text, async () => {
@@ -511,7 +547,7 @@ export class Runner {
     const click = this.clickSince(since);
     heard ||= this.answered(await this.readLog(), since, a.signal);
     const learned = !!click && !r?.done;
-    if (click && learned) await this.learn(step, targetOfClick(click.data));
+    if (click && learned) this.learn(step, targetOfClick(click.data));
     const yours = click ? `You clicked ${quote(click.data.text || click.data.tag)}` : 'You carried on';
     return {
       status: learned ? 'learned' : 'done',
@@ -521,7 +557,51 @@ export class Runner {
     };
   }
 
-  private async login(step: PlanStep): Promise<Partial<StepResult> & { pause?: string }> {
+  /** The test order: never placed by the replay. The TAM places it in the replay's window, or skips it. */
+  private async order(): Promise<StepResult> {
+    const since = Date.now();
+    const went = await this.pauseUntil(
+      'order',
+      'The replay reached the test order and stopped, as it never places an order. Place the test order in the replay’s window yourself, then carry on. Or skip it, and Confirmation stays not re-tested.',
+      async () => this.answered(this.log, since, 'order'),
+    );
+    if (!went) {
+      this.set({ skipped: [...new Set([...(this.state?.skipped ?? []), 'confirmation' as QaStepId])] });
+      return { status: 'skipped', note: 'You skipped the test order.', pause: 'Handed you the test order, and you skipped it.' };
+    }
+    // Give the confirmation page time to send its purchase.
+    const loaded = await this.waitLoad(since);
+    if (loaded) await this.settle(loaded);
+    return { status: 'done', answered: this.answered(await this.readLog(), since, 'order'), pause: 'Handed you the test order, and you placed it.' };
+  }
+
+  /** Withdraw consent as the run did: the clicks on the way (Cookie settings, say), then the one that opted out. */
+  private async optout(step: PlanStep): Promise<StepResult> {
+    const a = step.action;
+    await this.onPage(step.url);
+    const t0 = Date.now();
+    let r: ActResult | null = null;
+    if (a) {
+      for (const b of a.before) {
+        this.check();
+        this.set({ wait: `Clicking ${quote(targetText(b))}` });
+        await this.bridge<ActResult>({ type: 'rc-act', target: b });
+        await sleep(800);
+      }
+      this.set({ wait: `Clicking ${quote(targetText(a.target))}` });
+      r = await this.bridge<ActResult>({ type: 'rc-act', target: a.target, asVisitor: true });
+      this.set({ wait: 'Waiting for DY to hear consent withdrawn' });
+      if (r?.done && (await this.waitAnswer(t0, 'optout', SIGNAL_MS))) return { status: 'done', answered: true };
+    }
+    const since = Date.now();
+    const went = await this.pauseUntil('optout', 'Withdraw consent yourself in the replay’s window (the cookie settings, then reject). The replay carries on once DY hears it.', async () => this.answered(this.log, since, 'optout'));
+    if (!went) return { status: 'skipped', note: 'Consent wasn’t withdrawn.', pause: 'Paused at the opt-out, and you skipped it.' };
+    const click = this.clickSince(since);
+    if (click && a) this.learn(step, targetOfClick(click.data));
+    return { status: click && a ? 'learned' : 'done', answered: true, pause: 'Paused at the opt-out: you withdrew consent yourself.' };
+  }
+
+  private async login(step: PlanStep): Promise<StepResult> {
     const a = step.action!;
     const creds = ((await chrome.storage.local.get(loginKey(this.state!.site)))[loginKey(this.state!.site)] ?? null) as TestLogin | null;
     if (!creds?.user || !creds.password) return { status: 'skipped', note: 'No test login saved for this site.' };
@@ -533,7 +613,7 @@ export class Runner {
     }
     this.set({ wait: 'Signing in with the test login' });
     const t0 = Date.now();
-    const r = a.login ? await this.bridge<LoginResult>({ type: 'rc-login', login: a.login, user: creds.user, password: creds.password }) : null;
+    const r = a.login ? await this.bridge<LoginResult>({ type: 'rc-login', login: a.login, user: creds.user, password: creds.password, asVisitor: true }) : null;
     if (r?.submitted && (await this.waitAnswer(t0, 'login', LOGIN_MS))) {
       const loaded = await this.waitLoad(t0);
       if (loaded) await this.settle(loaded);
@@ -542,7 +622,7 @@ export class Runner {
     const since = Date.now();
     const went = await this.pauseUntil(
       'login',
-      `Sign in yourself in the run’s window${r?.error ? ` (the run couldn’t: ${r.error})` : ''}. The run carries on once the next page loads.`,
+      `Sign in yourself in the replay’s window${r?.error ? ` (the run couldn’t: ${r.error})` : ''}. The run carries on once the next page loads.`,
       async () => this.answered(await this.readLog(), since, 'login'),
     );
     if (!went) return { status: 'skipped', note: 'The test login didn’t go through.', pause: 'Paused at the sign-in, and you skipped it.' };
@@ -552,7 +632,7 @@ export class Runner {
   }
 }
 
-/** The run's window, to the left of the panel's window's side panel, so both stay on screen. */
+/** The replay's window, to the left of the panel's window's side panel, so both stay on screen. */
 export function placeBeside(from: chrome.windows.Window | null, panelWidth: number): chrome.windows.CreateData {
   if (!from || from.left === undefined || from.top === undefined || !from.width || !from.height) return { width: 1200, height: 860 };
   const width = from.width - panelWidth - 24;
@@ -560,32 +640,13 @@ export function placeBeside(from: chrome.windows.Window | null, panelWidth: numb
   return { left: from.left + 40, top: from.top + 40, width: Math.max(800, from.width - 80), height: Math.max(600, from.height - 80) };
 }
 
-/** Keep a run: the newest few, every good run, and the first complete run of a mode as its good run. */
-export async function saveRun(record: RunRecord): Promise<void> {
-  const key = runsKey(record.site);
-  const runs = (((await chrome.storage.local.get(key))[key] ?? null) as SiteRuns | null) ?? { runs: [], good: {} };
-  runs.runs = [record, ...runs.runs.filter((r) => r.id !== record.id)];
-  if (!runs.good[record.mode] && record.complete) runs.good[record.mode] = record.id;
-  const good = new Set(Object.values(runs.good));
-  const others = runs.runs.filter((r) => !good.has(r.id));
-  const keep = new Set([...good, ...others.slice(0, Math.max(1, MAX_RUNS - good.size)).map((r) => r.id)]);
-  runs.runs = runs.runs.filter((r) => keep.has(r.id));
-  await chrome.storage.local.set({ [key]: runs });
-}
 
-export async function markGood(site: string, id: string): Promise<void> {
-  const key = runsKey(site);
-  const runs = ((await chrome.storage.local.get(key))[key] ?? null) as SiteRuns | null;
-  const run = runs?.runs.find((r) => r.id === id);
-  if (!runs || !run) return;
-  runs.good[run.mode] = id;
-  await chrome.storage.local.set({ [key]: runs });
-}
+export const runner = new Runner();
 
-/** Every address the site's recording opened, for the reset to clear each origin's storage. */
-export function originsOf(rec: Recording | null, extra: string[] = []): string[] {
+/** Every address the run's journey opened, for the reset to clear each origin's storage. */
+export function originsOf(steps: Array<{ url: string }>, extra: string[] = []): string[] {
   const out = new Set<string>();
-  for (const url of [...(rec?.pages.map((p) => p.url) ?? []), ...extra]) {
+  for (const url of [...steps.map((p) => p.url), ...extra]) {
     try {
       out.add(new URL(url).origin);
     } catch {
@@ -594,8 +655,3 @@ export function originsOf(rec: Recording | null, extra: string[] = []): string[]
   }
   return [...out];
 }
-
-export const runner = new Runner();
-
-/** The step kinds a run reports, in words for the panel. */
-export const STEP_WORD: Record<StepKind, string> = { page: 'Page', consent: 'Cookie banner', cart: 'Add to Cart', click: 'Click', login: 'Test login' };

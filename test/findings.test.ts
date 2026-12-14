@@ -8,7 +8,7 @@ import { ADD, journey, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
 
 const upTo = (ms: number) => journey().filter((e) => e.t < T0 + ms);
 const findings = (log: LogEntry[]) => findingsOf(reportsOf(log));
-const NONE = { setup: 0, context: 0, events: 0, api: 0, identity: 0, errors: 0, recheck: 0 };
+const NONE = { setup: 0, context: 0, events: 0, api: 0, identity: 0, errors: 0 };
 
 const wrongSku = (): LogEntry[] => [...upTo(2 * MINUTE), ...shopLoad(2 * MINUTE, '/p/sku-1', { type: 'PRODUCT', data: ['SKU-1'] }, [
   SYNC([]),

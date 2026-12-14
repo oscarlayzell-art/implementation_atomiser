@@ -1,17 +1,16 @@
-// Recording as the TAM browses: each page on the site with what DY did there on its own, and each
-// click or choice DY answered within 2 seconds, with the choices just before it (such as a size).
-// Nothing typed is kept: a search is kept as its results page's address, a sign-in as the fields
-// to fill. Then the replay set: several pages of each type, most varied first, covering every DY
-// signal seen, in an order where what a step needs runs first.
+// A Go-live QA run's journey, for replaying it: each page on the site with what DY did there on its
+// own, and each click DY answered within 2 seconds (or a click on content Choose picked), with the
+// choices just before it (such as a size). Nothing typed is kept: a search is kept as its results
+// page's address, a sign-in as the fields to fill. The journey keeps the order the TAM went in;
+// the test order is handed back to the TAM, never run.
 
 import { chooseRequest, engagementItems } from '../shared/api.ts';
+import { apiReport } from './api.ts';
 import { alignNotes, groupByPage, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import type { UserClick } from '../shared/messages.ts';
 import {
   KIND_LABEL,
-  MAX_ACTIONS,
-  MAX_PAGES,
-  PAGE_KINDS,
+  MAX_STEPS,
   cleanUrl,
   neverReason,
   pageKey,
@@ -25,8 +24,6 @@ import {
   type PageKind,
   type RecAction,
   type RecPage,
-  type Recording,
-  type RunMode,
   type StepKind,
   type Target,
 } from '../shared/recheck.ts';
@@ -40,6 +37,8 @@ export const ACTION_MS = 2000;
 export const CHOICE_MS = 60_000;
 /** A move to a new address on a single-page site is a new page when DY counts a page view this soon. */
 const ROUTE_VIEW_MS = 3000;
+/** Clicks this long before withdrawing consent count as the way there (Cookie settings, say). */
+const OPTOUT_MS = 20_000;
 /** A sign-in counts as answered when DY hears of it this soon. */
 const LOGIN_MS = 10_000;
 
@@ -139,13 +138,13 @@ function sameTarget(a: Target, b: Target): boolean {
 }
 
 /** The choices made just before an action, last three, a target chosen twice counted once. */
-function choicesBefore(seg: Segment, from: number, to: number, actionTimes: Set<number>): Target[] {
+function choicesBefore(seg: Segment, from: number, to: number, actionTimes: Set<number>, anyClick = false): Target[] {
   const out: Target[] = [];
   for (const n of seg.entries.filter((e): e is NoteEntry => e.k === 'note' && (e.kind === 'user-click' || e.kind === 'user-choice')).sort(byT)) {
     if (n.t < from || n.t >= to || actionTimes.has(n.t)) continue;
     let t: Target | null = null;
     if (n.kind === 'user-choice') t = (dataOf(n.data).target as Target | undefined) ?? null;
-    else if (choiceLike(n.data as UserClick)) t = targetOfClick(n.data as UserClick);
+    else if (anyClick || choiceLike(n.data as UserClick)) t = targetOfClick(n.data as UserClick);
     if (!t) continue;
     const i = out.findIndex((x) => sameTarget(x, t!));
     if (i >= 0) out.splice(i, 1);
@@ -175,10 +174,15 @@ export function recordingOf(log: LogEntry[], site: string): Found {
   const consentNotes = aligned.filter(isNote('consent-changed')).sort(byT);
   const dyidSets = aligned.filter((e) => e.k === 'cookie-change' && !e.removed && e.cookie.name === '_dyid').sort(byT);
   const firstDyid = aligned.find((e) => (e.k === 'cookies' && e.cookies.some((c) => c.name === '_dyid')) || (e.k === 'page' && e.sentDyCookies.includes('_dyid')));
-  const consented = (t: number) =>
-    consentNotes.some((n) => n.t > t && n.t - t <= ACTION_MS && dataOf(dataOf(n.data).value).accepted === true) ||
-    (dyidSets.some((e) => e.t > t && e.t - t <= ACTION_MS) && !(firstDyid && firstDyid.t < t) && !dyidSets.some((e) => e.t <= t));
+  // A consent change answers the last click before it, as an event does.
+  const consented = (t: number, next = Infinity) =>
+    consentNotes.some((n) => n.t > t && n.t - t <= ACTION_MS && n.t <= next && dataOf(dataOf(n.data).value).accepted === true) ||
+    (dyidSets.some((e) => e.t > t && e.t - t <= ACTION_MS && e.t <= next) && !(firstDyid && firstDyid.t < t) && !dyidSets.some((e) => e.t <= t));
   const loginEvents = aligned.filter(isDpx).filter((e) => ['login-v1', 'signup-v1'].includes(dpxEvent(e).dyType ?? ''));
+  // Withdrawing consent: the click that set DY's consent to false.
+  const optedOut = (t: number, next = Infinity) => consentNotes.some((n) => n.t > t && n.t - t <= ACTION_MS && n.t <= next && dataOf(dataOf(n.data).value).accepted === false);
+  // Clicks on content Choose picked, as the API page finds them: the QA run's API engagement step.
+  const picked = new Set(apiReport(aligned).clicks.map((c) => c.t));
 
   let prev: Segment | null = null;
   for (const g of groups) {
@@ -231,18 +235,22 @@ export function recordingOf(log: LogEntry[], site: string): Found {
       else if (has('add-to-cart-v1')) [kind, signal, label] = ['cart', 'event:add-to-cart-v1', 'Add to Cart'];
       else if (has('newsletter-subscription-v1')) [kind, signal, label] = ['signup', 'event:newsletter-subscription-v1', 'Newsletter signup'];
       else if (has('login-v1') || has('signup-v1') || has('keyword-search-v1')) return;
-      else if (consented(c.t)) [kind, signal, label] = ['consent', 'consent', 'Accept the cookie banner'];
+      else if (consented(c.t, next)) [kind, signal, label] = ['consent', 'consent', 'Accept the cookie banner'];
+      else if (optedOut(c.t, next)) [kind, signal, label] = ['optout', 'optout', 'Withdraw consent'];
       else if (answers.length) [kind, signal, label] = ['click', `event:${answers[0].dyType ?? answers[0].name}`, answers[0].name];
+      else if (picked.has(c.t)) [kind, signal, label] = ['click', 'engagement', 'Click on content Choose picked'];
       if (!kind) return;
       const data = c.data as UserClick;
       const target = targetOfClick(data);
       const lastAction = Math.max(-Infinity, ...[...actionTimes].filter((t) => t >= seg.t0 && t < c.t));
-      const before = kind === 'cart' || kind === 'click' ? choicesBefore(seg, Math.max(seg.t0, c.t - CHOICE_MS, lastAction), c.t, actionTimes) : [];
+      const from = Math.max(seg.t0, c.t - CHOICE_MS, lastAction);
+      // Opting out often takes a click or two first (Cookie settings, then Reject all): those are kept too.
+      const before = kind === 'cart' || kind === 'click' ? choicesBefore(seg, from, c.t, actionTimes) : kind === 'optout' ? choicesBefore(seg, Math.max(from, c.t - OPTOUT_MS), c.t, actionTimes, true) : [];
       actionTimes.add(c.t);
       const url = cleanUrl(seg.url);
       const pk = pageKey(url);
       const never = kind === 'order' ? 'order' : kind === 'signup' ? 'typing' : placesOrder(data.text) ? 'order' : undefined;
-      const key = kind === 'consent' ? 'consent' : `${kind}|${pk}|${target.selector ?? target.text}`;
+      const key = kind === 'consent' || kind === 'optout' ? kind : `${kind}|${pk}|${target.selector ?? target.text}`;
       const a: RecAction = {
         key,
         kind,
@@ -331,73 +339,13 @@ function mergeAction(a: RecAction, b: RecAction): RecAction {
   return out;
 }
 
-/** The site's recording with what a tab's log adds. Returns the same object when nothing changed. */
-export function mergeRecording(rec: Recording | null, found: Found, site: string, now: number): Recording {
-  const base: Recording = rec ?? { site, since: now, updated: now, pages: [], actions: [] };
-  if (!found.pages.length && !found.actions.length) return base;
-  const pages = new Map(base.pages.map((p) => [p.key, p]));
-  for (const p of found.pages) {
-    const had = pages.get(p.key);
-    pages.set(p.key, had ? { ...mergePage(had, p), pin: had.pin, drop: had.drop } : p);
-  }
-  const actions = new Map(base.actions.map((a) => [a.key, a]));
-  for (const a of found.actions) {
-    const had = actions.get(a.key);
-    actions.set(a.key, had ? { ...mergeAction(had, a), pin: had.pin, drop: had.drop } : a);
-  }
-  const keep = <T extends { last: number; pin?: boolean }>(list: T[], max: number): T[] => {
-    const sorted = [...list].sort((x, y) => y.last - x.last);
-    const pinned = sorted.filter((x) => x.pin);
-    return [...pinned, ...sorted.filter((x) => !x.pin).slice(0, Math.max(0, max - pinned.length))];
-  };
-  const clean = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
-  const next: Recording = {
-    ...base,
-    pages: clean(keep([...pages.values()], MAX_PAGES)),
-    actions: clean(keep([...actions.values()], MAX_ACTIONS)),
-  };
-  next.since = Math.min(base.since, ...next.pages.map((p) => p.first), ...next.actions.map((a) => a.first));
-  if (sameJson(sortedRec(next), sortedRec(base))) return base;
-  next.updated = now;
-  return next;
-}
-
-/**
- * Whether two values hold the same data, whatever order their keys are in. chrome.storage hands
- * objects back with their keys sorted, so a recording read from it never stringifies the same as
- * one built here, and every pass would write it again with only its time changed.
- */
-export function sameJson(a: unknown, b: unknown): boolean {
-  return canonical(a) === canonical(b);
-}
-
-function canonical(x: unknown): string {
-  return JSON.stringify(x, (_key, v: unknown) =>
-    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([p], [q]) => (p < q ? -1 : p > q ? 1 : 0))) : v,
-  );
-}
-
-function sortedRec(r: Recording): unknown {
-  return {
-    pages: [...r.pages].sort((a, b) => a.key.localeCompare(b.key)),
-    actions: [...r.actions].sort((a, b) => a.key.localeCompare(b.key)),
-    since: r.since,
-  };
-}
-
-// ---- The replay set -------------------------------------------------------------------------------------
-
-export interface PlanOptions {
-  /** Pages of each type to keep, most varied first, or all. */
-  perType: number | 'all';
-  mode: RunMode;
-}
-
+/** One step of a replay: open a page, repeat a click, sign in, or hand the test order to the TAM. */
 export interface PlanStep {
-  /** page:<page key>, or the action's key. Steps of two runs with the same key are compared. */
+  /** page:<page key>, or the action's key. */
   key: string;
   kind: StepKind;
   label: string;
+  /** Where it happens: the page, in a few words, for the step list. */
   url: string;
   pageKey: string;
   pageKind: PageKind;
@@ -405,34 +353,6 @@ export interface PlanStep {
   /** For a product page: its category, so a sold-out product can be swapped for another in it. */
   category: string | null;
   action?: RecAction;
-  pinned: boolean;
-}
-
-export interface KindRow {
-  kind: PageKind;
-  kept: number;
-  /** Pages of this kind recorded and allowed in runs. */
-  of: number;
-  patterns: string[];
-  fullOnly: boolean;
-}
-
-export interface ActionRow {
-  key: string;
-  kind: ActionKind;
-  label: string;
-  detail: string;
-  never: boolean;
-}
-
-export interface Plan {
-  steps: PlanStep[];
-  kinds: KindRow[];
-  actions: ActionRow[];
-  /** DY signals seen while recording, and how many the set covers. */
-  signals: { covered: number; of: number; missing: string[] };
-  /** Recorded pages not in the set (and not dropped), for pinning. */
-  left: RecPage[];
 }
 
 const quote = (s: string) => `“${s}”`;
@@ -441,192 +361,85 @@ const list = (items: string[]): string => (items.length <= 1 ? items.join('') : 
 /** The label of an action step, with the choices before it: Choose “M”, then Add to Cart. */
 export function actionLabel(a: RecAction): string {
   if (a.kind === 'consent' || a.kind === 'login' || a.kind === 'order' || a.kind === 'signup') return a.label;
+  if (a.kind === 'optout') return a.before.length ? `${list(a.before.map((b) => quote(targetText(b))))}, then ${quote(targetText(a.target))}` : `Withdraw consent with ${quote(targetText(a.target))}`;
+  if (a.signal === 'engagement') return `Click ${quote(targetText(a.target))} (content Choose picked)`;
   const what = a.kind === 'cart' ? 'Add to Cart' : `Click ${quote(targetText(a.target))} (${a.label})`;
   return a.before.length ? `Choose ${list(a.before.map((b) => quote(targetText(b))))}, then ${what}` : what;
 }
 
-/** Pages ordered for variety: a new address pattern before a second of one already kept, then categories in turn. */
-function varietyOrder(pages: RecPage[], keptPatterns: Set<string>): RecPage[] {
-  const byPattern = new Map<string, RecPage[]>();
-  for (const p of [...pages].sort((a, b) => b.last - a.last)) {
-    const l = byPattern.get(p.pattern);
-    if (l) l.push(p);
-    else byPattern.set(p.pattern, [p]);
+/** The step's title in the replay list, in a few words. */
+export function stepTitle(s: PlanStep): string {
+  if (s.kind === 'page') {
+    const term = s.pageKind === 'search' ? searchTerm(s.url) : null;
+    return term ? `Search: ${quote(term)}` : KIND_LABEL[s.pageKind];
   }
-  // Within a pattern, products of different categories in turn.
-  const buckets = [...byPattern.entries()].map(([pattern, ps]) => {
-    const byCat = new Map<string, RecPage[]>();
-    for (const p of ps) {
-      const k = p.category ?? '';
-      const l = byCat.get(k);
-      if (l) l.push(p);
-      else byCat.set(k, [p]);
-    }
-    return { pattern, list: roundRobin([...byCat.values()]) };
-  });
-  buckets.sort((a, b) => Number(keptPatterns.has(a.pattern)) - Number(keptPatterns.has(b.pattern)) || b.list[0].last - a.list[0].last);
-  return roundRobin(buckets.map((b) => b.list));
+  if (s.kind === 'consent') return 'Cookie banner';
+  if (s.kind === 'cart') return 'Add to Cart';
+  if (s.kind === 'login') return 'Sign in with the test login';
+  if (s.kind === 'optout') return 'Withdraw consent';
+  if (s.kind === 'order') return 'Test order: your turn';
+  return s.action?.signal === 'engagement' ? 'Click on content Choose picked' : s.action?.label ?? 'Click';
 }
 
-function roundRobin<T>(lists: T[][]): T[] {
-  const out: T[] = [];
-  for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]);
-  return out;
-}
+const pageStep = (p: RecPage): PlanStep => ({ key: `page:${p.key}`, kind: 'page', label: KIND_LABEL[p.kind], url: p.url, pageKey: p.key, pageKind: p.kind, pattern: p.pattern, category: p.category });
 
-export function replayPlan(rec: Recording | null, opts: PlanOptions): Plan {
-  const empty: Plan = { steps: [], kinds: [], actions: [], signals: { covered: 0, of: 0, missing: [] }, left: [] };
-  if (!rec) return empty;
-  const cap = opts.perType === 'all' ? Infinity : Math.max(1, opts.perType);
-  const full = opts.mode === 'full';
-  const eligible = rec.pages.filter((p) => !p.never && !p.drop && (full || p.kind !== 'account'));
-  const runnable = (a: RecAction) => !a.never && !a.drop && !placesOrder(a.target.text) && !placesOrder(a.label);
-  const login = full ? [...rec.actions].filter((a) => a.kind === 'login' && runnable(a)).sort((a, b) => b.last - a.last)[0] ?? null : null;
-  const consent = rec.actions.find((a) => a.kind === 'consent' && !a.drop) ?? null;
-  // Actions on pages, newest first; pinned ones always, others up to the cap per page type.
-  const onPages = full
-    ? [...rec.actions].filter((a) => (a.kind === 'cart' || a.kind === 'click') && runnable(a)).sort((a, b) => Number(!!b.pin) - Number(!!a.pin) || b.last - a.last)
-    : [];
-  const pageByKey = new Map(eligible.map((p) => [p.key, p]));
-
-  const chosen: RecPage[] = [];
-  const has = (p: RecPage) => chosen.includes(p);
-  const add = (p: RecPage | undefined) => {
-    if (p && !has(p)) chosen.push(p);
-  };
-  for (const p of eligible) if (p.pin) add(p);
-  const actionsKept: RecAction[] = [];
-  const perKindActions = new Map<PageKind, number>();
-  for (const a of onPages) {
-    const page = pageByKey.get(a.page);
-    if (!page) continue;
-    const n = perKindActions.get(page.kind) ?? 0;
-    if (!a.pin && n >= cap) continue;
-    perKindActions.set(page.kind, n + 1);
-    actionsKept.push(a);
-    add(page);
-  }
-  // Every DY signal seen while recording, by the fewest extra pages.
-  const allSignals = new Set(eligible.flatMap((p) => p.signals));
-  const covered = new Set(chosen.flatMap((p) => p.signals));
-  for (;;) {
-    let best: RecPage | null = null;
-    let gain = 0;
-    for (const p of eligible) {
-      if (has(p)) continue;
-      const g = p.signals.filter((s) => !covered.has(s)).length;
-      if (g > gain || (g === gain && g > 0 && best && p.last > best.last)) {
-        best = p;
-        gain = g;
-      }
+/**
+ * The journey of a QA run, to replay it: its pages and the clicks DY answered, in the order the TAM
+ * went, a page once (where it was first opened). The cookie banner comes right after the first page
+ * (if none was clicked, the replay accepts whatever banner shows). The test order is a hand-over:
+ * checkout and order pages are never opened, and the order button never clicked. Sign-ups and
+ * anything typed are left out.
+ */
+export function journeyOf(log: LogEntry[], site: string): PlanStep[] {
+  const found = recordingOf(log, site);
+  const items: Array<{ t: number; step: PlanStep }> = [];
+  const pageOf = new Map(found.pages.map((p) => [p.key, p]));
+  const firstPage = [...found.pages].filter((p) => !p.never).sort(byT0)[0] ?? null;
+  let orderAt = Infinity;
+  let orderFrom: RecPage | null = null;
+  for (const p of found.pages) {
+    if (p.never) {
+      if (p.first < orderAt) orderAt = p.first;
+      continue;
     }
-    if (!best || !gain) break;
-    add(best);
-    for (const s of best.signals) covered.add(s);
+    items.push({ t: p.first, step: pageStep(p) });
   }
-  // Then several of each type, most varied first.
-  for (const kind of PAGE_KINDS) {
-    const kept = chosen.filter((p) => p.kind === kind);
-    const need = cap - kept.length;
-    if (need <= 0) continue;
-    const order = varietyOrder(eligible.filter((p) => p.kind === kind && !has(p)), new Set(kept.map((p) => p.pattern)));
-    for (const p of order.slice(0, need)) add(p);
+  for (const a of found.actions) {
+    if (a.kind === 'order' || a.never === 'order' || placesOrder(a.target.text) || placesOrder(a.label)) {
+      if (a.first < orderAt) orderAt = a.first;
+      continue;
+    }
+    if (a.never) continue;
+    const page = pageOf.get(a.page);
+    // A click on a checkout or order page (opting out on the thank-you page, say) runs on the first page instead.
+    const at = page?.never && a.kind === 'optout' && firstPage ? firstPage : page && !page.never ? page : null;
+    if (!at) continue;
+    const kind: StepKind = a.kind === 'cart' ? 'cart' : a.kind === 'consent' ? 'consent' : a.kind === 'login' ? 'login' : a.kind === 'optout' ? 'optout' : 'click';
+    items.push({
+      t: a.first,
+      step: { key: a.key, kind, label: actionLabel(a), url: at.url, pageKey: at.key, pageKind: at.kind, pattern: at.pattern, category: at.category, action: at === page ? a : { ...a, url: at.url, page: at.key } },
+    });
   }
-
-  // Order: Home first, then each type in turn; a product's actions right after it; the test login
-  // before account pages; the cookie banner right after the first page.
-  const rank = (p: RecPage) => PAGE_KINDS.indexOf(p.kind);
-  const ordered = [...chosen].sort((a, b) => rank(a) - rank(b) || chosen.indexOf(a) - chosen.indexOf(b));
-  const byKind = new Map<PageKind, number>();
-  for (const p of ordered) byKind.set(p.kind, (byKind.get(p.kind) ?? 0) + 1);
-  const seenKind = new Map<PageKind, number>();
+  if (Number.isFinite(orderAt)) {
+    // The order is placed from the last page before checkout, usually the cart.
+    orderFrom = [...found.pages].filter((p) => !p.never && p.first < orderAt).sort((a, b) => b.first - a.first)[0] ?? null;
+    const at = orderFrom ?? firstPage;
+    if (at) items.push({ t: orderAt, step: { key: 'order', kind: 'order', label: 'Place the test order yourself', url: at.url, pageKey: at.key, pageKind: at.kind, pattern: at.pattern, category: at.category } });
+  }
+  items.sort((a, b) => a.t - b.t);
   const steps: PlanStep[] = [];
-  const pageStep = (p: RecPage): PlanStep => {
-    const i = (seenKind.get(p.kind) ?? 0) + 1;
-    seenKind.set(p.kind, i);
-    const n = byKind.get(p.kind) ?? 1;
-    const term = p.kind === 'search' ? searchTerm(p.url) : null;
-    const name = p.kind === 'home' ? 'Home' : p.kind === 'cart' ? 'Cart' : `${KIND_LABEL[p.kind]} page`;
-    const label = `${name}${n > 1 ? ` ${i} of ${n}` : ''}${term ? `: ${quote(term)}` : ''}`;
-    return { key: `page:${p.key}`, kind: 'page', label, url: p.url, pageKey: p.key, pageKind: p.kind, pattern: p.pattern, category: p.category, pinned: !!p.pin };
-  };
-  const actionStep = (a: RecAction, kind: StepKind): PlanStep => {
-    const page = pageByKey.get(a.page);
-    return {
-      key: a.key,
-      kind,
-      label: actionLabel(a),
-      url: a.url,
-      pageKey: a.page,
-      pageKind: a.pageKind,
-      pattern: page?.pattern ?? urlPattern(a.url),
-      category: page?.category ?? null,
-      action: a,
-      pinned: !!a.pin,
-    };
-  };
-  let loginPlaced = false;
-  for (const p of ordered) {
-    if (login && !loginPlaced && p.kind === 'account') {
-      steps.push(actionStep(login, 'login'));
-      loginPlaced = true;
-    }
-    // The login step opens its own page.
-    if (login && p.key === login.page) continue;
-    steps.push(pageStep(p));
-    if (steps.length === 1) {
-      steps.push(
-        consent
-          ? actionStep(consent, 'consent')
-          : { key: 'consent', kind: 'consent', label: 'Accept the cookie banner', url: p.url, pageKey: p.key, pageKind: p.kind, pattern: p.pattern, category: p.category, pinned: false },
-      );
-    }
-    for (const a of actionsKept) if (a.page === p.key) steps.push(actionStep(a, a.kind === 'cart' ? 'cart' : 'click'));
+  for (const { step } of items) {
+    const prev = steps[steps.length - 1];
+    // The test login opens its own page.
+    if (step.kind === 'login' && prev?.kind === 'page' && prev.pageKey === step.pageKey) steps.pop();
+    steps.push(step);
   }
-  if (login && !loginPlaced) steps.push(actionStep(login, 'login'));
-
-  const kinds: KindRow[] = PAGE_KINDS.map((kind) => {
-    const of = rec.pages.filter((p) => p.kind === kind && !p.never && !p.drop).length;
-    const keptPages = chosen.filter((p) => p.kind === kind);
-    return { kind, kept: keptPages.length, of, patterns: [...new Set(keptPages.map((p) => p.pattern))].slice(0, 3), fullOnly: kind === 'account' };
-  }).filter((r) => r.of > 0);
-
-  const actions: ActionRow[] = [];
-  actions.push({ key: 'consent', kind: 'consent', label: 'Accept the cookie banner', detail: consent ? 'every run' : 'every run, if one shows', never: false });
-  const carts = rec.actions.filter((a) => a.kind === 'cart' && runnable(a));
-  if (carts.length) {
-    const withChoice = carts.some((a) => a.before.length);
-    actions.push({ key: 'cart', kind: 'cart', label: withChoice ? 'Choose an option, then Add to Cart' : 'Add to Cart', detail: `${carts.length} ${carts.length === 1 ? 'product' : 'products'} · full`, never: false });
+  if (steps.length && !steps.some((s) => s.kind === 'consent')) {
+    const p = steps[0];
+    steps.splice(1, 0, { key: 'consent', kind: 'consent', label: 'Accept the cookie banner, if one shows', url: p.url, pageKey: p.pageKey, pageKind: p.pageKind, pattern: p.pattern, category: p.category });
   }
-  const clicks = rec.actions.filter((a) => a.kind === 'click' && runnable(a));
-  for (const label of [...new Set(clicks.map((a) => a.label))]) {
-    const n = clicks.filter((a) => a.label === label).length;
-    actions.push({ key: `click:${label}`, kind: 'click', label: `${label}`, detail: `${n} ${n === 1 ? 'page' : 'pages'} · full`, never: false });
-  }
-  if (rec.actions.some((a) => a.kind === 'login' && runnable(a))) actions.push({ key: 'login', kind: 'login', label: 'Sign in with the test login', detail: 'full', never: false });
-  for (const a of rec.actions.filter((x) => x.never || placesOrder(x.target.text) || placesOrder(x.label))) {
-    if (actions.some((r) => r.key === `never:${a.kind}:${a.label}`)) continue;
-    const why = a.kind === 'order' || a.never === 'order' || placesOrder(a.target.text) ? 'kept as a reminder, never run' : 'never run: it needs typing or a new account';
-    actions.push({ key: `never:${a.kind}:${a.label}`, kind: a.kind, label: a.kind === 'order' ? 'Place the order' : a.label, detail: why, never: true });
-  }
-
-  const sig = [...allSignals].sort();
-  return {
-    steps,
-    kinds,
-    actions,
-    signals: { covered: sig.filter((s) => covered.has(s)).length, of: sig.length, missing: sig.filter((s) => !covered.has(s)) },
-    left: eligible.filter((p) => !has(p)).sort((a, b) => b.last - a.last),
-  };
+  return steps.slice(0, MAX_STEPS);
 }
 
-/** A DY signal in words: event:add-to-cart-v1 → add-to-cart-v1 event; choose:PDP Recs → Choose PDP Recs. */
-export function signalText(s: string): string {
-  const [kind, ...rest] = s.split(':');
-  const name = rest.join(':');
-  if (kind === 'ctx') return `${name} page view`;
-  if (kind === 'event') return `${name} event`;
-  if (kind === 'choose') return `Choose ${name}`;
-  if (kind === 'engagement') return `${name} engagement`;
-  return s;
-}
+const byT0 = (a: RecPage, b: RecPage) => a.first - b.first;
+

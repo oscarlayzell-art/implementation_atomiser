@@ -6,7 +6,8 @@ import { checksSeen, fixList, qaSeen } from '../checks/fixes.ts';
 import { reportsOf } from '../checks/findings.ts';
 import { qaReport, type QaReport, type QaStepId } from '../checks/qa.ts';
 import { validationTicket } from '../checks/validation-ticket.ts';
-import { addRun, compareRuns, coverageOf, deletedRunsKey, deleteRunFrom, MAX_RUNS, previousRun, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
+import { addRun, compareRuns, coverageOf, deletedRunsKey, deleteRunFrom, MAX_RUNS, previousRun, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type ReplayInfo, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
+import { journeyOf, type PlanStep } from '../checks/recording.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { visitLogKey, visitsKey, type SiteVisits } from '../shared/visits.ts';
 
@@ -47,6 +48,9 @@ export async function saveRun(o: {
   visitId?: string;
   /** The API page's marks on clicks checked in DY's API logs. */
   logMark?: (t: number) => 'found' | 'missing' | undefined;
+  /** A replay keeps the journey it repeated (with any button it learned); a run by hand, the one it took. */
+  journey?: PlanStep[];
+  replay?: ReplayInfo;
 }): Promise<QaRun> {
   const r = reportsOf(o.log);
   // What the steps caught is shared with the run's fixes, and each step counts for a re-test.
@@ -55,7 +59,9 @@ export async function saveRun(o: {
   const until = Math.max(o.report.since, ...o.log.map((e) => e.t).filter((t) => Number.isFinite(t)));
   // The validation ticket is kept with the run, as the log isn't.
   const ticket = validationTicket(o.log, { version: o.version, qa: o.report, reports: r });
-  const run = snapshotRun({ site: o.site, report: o.report, until, endedBy: o.endedBy, skipped: o.skipped, version: o.version, fixes, coverage, before: o.before, ticket, ...(o.visitId ? { visitId: o.visitId } : {}) });
+  // The journey, so the run can be replayed: its pages and the clicks DY answered, in order.
+  const journey = o.journey ?? journeyOf(o.log, o.site);
+  const run = snapshotRun({ site: o.site, report: o.report, until, endedBy: o.endedBy, skipped: o.skipped, version: o.version, fixes, coverage, before: o.before, ticket, journey, ...(o.replay ? { replay: o.replay } : {}), ...(o.visitId ? { visitId: o.visitId } : {}) });
   const key = qaRunsKey(o.site);
   await chrome.storage.local.set({ [key]: addRun(await read<QaRun[]>(key, []), run) });
   if (o.before) {

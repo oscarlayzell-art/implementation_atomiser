@@ -34,25 +34,14 @@ export type ToBackground =
   | { type: 'click-test'; tabId: number; selector: string }
   /** Show on page: scroll the tab to a campaign and outline it for 3 seconds (see ShowOnPage). */
   | ({ type: 'show-on-page'; tabId: number } & ShowOnPage)
-  /** A run opened this tab (on) or ended (off): never record it. */
+  /** A QA replay opened this tab (on) or ended (off): it makes no visit of its own. */
   | { type: 'run-tab'; tabId: number; on: boolean }
-  /** A run is waiting for the TAM in this tab: the toolbar shows it. Null when it carries on. */
+  /** A replay is waiting for the TAM in this tab: the toolbar shows it. Null when it carries on. */
   | { type: 'run-pause'; tabId: number; text: string | null }
   /** Delete an earlier visit on the site, or every one that has ended (id null). */
-  | { type: 'visit-delete'; site: string; id: string | null }
-  /** Read this tab's log into the site's recording now, rather than in a moment. */
-  | { type: 'record-now'; tabId: number }
-  /** Change the site's recording: pin or drop a page or action, pause, learn a new target, or start again. */
-  | { type: 'rec-edit'; site: string; edit: RecEdit };
+  | { type: 'visit-delete'; site: string; id: string | null };
 
-export type RecEdit =
-  | { page: string; pin?: boolean; drop?: boolean }
-  | { action: string; pin?: boolean; drop?: boolean }
-  | { action: string; learned: Target }
-  | { paused: boolean }
-  | { clear: true };
-
-/** From any panel to the panel running a re-check. */
+/** From any panel to the panel running a QA replay. */
 export interface RunControl {
   type: 'run-control';
   action: 'stop' | 'skip' | 'continue';
@@ -61,16 +50,17 @@ export interface RunControl {
 export type ToBridge =
   | { type: 'click-test'; selector: string }
   | ({ type: 'show-on-page' } & ShowOnPage)
-  /** Re-check: find an element by its target's cues. */
+  /** QA replay: find an element by its target's cues. */
   | { type: 'rc-find'; target: Target }
-  /** Re-check: click it, or pick the option or box a choice recorded. Never a button that places an order. */
-  | { type: 'rc-act'; target: Target }
-  /** Re-check: accept the cookie banner of a consent tool this build knows. */
+  /** QA replay: click it, or pick the option or box a choice recorded. Never a button that places an order.
+   * asVisitor: note the click as the visitor's (replayed: true), so the QA steps and the API page count it. */
+  | { type: 'rc-act'; target: Target; asVisitor?: boolean }
+  /** QA replay: accept the cookie banner of a consent tool this build knows. */
   | { type: 'rc-consent' }
-  /** Re-check: fill the site's test login and send the form. */
+  /** QA replay: fill the site's test login and send the form (noted as the visitor's sign-in when asVisitor). */
   /** submit false: fill the fields only, and the TAM sends the form (Go-live QA's Fill the sign-in form). */
-  | { type: 'rc-login'; login: { user: Target | null; password: Target | null; submit: Target | null }; user: string; password: string; submit?: boolean }
-  /** Re-check: a look at the page: bot checks, payment fields, sold-out wording, sign-in fields, a cookie banner. */
+  | { type: 'rc-login'; login: { user: Target | null; password: Target | null; submit: Target | null }; user: string; password: string; submit?: boolean; asVisitor?: boolean }
+  /** QA replay: a look at the page: bot checks, payment fields, sold-out wording, sign-in fields, a cookie banner. */
   | { type: 'rc-probe'; consent: Target | null };
 
 /**
@@ -136,6 +126,8 @@ export interface UserClick {
   link?: boolean;
   /** DY decision or slot IDs (fingerprints) of the content clicked, when it holds any. */
   dy?: { hashes: string[]; decisions: string[]; count: number; where: string };
+  /** A QA replay's scripted click, noted for the visitor it stands in for (from 0.7.8). */
+  replayed?: boolean;
 }
 
 export interface ClickTestResult {

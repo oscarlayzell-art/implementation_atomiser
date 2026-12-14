@@ -7,8 +7,7 @@ import { logFromExport } from '../shared/har.ts';
 import type { LogEntry } from '../shared/log.ts';
 import type { ToBackground } from '../shared/messages.ts';
 import { endText, MAX_VISITS, visitLogKey, visitsKey, type SiteVisits, type VisitMeta } from '../shared/visits.ts';
-import type { OpenedFile } from './parts.tsx';
-import { useStored } from './recheck-page.tsx';
+import { useStored, type OpenedFile } from './parts.tsx';
 import { rangeOf } from './view.ts';
 
 const SHOWN = 3;

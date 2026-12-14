@@ -151,7 +151,7 @@ export interface FixOptions {
 }
 
 const PAGE_NAME: Record<FindingPage, string> = {
-  setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls', identity: 'Identity', errors: 'Errors', recheck: 'Re-check',
+  setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls', identity: 'Identity', errors: 'Errors',
 };
 const PAGE_ORDER: FindingPage[] = ['setup', 'context', 'events', 'api', 'identity', 'errors'];
 const TYPE_NAME: Record<string, string> = { HOMEPAGE: 'home', CATEGORY: 'category', PRODUCT: 'product', CART: 'cart' };

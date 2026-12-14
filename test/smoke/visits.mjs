@@ -187,7 +187,8 @@ try {
   check(bLog.length > 0, 'tab B has a log of its own');
   const cookieBefore = await sw.evaluate(async (u) => (await chrome.cookies.getAll({ url: u })).map((c) => c.name), SITE);
   check(cookieBefore.includes('_dyid'), `tab B’s visitor has a _dyid (${cookieBefore.join(', ')})`);
-  await panel.locator('nav.rail').getByRole('button', { name: /^Re-check/ }).click();
+  // New visitor lives in Home's header from 0.7.8.
+  await panel.locator('nav.rail').getByRole('button', { name: /^Home/ }).click();
   await wait(400);
   await panel.getByRole('button', { name: /^New visitor/ }).click();
   await wait(300);

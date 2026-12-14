@@ -11,12 +11,11 @@ their AI coding assistant; see [Sharing results with the site's team](#sharing-r
 From 0.7.1, each tab's journey on a site is kept as an **earlier visit** when the tab closes, in
 incognito windows too; see [Earlier visits](#earlier-visits). From 0.7.3, Go-live QA keeps each
 run, lets the account manager set priority, mark fixes done or leave them out of what's shared,
-and compares the next run with the last to show what the site's team fixed.
-It comes on top of milestone 5:
-**Re-check**, which records your browsing on a site, replays it later in a
-window of its own (a quick check of pages, or a full check with Add to Cart and the site's test
-login) and shows only what changed since the good run; with **New visitor**, which clears the
-site's cookies and storage. It comes on top of the **Home** dashboard, the go-live **QA** journey,
+and compares the next run with the last to show what the site's team fixed. From 0.7.8, a saved
+run can be **replayed**: the tool repeats its journey in a window of its own as a new visitor and
+saves the replay as the next run, so that comparison fills itself in (this replaces the separate
+Re-check page); see [Replaying a QA run](#replaying-a-qa-run). **New visitor** clears the site's
+cookies and storage. It comes on top of the **Home** dashboard, the go-live **QA** journey,
 the **Errors** page, six pages of checks (**Setup**, **Context**, **Events**, **API calls**,
 **Experiences** and **Identity**) and the **Log** from the spike. Every check reads the same per-tab log, so the checks run the
 same way on a live tab, an exported log and the test logs. Each check says **as expected**,
@@ -135,7 +134,7 @@ name, billing, product feed issues, purchase credentials). The site's saved test
 this ticket only, as it is copied: never into a saved run or any other output. A saved run keeps
 its ticket. The code is `src/checks/validation-ticket.ts`.
 
-The **Login or signup** step shows the site's test login (the one Re-check keeps; saved from the
+The **Login or signup** step shows the site's test login (kept in this browser only; saved from the
 step if there's none) with Copy buttons and **Fill the sign-in form**, which types it into the
 form on the page and leaves the site's own sign-in button to you. **API engagement** now comes
 before **Consent**, as DY sends nothing once consent is withdrawn. A page context that sends
@@ -172,47 +171,37 @@ set of `_dyid_server` rows, as the cookie was before it, with **Removed on opt-o
 Each error and failed request has **Copy note**: what was seen, what DY expects, the evidence
 with its time and URL, and the page, for a ticket or an email to the customer.
 
-**Re-check** is for after the site's developers change something: run your browsing again and see
-only what changed since the good run.
+## Replaying a QA run
 
-- **Recording as you browse.** On every site you've allowed, each page you open is kept with what
-  DY did there on its own (the page type DY was told, its events, the Choose selectors asked for),
-  and each click or choice DY answered within 2 seconds, with the choices made just before it
-  (such as a size before Add to Cart). A search is kept as its results page's address. A sign-in
-  is kept as the fields to fill, never what you typed. Pages on the way to paying, and pages after
-  an order, are kept but never run. **Pause** stops recording on the site.
-- **Replay set:** the pages of each type to run (3, 5, 10 or all), most varied first: a new
-  address pattern before a second page of one already kept, then other categories in turn. Any
-  page showing a DY signal no other page does joins the set. Home runs first, the cookie banner
-  right after it, each Add to Cart after its product page, the test login before account pages.
-  **See every step, pin or drop** lists the steps: a pinned step always runs, a dropped one never.
-- **Quick check** accepts the cookie banner and opens the pages. **Full check** also repeats the
-  recorded Add to Cart (with the choices before it) and other clicks DY answered, and signs in
-  with the site's test login. It stops before the order: it never opens a checkout page, never
-  clicks a button that places or pays for an order, and never clicks anything on a page that
-  takes card details.
-- Each run opens in a window of its own beside the panel, and starts as a new visitor unless you
-  untick it. If a recorded button can't be found, or the page ignores the scripted click, the run
-  pauses and asks you to click it yourself in the run's window; it then learns the new button. At
-  a bot check or CAPTCHA it hands over to you. A sold-out product is swapped for another in the
-  same category. **Carry on**, **Skip this step** and **Stop** are in the panel; a paused run's tab
-  shows **!** on the toolbar icon.
-- **Last run** compares the run with the **good run** (the first complete run of each kind, or
-  one you mark). Only changes of shape count: the page type and how its data looked, the events
-  and the type of each property, which Choose selectors decided, and each check's status. IDs,
-  prices and which variation was served are never compared (variations are listed as not
-  counted). Each change says where, on how many of the pages where it could happen, and how it
-  was in the good run. Every Choose answering NO_DECISION, when the good run's decided, may mean
-  the visitor landed in DY's global control group: **Run again as a new visitor**. **Copy
-  changes** copies them for the site's developers.
-- **While you browse by hand,** the page in view is compared with the good run too: a check that
-  differs now but was as expected there, or an event property sent with another type, lights the
-  Re-check dot.
-- **Test login:** a notepad for the site's test account, used by the full check. It is kept in
-  this browser alone (Chrome's local extension storage), never synced, never in an exported log,
-  masked on screen, with copy buttons. Test accounts only.
-- **New visitor** clears the site's cookies, local storage, IndexedDB, caches and service workers
-  (Chrome clears cookies for the whole registrable domain, storage on each address the recording
+From 0.7.8 there is no Re-check page: re-checking a site after its developers change something is
+a replay of a saved Go-live QA run.
+
+- **Each QA run keeps its journey**: the pages you opened (once each, in order), the cookie banner,
+  each Add to Cart with the choices made just before it (such as a size), clicks DY answered
+  within 2 seconds, clicks on content Choose picked, the sign-in (as the fields to fill, never
+  what you typed) and withdrawing consent (with the clicks on the way, such as Cookie settings).
+  The test order is kept as a hand-over, never as a click. The saved run's card lists the steps
+  under **What the replay repeats**; × leaves a step out of the next replay.
+- **Replay this run** opens a window of its own beside the panel, as a new visitor unless you
+  untick it, and repeats the steps. Your own tab stays where it is, and the QA page follows the
+  replay's window.
+- **It never places an order**: at the test order it stops on the cart and hands over (**I placed
+  it, carry on** or **Skip the order**; skipped, Confirmation is left out). It never opens a
+  checkout page itself, never clicks a button that places or pays for an order, and never clicks
+  anything on a page that takes card details.
+- If a button can't be found, or the page ignores the scripted click, the replay pauses and asks
+  you to click it in its window, then learns the new button for the next replay. At a bot check
+  or CAPTCHA it hands over to you. A sold-out product is swapped for another in the same category.
+  **Stop** ends it; a paused replay's tab shows **!** on the toolbar icon.
+- **The replay is saved as the next run** (marked "replay of" in Runs on this site), so **Since
+  the last run** shows what's Fixed, Still there, New or Not re-tested yet, and fixes it confirmed
+  are marked done. Runs saved before 0.7.8 have no journey: run once by hand to replay from then on.
+- **Test login:** kept on QA's Login step for the site's test account. It is kept in this browser
+  alone (Chrome's local extension storage), never synced, never in an exported log or a saved run,
+  masked on screen, with copy buttons. The replay signs in with it. Test accounts only.
+- **New visitor** (on **Home**, and on the QA start card as **Start as a new visitor** or **Start
+  as I am**) clears the site's cookies, local storage, IndexedDB, caches and service workers
+  (Chrome clears cookies for the whole registrable domain, storage on each address the journey
   opened), and the tab's session storage, then opens the page again. The page leaves the tab
   first, so it can't write the old visitor back as it unloads. DY's own sites, such as its admin,
   are left alone. Another tab still open on the site can write the old `_dyid` back: the panel
@@ -220,10 +209,9 @@ only what changed since the good run.
   cookies are also removed from that window's own cookie store, and its local storage, IndexedDB
   and caches are cleared from inside the page before it leaves, since Chrome's reset may only reach
   the normal profile. The journey so far is kept as an earlier visit first.
-- **Incognito:** a run started from an incognito window opens an incognito window of its own
-  (from 0.7.1), with that window's cookies. Recordings, runs, the good runs and the test login
-  are in the extension's local storage, which incognito windows share, so a new incognito window
-  has them all.
+- **Incognito:** a replay started from an incognito window opens an incognito window of its own
+  (from 0.7.1), with that window's cookies. Saved runs and the test login are in the extension's
+  local storage, which incognito windows share, so a new incognito window has them all.
 
 **Masking** (the eye on the rail, on Home and on Identity) hides the visitor's IDs, DY cookie
 values, CUIDs, order numbers and DY's decision and slot IDs wherever the panel shows them, and in
@@ -493,8 +481,8 @@ too. It covers a private window and a test account, the sensitive-data setting, 
 Disable cache, the journey, Export HAR (with sensitive data), and sending the file securely. **Open**, at the foot of the rail, reads one; so does dropping the file anywhere on the panel,
 and, before any site is open, **Choose a file** on the panel's first card. The file then stands in
 for the tab on every page, under a banner with its name, who saved it, when, its page loads and
-DY requests, until **Close** brings the tab back. Re-check leaves the rail while a file is open: it
-needs the live site.
+DY requests, until **Close** brings the tab back. A replay needs the live site, so it isn't offered while a
+file is open.
 
 Recording a HAR in Chrome:
 
@@ -612,10 +600,11 @@ request).
 And scripts the browser serves from its memory cache never reach Chrome's request log, so a
 repeat visit may show `api_dynamic.js` only as a script tag and a timing note.
 
-What Re-check keeps lives in Chrome's local extension storage on this machine, per site: the
-recording (page addresses without sign-in, session or tracking parameters; click targets as a CSS
-selector, tag, label and naming attributes), the site's test login, and the last six runs with
-the good runs (shapes and check results, never the log). None of it is synced or exported.
+Saved QA runs live in Chrome's local extension storage on this machine, per site, with each run's
+journey (page addresses without sign-in, session or tracking parameters; click targets as a CSS
+selector, tag, label and naming attributes), and so does the site's test login. None of it is
+synced or exported. From 0.7.8 the old Re-check recordings and runs (`rec:` and `runs:` keys) are
+removed when the extension updates.
 
 It never calls DY or any other API itself. An opened HAR or log is read in the panel and kept
 nowhere else. The log lives in Chrome's session storage for that tab,
@@ -630,12 +619,12 @@ event for a call the page's Content Security Policy blocks. So while the tool wa
 code that listens for that event doesn't hear of those blocks in your browser. That is also why the
 Errors page reads the policy itself, from the page's headers and `<meta>` tags.
 
-It acts on a page only when you ask: **New visitor**, a Re-check run (which opens pages, clicks
-what you recorded, picks the choices you made, and types only the site's test login), and the
+It acts on a page only when you ask: **New visitor**, a QA replay (which opens pages, clicks
+what the run did, picks the choices you made, and types only the site's test login), and the
 **scripted click test**, only when you press its button. Click something on the page yourself (such as Add to basket), then press **Repeat it
 as a scripted click** in the panel: it clicks the same element as a script would, and says which
-DY events followed within five seconds. That tells us whether a site accepts the clicks the
-re-check will need. A CSS selector box is there for elements the panel can't name.
+DY events followed within five seconds. That tells us whether a site accepts the clicks a
+replay will need. A CSS selector box is there for elements the panel can't name.
 
 ## Earlier visits
 
@@ -683,7 +672,7 @@ npm run typecheck
 npm test           # node --test, no browser needed
 npm run check      # all three
 npm run smoke      # the build in Chrome against a stand-in shop (see below)
-npm run smoke:recheck  # Re-check end to end on another stand-in shop
+npm run smoke:replay   # a QA run replayed end to end on another stand-in shop
 npm run smoke:file     # opening a HAR and a saved log in the panel
 npm run smoke:visits   # earlier visits: kept, ended, opened, restarted and deleted
 npm run guide          # render guides/record-a-har.html to static/guides/ (PDF and PNG)
@@ -701,11 +690,10 @@ npm run guide          # render guides/record-a-har.html to static/guides/ (PDF 
   `api-page.tsx`, `experiences-page.tsx`, `identity-page.tsx`, `parts.tsx`, and the Log in
   `main.tsx`. `summary.ts` and `view.ts` are pure
   and tested.
-- Re-check: `src/checks/recording.ts` (the recording and the replay set), `src/checks/recheck.ts`
-  (run shapes, the comparison with the good run, and the live comparison),
-  `src/content/replay.ts` (finding an element again by several cues, clicking it, the test login,
+- Replay: `src/checks/recording.ts` (a QA run's journey, `journeyOf`), `src/content/replay.ts` (finding an element again by several cues, clicking it, the test login,
   bot checks and sold-out wording, in the page), `src/panel/runner.ts` (the run, driven from the
-  panel), `src/panel/reset.ts` (New visitor) and `src/panel/recheck-page.tsx`.
+  panel; saves the replay as the next QA run), `src/panel/reset.ts` and `src/panel/new-visitor.tsx`
+  (New visitor).
   `src/shared/recheck.ts` holds the types and the address helpers.
 - Opening a file: `src/shared/har.ts` turns a HAR (or a saved log) into the same log the watcher
   builds, with `src/shared/html-head.ts` reading the page's HTML in place of the watcher; the
@@ -730,11 +718,11 @@ npm run guide          # render guides/record-a-har.html to static/guides/ (PDF 
   <HAR> [--sanitize]` compares the checks read from that HAR with those the watched tab showed
   (`<HAR>.live.json`, saved beside it); `--sanitize` drops the cookies first, as Chrome's default
   export does.
-- `test/smoke/recheck.mjs` browses another stand-in shop as a TAM would (cookie banner, a size then
-  Add to bag, a search, the cart, a test order, a sign-in), then runs a full check (the good run),
-  plants a change and moves the button (only the change is reported; the run pauses and learns
-  the button), marks a product sold out (another stands in), runs a quick check, lights the dot
-  while browsing by hand, and starts again as a new visitor.
+- `test/smoke/replay.mjs` starts a QA run as a new visitor on another stand-in shop and browses
+  it as a TAM would (cookie banner, a size then Add to bag, the cart, a test order, a sign-in,
+  withdrawing consent), plants a change and moves the button, replays the run (it pauses and
+  learns the button, hands over the order, and is saved as the next run with the compare filled
+  in), replays again skipping the order, and uses New visitor from Home.
 - `test/smoke/visits.mjs` browses a stand-in shop in one tab and follows another from the panel:
   the first tab's visit is kept while it is open, ends when the tab closes, and opens from Home
   like a saved log; New visitor ends the second tab's visit and removes its cookie from the tab's
