@@ -1,5 +1,5 @@
 // Masking for screen sharing on customer calls: the visitor's IDs, DY cookie values, customer IDs
-// (CUID) and order numbers are hidden wherever the panel shows them, and in copied notes. The
+// (CUID, hashed email) and order numbers are hidden wherever the panel shows them, and in copied notes. The
 // exported log is never masked: it is the evidence. Pure, so it's tested in Node.
 
 import { isDyName } from './dy.ts';
@@ -11,7 +11,7 @@ const ID_COOKIES = new Set(['_dyid', '_dyid_server', '_dyjsession']);
 
 /** Keys whose values are IDs wherever they appear. Visitor IDs under other keys (uid, id, jsession)
  * are caught by their value, which the cookies and Choose calls give. */
-const ID_KEYS = new Set(['dyid', 'dyid_server', '_dyid', '_dyid_server', '_dyjsession', 'dyjsession', 'cuid', 'uniqueTransactionId', 'decisionId', 'slotId']);
+const ID_KEYS = new Set(['dyid', 'dyid_server', '_dyid', '_dyid_server', '_dyjsession', 'dyjsession', 'cuid', 'hashedEmail', 'uniqueTransactionId', 'decisionId', 'slotId']);
 
 /** Shorter values are too likely to appear by chance in other text. */
 const MIN_SECRET = 6;
@@ -56,6 +56,7 @@ export function secretsOf(log: LogEntry[]): string[] {
         // Customer IDs and order numbers in dpx events.
         const props = parsedProps(body.props ?? e.params.props);
         add(props?.cuid);
+        add(props?.hashedEmail);
         add(props?.uniqueTransactionId);
       }
     } else if (e.k === 'note' && (e.kind === 'load' || e.kind === 'storage')) {

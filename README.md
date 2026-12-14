@@ -220,7 +220,7 @@ a replay of a saved Go-live QA run.
   local storage, which incognito windows share, so a new incognito window has them all.
 
 **Masking** (the eye on the rail, on Home and on Identity) hides the visitor's IDs, DY cookie
-values, CUIDs, order numbers and DY's decision and slot IDs wherever the panel shows them, and in
+values, CUIDs, hashed emails, order numbers and DY's decision and slot IDs wherever the panel shows them, and in
 copied notes, for screen sharing on customer calls. It stays on until you turn it off. The
 exported log is never masked: it is the evidence.
 
@@ -318,7 +318,9 @@ next step, and the raw request. The suggested version 1 events are checked again
 - **Sync Cart:** value is the whole cart; SKUs added or listed earlier in this visit; sent on every page load once
   the site sends it at all.
 - **Login, Signup, Newsletter, Identify User:** a CUID, without `/` and at most 250 characters,
-  and one CUID type across the visit.
+  and one CUID type across the visit. From 0.7.19 `hashedEmail` stands in for the CUID: the SHA-256
+  of the visitor's email, which the tool can't know, so it checks the shape (64 lowercase hex
+  characters) and flags a plain email, upper-case hex or the wrong length.
 - For every event: the same event sent twice within a second, and requests that never reached DY.
   Page views: one per page load and per context change, never several at once: a page view sent
   within 2 s of the one before, with no click of yours between, differs, and the page load says

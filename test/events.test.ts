@@ -153,13 +153,39 @@ test('Login, Signup, Newsletter and Identify need a CUID, with one CUID type', (
   ]));
   assert.equal(row(r, 'Login').status, 'ok');
   assert.equal(row(r, 'Login').summary, 'cuidType he · cuid sent');
-  assert.equal(prop(row(r, 'Signup'), 'cuid')?.check, 'Missing: DY records a login with no one logged in');
-  assert.equal(row(r, 'Signup').fix, 'Send the CUID, with one CUID type across the section');
+  assert.equal(prop(row(r, 'Signup'), 'cuid')?.check, 'Missing, with no hashedEmail: DY records a login with no one logged in');
+  assert.equal(row(r, 'Signup').fix, 'Send the CUID (or hashedEmail), with one CUID type across the section');
   assert.equal(prop(row(r, 'Identify User'), 'cuid')?.check, "Contains /, which DY doesn't accept");
   assert.equal(prop(row(r, 'Identify User'), 'cuidType')?.check, 'Not sent, so DY uses the type id');
   const types = r.checks.find((c) => c.id === 'event.cuidType');
   assert.equal(types?.status, 'differs');
   assert.equal(types?.detail, 'he, customer_id and id (default) in this visit.');
+});
+
+test('hashedEmail stands in for cuid when it is a SHA-256 hash', () => {
+  const hash = 'a'.repeat(40) + '0123456789abcdef01234567';
+  const r = eventsReport(productLoad([
+    [1000, 'Signup', { dyType: 'signup-v1', hashedEmail: hash }],
+    [2000, 'Login', { dyType: 'login-v1', hashedEmail: hash }],
+    [3000, 'Newsletter', { dyType: 'newsletter-subscription-v1', hashedEmail: 'someone@example.com' }],
+    [4000, 'Identify', { dyType: 'identify-v1', hashedEmail: 'abc123' }],
+    [5000, 'Login', { dyType: 'login-v1', hashedEmail: hash.toUpperCase() }],
+  ]));
+  const [signup] = rows(r).filter((x) => x.name === 'Signup');
+  assert.equal(signup.status, 'ok');
+  assert.equal(signup.summary, 'hashedEmail sent');
+  assert.equal(prop(signup, 'hashedEmail')?.check, 'A SHA-256 hash (64 hex characters)');
+  assert.equal(prop(signup, 'cuid')?.status, 'ok');
+  assert.equal(prop(signup, 'cuidType'), undefined, 'no cuidType row when hashedEmail stands in');
+  assert.equal(prop(row(r, 'Newsletter'), 'hashedEmail')?.check, 'A plain email, not hashed');
+  assert.equal(row(r, 'Newsletter').status, 'differs');
+  assert.equal(prop(row(r, 'Identify User'), 'hashedEmail')?.check, "6 hex characters, not SHA-256's 64");
+  const logins = rows(r).filter((x) => x.name === 'Login');
+  assert.deepEqual(logins.map((x) => x.status).sort(), ['differs', 'ok']);
+  assert.ok(logins.some((x) => prop(x, 'hashedEmail')?.check.startsWith('Upper-case hex')));
+  const types = r.checks.find((c) => c.id === 'event.cuidType');
+  assert.equal(types?.status, 'ok');
+  assert.equal(types?.detail, 'hashedEmail on all 5 events.');
 });
 
 test('custom events are listed with their properties, unchecked', () => {
