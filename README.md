@@ -799,6 +799,10 @@ up, and a canvas would freeze with it. `test/atomise.test.ts` checks the timelin
 on the logo, everything is shut before the tile lies flat, and the lattice's rebuild never stops
 between its steps.
 
+From 0.7.18 a click on the logo, top left, plays the layers loop once in its place. The canvas is
+drawn with the panel logo's own measurements (`PANEL_LOGO`), so it starts and ends exactly on the
+still logo, and it takes no room: nothing around the logo moves.
+
 ## Third-party
 
 Preact (MIT). Inter and JetBrains Mono (SIL Open Font License 1.1; the licences ship in

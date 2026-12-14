@@ -26,6 +26,10 @@ button { font: inherit; }
 .logo { width: 32px; height: 32px; flex: none; border-radius: 9px; background: var(--surface-raised); border: 1px solid var(--line-strong);
   display: grid; grid-template-columns: repeat(3, 4px); gap: 3px; place-content: center; }
 .logo i { width: 4px; height: 4px; border-radius: 50%; background: #3a3f3a; }
+/* The logo is a button: a click plays the atomise animation over it. The canvas is wider than the logo and takes no room. */
+.logo-btn { position: relative; flex: none; display: block; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 9px; background: none; cursor: pointer; }
+.logo-btn .atomise { position: absolute; left: 50%; top: 50%; margin: -27px 0 0 -27px; pointer-events: none; }
+.logo--playing { visibility: hidden; }
 .logo i:nth-child(odd) { background: var(--accent); }
 .site { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .site h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -12,7 +12,7 @@ import type { VisitMeta } from '../shared/visits.ts';
 import type { ReportPack } from '../checks/report-pack.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
-import { drawAtomise, LOOP_MS, SPIN_ENTER_MS, type AtomiseKind } from './atomise.ts';
+import { drawAtomise, LOOP_MS, SPIN_ENTER_MS, type AtomiseKind, type LogoLook } from './atomise.ts';
 
 export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
 
@@ -433,9 +433,14 @@ export function Section(props: { title: string; aside?: ComponentChildren; child
  *  Spin is for a moment too short for more: the tipped logo turning on its axis. Layers is the quick
  *  loop for a wait; lattice goes on to break each layer into nine.
  *  With reduced motion on, the logo stays still and its violet dots fade in turn.
- *  It only draws while its canvas is on screen, so a panel kept mounted but hidden costs nothing. */
-export function Atomise({ size, kind = 'layers', glow = true }: { size: number; kind?: AtomiseKind; glow?: boolean }) {
+ *  It only draws while its canvas is on screen, so a panel kept mounted but hidden costs nothing.
+ *  `once` plays one loop (one round of the dots under reduced motion) and calls `onDone` back on the
+ *  logo. `look` draws a logo other than the toolbar icon's, to start and end on one already on screen. */
+export function Atomise(props: { size: number; kind?: AtomiseKind; glow?: boolean; once?: boolean; onDone?: () => void; look?: LogoLook }) {
+  const { size, kind = 'layers', glow = true, once = false, look } = props;
   const ref = useRef<HTMLCanvasElement>(null);
+  const onDone = useRef(props.onDone);
+  onDone.current = props.onDone;
   useEffect(() => {
     const canvas = ref.current;
     const ctx = canvas?.getContext('2d');
@@ -448,27 +453,37 @@ export function Atomise({ size, kind = 'layers', glow = true }: { size: number; 
     let start = 0;
     // A wait can be over in a second, so layers leaves most of its opening pause out and moves at once.
     const lead = kind === 'layers' ? 0.05 : 0;
+    const logo = () => drawAtomise(ctx, size, 0, { kind, glow, look });
+    const finish = () => {
+      raf = 0;
+      logo();
+      onDone.current?.();
+    };
     const frame = (now: number) => {
       if (!start) start = now;
-      if (still.matches) drawAtomise(ctx, size, 0, { kind, glow, pulse: ((now - start) / 2400) % 1 });
-      else drawAtomise(ctx, size, ((now - start) / LOOP_MS[kind] + lead) % 1, { kind, glow, enter: (now - start) / SPIN_ENTER_MS });
+      const t = (now - start) / (still.matches ? 2400 : LOOP_MS[kind]) + (still.matches ? 0 : lead);
+      // Played once, it ends as soon as it is back on the logo, without the pause a loop has there.
+      if (once && t >= (still.matches ? 1 : 0.97)) return finish();
+      if (still.matches) drawAtomise(ctx, size, 0, { kind, glow, look, pulse: t % 1 });
+      else drawAtomise(ctx, size, t % 1, { kind, glow, look, enter: (now - start) / SPIN_ENTER_MS });
       raf = requestAnimationFrame(frame);
     };
     // The logo at once, so the square is never blank; the loop starts from it each time it comes on screen.
-    drawAtomise(ctx, size, 0, { kind, glow });
+    logo();
     const seen = new IntersectionObserver(([entry]) => {
       cancelAnimationFrame(raf);
       raf = 0;
       start = 0;
       if (entry?.isIntersecting) raf = requestAnimationFrame(frame);
-      else drawAtomise(ctx, size, 0, { kind, glow });
+      else if (once) finish();
+      else logo();
     });
     seen.observe(canvas);
     return () => {
       seen.disconnect();
       cancelAnimationFrame(raf);
     };
-  }, [size, kind, glow]);
+  }, [size, kind, glow, once, look]);
   return <canvas ref={ref} class="atomise" style={{ width: `${size}px`, height: `${size}px` }} aria-hidden="true" />;
 }
 
