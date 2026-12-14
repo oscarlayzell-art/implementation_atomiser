@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { onScreen } from './on-screen.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
@@ -61,7 +62,7 @@ try {
   const extId = new URL(sw.url()).host;
   await wait(800);
 
-  const panel = await context.newPage();
+  const panel = onScreen(await context.newPage());
   const errors = [];
   panel.on('pageerror', (e) => errors.push(String(e)));
   await panel.addInitScript(() => {
@@ -97,7 +98,7 @@ try {
   check((await panel.getByRole('button', { name: 'Choose a file' }).count()) === 1 && (await input.getAttribute('accept')) === '.har,.json,.zip,application/json,application/zip', 'no site: Choose a file, for .har, .json and report packs');
   // The opening screen's animation: one canvas of a fixed size, painted from its first frame, and moving.
   const painted = () => panel.evaluate(() => {
-    const c = document.querySelector('.hero canvas.atomise');
+    const c = document.querySelector('.hero canvas.atomise:not(.tab-view--kept *)');
     if (!c) return null;
     const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
     let n = 0, sum = 0;

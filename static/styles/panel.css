@@ -112,6 +112,10 @@ button { font: inherit; }
 .dsi-tag--click { background: rgba(255, 176, 84, 0.12); border-color: rgba(255, 176, 84, 0.28); color: var(--differs); }
 .link { padding: 0; border: 0; background: none; color: var(--accent); font-size: inherit; text-decoration: underline; cursor: pointer; }
 
+/* ---- Switching tabs: each tab's panel is kept for a while after you leave it. One kept for later
+   is drawn nowhere and takes no room, but keeps its layout, so showing it again is quick. ---- */
+.tab-view--kept { content-visibility: hidden; visibility: hidden; }
+
 /* ---- Milestone 1: the rail and its pages (Setup, Identity, Log), as in the approved mockups ---- */
 .shell { display: flex; min-height: 100vh; }
 .rail { flex: none; align-self: stretch; justify-content: flex-start; }

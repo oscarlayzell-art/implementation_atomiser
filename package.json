@@ -15,6 +15,7 @@
     "smoke:file": "node test/smoke/open-file.mjs",
     "guide": "node scripts/guide.mjs",
     "smoke:visits": "node test/smoke/visits.mjs",
+    "smoke:tabs": "node test/smoke/tabs.mjs",
     "zip": "node scripts/zip.mjs",
     "smoke:report": "node test/smoke/report.mjs"
   },

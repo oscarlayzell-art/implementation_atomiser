@@ -81,10 +81,15 @@ function targetOf(el: Element): ReportTarget {
 const keyOf = (t: ReportTarget) => `${t.kind}|${t.id ?? ''}|${t.label}|${t.detail ?? ''}`;
 
 /** Everything on the page that can be reported, once each, in page order. */
+/** Elements on screen: other tabs' panels, kept hidden for when you go back, don't count. */
+function onScreen<T extends Element = HTMLElement>(selector: string): T[] {
+  return Array.from(document.querySelectorAll<T>(selector)).filter((el) => !el.closest('.tab-view--kept'));
+}
+
 function optionsOnPage(): ReportTarget[] {
   const seen = new Set<string>();
   const out: ReportTarget[] = [];
-  for (const el of Array.from(document.querySelectorAll('main [data-report-id]'))) {
+  for (const el of onScreen<Element>('main [data-report-id]')) {
     const t = targetOf(el);
     const k = keyOf(t);
     if (seen.has(k)) continue;
@@ -716,12 +721,12 @@ export function useReportedMark(pack: ReportPack | undefined, page: PageId, tick
     const t = pack.target;
     const sameLoad = (e: HTMLElement) => !!t.load && e.dataset.reportUrl === t.load.url && Number(e.dataset.reportT) === t.load.t;
     const mark = () => {
-      const all = Array.from(document.querySelectorAll<HTMLElement>('main [data-report-id]')).filter((el) => el.dataset.reportId === id);
+      const all = onScreen('main [data-report-id]').filter((el) => el.dataset.reportId === id);
       // The same item on the same load; a pack without a load goes by its words.
       const exact = t.load ? all.find((e) => e.dataset.reportLabel === t.label && sameLoad(e)) : all.find((e) => e.dataset.reportLabel === t.label && e.dataset.reportDetail === (t.detail ?? undefined));
       if (!exact && tries === 0) {
         // Inside something folded, such as an event's properties: unfold what holds it, once.
-        const holders = Array.from(document.querySelectorAll<HTMLElement>('main [data-report-holds]')).filter((h) => (h.dataset.reportHolds ?? '').split('\n').includes(t.label));
+        const holders = onScreen('main [data-report-holds]').filter((h) => (h.dataset.reportHolds ?? '').split('\n').includes(t.label));
         const holder = holders.find(sameLoad) ?? (t.load ? undefined : holders[0]);
         holder?.querySelector<HTMLElement>('[aria-expanded="false"]')?.click();
       }

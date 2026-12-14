@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { onScreen } from './on-screen.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
@@ -111,7 +112,7 @@ try {
   const b = await context.newPage();
   await b.goto(`${SITE}/`);
   await wait(1200);
-  const panel = await context.newPage();
+  const panel = onScreen(await context.newPage());
   const errors = [];
   panel.on('pageerror', (e) => errors.push(String(e)));
   await panel.addInitScript(() => {
@@ -222,7 +223,7 @@ try {
   check(Array.isArray(kept2) && kept2.length > 0, 'restart: its journey is still there');
 
   // ---- 8. Deleting: one, then all, with a question first.
-  const panel2 = await context.newPage();
+  const panel2 = onScreen(await context.newPage());
   panel2.on('pageerror', (e) => errors.push(String(e)));
   await panel2.addInitScript(() => {
     Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'visible', configurable: true });

@@ -3,9 +3,11 @@
 // Re-check (replay the TAM's browsing and compare with the good run) and the Log (every DY request,
 // cookie and page note, and the scripted click test). Open, at the foot of the rail (or a file
 // dropped anywhere on the panel), reads a HAR or a saved log instead of the tab, until Close.
+// Each tab has a panel of its own (TabPanel), shown once it has read its tab and kept for a while
+// after you leave it, so switching tabs goes straight from one to the next (src/panel/tabs.ts).
 
-import { render, type ComponentChildren } from 'preact';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { Component, render, type ComponentChildren } from 'preact';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { dashboardReport } from '../checks/dashboard.ts';
 import { checksSeen, qaSeen, fixList, type FixList } from '../checks/fixes.ts';
 import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } from '../checks/findings.ts';
@@ -29,7 +31,7 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { Atomise, FileContext, FileIcon, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, useStored, Waiting, type OpenedFile, type PageId } from './parts.tsx';
+import { Atomise, FileContext, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
 import { logMarkOf, readLogMarks } from './log-marks.ts';
@@ -40,6 +42,7 @@ import { checksOf, readPack } from '../checks/report-pack.ts';
 import { isZip, unzip } from '../shared/zip.ts';
 import { changedChecks, mainClass, nowStatus, pageLabelOf, ReportBanner, ReportLayer, useReportedMark, useReportFlow, WrongIcon, type ReportContext } from './report.tsx';
 import { SetupPage } from './setup-page.tsx';
+import { keepTabs, READY_WAIT_MS, shownTab } from './tabs.ts';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
 import { SavedData } from './saved-data.tsx';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
@@ -113,8 +116,9 @@ function useActiveTab(windowId: number | null): TabInfo | null {
   useEffect(() => {
     if (windowId === null) return;
     let alive = true;
+    // Only another tab or another address changes what the panel follows: other tabs loading don't.
     const refresh = (): void => {
-      void readTab(windowId).then((t) => alive && setTab(t));
+      void readTab(windowId).then((t) => alive && setTab((prev) => (prev && t && prev.tabId === t.tabId && prev.url === t.url ? prev : t)));
     };
     const onActivated = (info: chrome.tabs.OnActivatedInfo): void => {
       if (info.windowId === windowId) refresh();
@@ -143,26 +147,95 @@ function useActiveTab(windowId: number | null): TabInfo | null {
   return tab;
 }
 
-/** Whether the TAM has allowed the extension on this site. Null while checking. */
-function useAllowed(host: string | null): boolean | null {
-  const [allowed, setAllowed] = useState<boolean | null>(null);
+/**
+ * What a tab's panel shows, read together: whether the TAM allowed the extension on the tab's site,
+ * the tab's log, the findings opened and the QA journey. Nothing is cleared while the next read is
+ * on its way, and the site (host) changes together with the rest, so the panel never shows one
+ * site's state under another's name. While `live`, it follows their changes; a panel kept for later
+ * holds what it last read, and reads again when its tab is back.
+ */
+interface TabData {
+  host: string | null;
+  /** Null when the tab has no site. */
+  allowed: boolean | null;
+  raw: LogEntry[];
+  seen: string[] | undefined;
+  qa: QaState | undefined;
+}
+
+function useTabData(tab: TabInfo, live: boolean): [TabData | null, (patch: Partial<TabData>) => void] {
+  const [data, setData] = useState<TabData | null>(null);
+  const host = tab.url ? hostOf(tab.url) : null;
+  const { tabId } = tab;
+  // Whether the tab changed while its panel was kept for later: if not, coming back reads nothing
+  // again (and works nothing out again), so the panel is back as it was, at once.
+  const changed = useRef(true);
+  const current = useRef(data);
+  current.current = data;
   useEffect(() => {
-    setAllowed(null);
-    if (!host) return;
-    let alive = true;
-    const check = (): void => {
-      void chrome.permissions.contains({ origins: sitePatterns(host) }).then((ok) => alive && setAllowed(ok));
+    const keys = [logKey(tabId), seenKey(tabId), qaKey(tabId)];
+    const onStorage: StorageListener = (changes, area) => {
+      if (area === 'session' && keys.some((k) => changes[k])) changed.current = true;
     };
-    check();
-    chrome.permissions.onAdded.addListener(check);
-    chrome.permissions.onRemoved.addListener(check);
+    const onPermissions = (): void => {
+      changed.current = true;
+    };
+    chrome.storage.onChanged.addListener(onStorage);
+    chrome.permissions.onAdded.addListener(onPermissions);
+    chrome.permissions.onRemoved.addListener(onPermissions);
     return () => {
-      alive = false;
-      chrome.permissions.onAdded.removeListener(check);
-      chrome.permissions.onRemoved.removeListener(check);
+      chrome.storage.onChanged.removeListener(onStorage);
+      chrome.permissions.onAdded.removeListener(onPermissions);
+      chrome.permissions.onRemoved.removeListener(onPermissions);
     };
-  }, [host]);
-  return allowed;
+  }, [tabId]);
+  useEffect(() => {
+    if (!live) return;
+    const keys = { log: logKey(tabId), seen: seenKey(tabId), qa: qaKey(tabId) };
+    let alive = true;
+    let read = false;
+    // Changes that arrive before the read answers are newer than it.
+    const early: Partial<TabData> = {};
+    const patch = (p: Partial<TabData>): void => {
+      if (!alive) return;
+      if (read) setData((d) => (d ? { ...d, ...p } : d));
+      else Object.assign(early, p);
+    };
+    const onStorage: StorageListener = (changes, area) => {
+      if (area !== 'session') return;
+      const p: Partial<TabData> = {};
+      if (changes[keys.log]) p.raw = (changes[keys.log].newValue ?? []) as LogEntry[];
+      if (changes[keys.seen]) p.seen = changes[keys.seen].newValue as string[] | undefined;
+      if (changes[keys.qa]) p.qa = changes[keys.qa].newValue as QaState | undefined;
+      if (Object.keys(p).length) patch(p);
+    };
+    const allowedNow = (): Promise<boolean | null> =>
+      host ? chrome.permissions.contains({ origins: sitePatterns(host) }).catch(() => false) : Promise.resolve(null);
+    const onPermissions = (): void => void allowedNow().then((allowed) => patch({ allowed }));
+    chrome.storage.onChanged.addListener(onStorage);
+    chrome.permissions.onAdded.addListener(onPermissions);
+    chrome.permissions.onRemoved.addListener(onPermissions);
+    if (!changed.current && current.current?.host === host) {
+      // Back from being kept, and nothing changed meanwhile.
+      read = true;
+    } else {
+      void Promise.all([allowedNow(), chrome.storage.session.get(Object.values(keys)).catch(() => ({}) as Record<string, unknown>)]).then(([allowed, r]) => {
+        if (!alive) return;
+        read = true;
+        setData({ host, allowed, raw: (r[keys.log] ?? []) as LogEntry[], seen: r[keys.seen] as string[] | undefined, qa: r[keys.qa] as QaState | undefined, ...early });
+      });
+    }
+    return () => {
+      // From here, what the tab changes is noted (see above), not followed.
+      changed.current = false;
+      alive = false;
+      chrome.storage.onChanged.removeListener(onStorage);
+      chrome.permissions.onAdded.removeListener(onPermissions);
+      chrome.permissions.onRemoved.removeListener(onPermissions);
+    };
+  }, [tabId, host, live]);
+  const update = useCallback((p: Partial<TabData>) => setData((d) => (d ? { ...d, ...p } : d)), []);
+  return [data, update];
 }
 
 /** The tab's log, live from session storage. */
@@ -186,12 +259,15 @@ function useLog(tabId: number | null): LogEntry[] {
   return log;
 }
 
-function useNow(every: number): number {
+/** The time, every so often; it holds still in a panel kept for later (off: false). */
+function useNow(every: number, on = true): number {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
+    if (!on) return;
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), every);
     return () => clearInterval(t);
-  }, [every]);
+  }, [every, on]);
   return now;
 }
 
@@ -210,41 +286,11 @@ function useWakeAt(at: number): number {
   return woke;
 }
 
-/** A value kept in session storage for one tab, live: the findings opened, the QA journey. */
-function useTabValue<T>(key: string | null): [T | undefined, (v: T | undefined) => void, boolean] {
-  const [value, setValue] = useState<T | undefined>(undefined);
-  const [loaded, setLoaded] = useState<string | null>(null);
-  useEffect(() => {
-    setValue(undefined);
-    if (!key) return;
-    let alive = true;
-    void chrome.storage.session.get(key).then((r) => {
-      if (!alive) return;
-      setValue(r[key] as T | undefined);
-      setLoaded(key);
-    });
-    const onStorage: StorageListener = (changes, area) => {
-      if (area === 'session' && changes[key]) setValue(changes[key].newValue as T | undefined);
-    };
-    chrome.storage.onChanged.addListener(onStorage);
-    return () => {
-      alive = false;
-      chrome.storage.onChanged.removeListener(onStorage);
-    };
-  }, [key]);
-  const set = (v: T | undefined): void => {
-    setValue(v);
-    if (!key) return;
-    void (v === undefined ? chrome.storage.session.remove(key) : chrome.storage.session.set({ [key]: v })).catch(() => undefined);
-  };
-  return [value, set, loaded === key && key !== null];
-}
-
 /** A replay whose panel stopped refreshing its state this long ago ended with that panel. */
 const REPLAY_STALE_MS = 12_000;
 
 /** The QA replay going on (or just ended) on this site: this panel's own, or another window's. */
-function useReplay(site: string | null): RunState | null {
+function useReplay(site: string | null, live = true): RunState | null {
   const [mine, setMine] = useState<RunState | null>(runner.state);
   useEffect(() => {
     const off = runner.subscribe(setMine);
@@ -253,7 +299,7 @@ function useReplay(site: string | null): RunState | null {
     };
   }, []);
   const stored = useStored<RunState>('session', RUN_STATE_KEY);
-  const now = useNow(3000);
+  const now = useNow(3000, live);
   const s = mine ?? stored;
   if (!s || !site || s.site !== site) return null;
   if (s !== mine && s.phase !== 'done' && now - s.at > REPLAY_STALE_MS) return null;
@@ -453,9 +499,9 @@ function ClickTest(props: { log: LogEntry[]; tabId: number; now: number }) {
       <details>
         <summary>Use a CSS selector instead</summary>
         <form class="selector-form" onSubmit={submit}>
-          <label for="selector">CSS selector</label>
+          <label for={`selector-${props.tabId}`}>CSS selector</label>
           <input
-            id="selector"
+            id={`selector-${props.tabId}`}
             value={selector}
             placeholder="button.add-to-cart"
             spellcheck={false}
@@ -1050,13 +1096,12 @@ function openingPage(file: OpenedFile): PageId {
 }
 
 /** Every page, read from an opened HAR or saved log instead of the tab, under a banner with Close. */
-function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => void; notice: ComponentChildren }) {
-  const { file } = props;
+function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => void; notice: ComponentChildren; masked: boolean; onMask: (on: boolean) => void }) {
+  const { file, masked, onMask: setMasked } = props;
   // A saved log was exported as stored, so its notes are aligned like the tab's. A HAR's are already on one clock.
   const log = useMemo(() => alignNotes(file.log), [file]);
   // A report pack opens on the page it was made on.
   const [page, setPage] = useState<PageId>(() => openingPage(file));
-  const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
@@ -1281,30 +1326,65 @@ async function waitForUrl(tabId: number, ok: (url: string) => boolean, ms: numbe
   return false;
 }
 
-function App() {
-  // A HAR or a saved log the TAM opened: while one is open, every page reads it instead of the tab.
-  const [file, setFile] = useState<OpenedFile | null>(null);
-  const [reading, setReading] = useState<{ name: string; bytes: number } | null>(null);
-  const [problem, setProblem] = useState<FileProblem | null>(null);
-  const picker = useRef<HTMLInputElement>(null);
-  const dragging = useFileDrop((files) => void openFiles(files));
-  const windowId = useWindowId();
-  const followed = useActiveTab(windowId);
+interface TabPanelProps {
+  /** The tab, with its latest address. */
+  tab: TabInfo;
+  windowId: number;
+  /** Its tab is the one followed: the panel follows its changes. A panel kept for later holds still. */
+  live: boolean;
+  /** On screen (not kept for later, nor behind an opened file). */
+  shown: boolean;
+  masked: boolean;
+  onMask: (on: boolean) => void;
+  /** Where it opens: the page this tab was on last time, or the page you're on now. */
+  initialPage: PageId;
+  onPage: (tabId: number, page: PageId) => void;
+  /** Its first read is in (and its page's): it can be shown. False as it goes. */
+  onReady: (tabId: number, ready: boolean) => void;
+  notice: ComponentChildren;
+  onOpenFile: () => void;
+  onOpenVisit: (v: VisitMeta) => void;
+}
+
+const NO_LOG: LogEntry[] = [];
+
+function writeTabValue(key: string, v: unknown): void {
+  void (v === undefined ? chrome.storage.session.remove(key) : chrome.storage.session.set({ [key]: v })).catch(() => undefined);
+}
+
+/**
+ * A tab's panel, drawn again only when its own props change: switching tabs shows one panel and
+ * hides another without working either out again. Where it opens only counts the first time.
+ */
+class KeptPanel extends Component<TabPanelProps> {
+  shouldComponentUpdate(next: TabPanelProps): boolean {
+    return (Object.keys(next) as Array<keyof TabPanelProps>).some((k) => k !== 'initialPage' && next[k] !== this.props[k]);
+  }
+  render() {
+    return <TabPanel {...this.props} />;
+  }
+}
+
+/** One tab's panel: the rail and its pages while watching, or what to do next. */
+function TabPanel(props: TabPanelProps) {
+  const { windowId, live, shown, masked, onMask: setMasked } = props;
   // While "New visitor" takes the tab through a blank page, the panel stays on the site.
   const [resetting, setResetting] = useState<{ tab: TabInfo; since: number } | null>(null);
   const [resetAt, setResetAt] = useState<number | null>(null);
-  const tab = resetting?.tab ?? followed;
-  const host = tab?.url ? hostOf(tab.url) : null;
+  const tab = resetting?.tab ?? props.tab;
+  const [data, update] = useTabData(tab, live);
+  // The site as read with the rest: it changes when the tab's new state is in, not before.
+  const host = data?.host ?? null;
   const site = host ? siteOf(host) : null;
-  const allowed = useAllowed(host);
+  const allowed = data?.allowed ?? null;
   // As stored, for export; and with the page's notes on the browser's clock, for reading.
-  const raw = useLog(tab?.tabId ?? null);
+  const raw = data?.raw ?? NO_LOG;
   const log = useMemo(() => alignNotes(raw), [raw]);
-  const now = useNow(2000);
+  const now = useNow(2000, live);
 
-  // The panel opens on the dashboard.
-  const [page, setPage] = useState<PageId>('home');
-  const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
+  // The page this tab was on, or the page you were on when you first came to it.
+  const [page, setPage] = useState<PageId>(props.initialPage);
+  useEffect(() => props.onPage(tab.tabId, page), [page]);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
@@ -1332,25 +1412,34 @@ function App() {
   );
 
   // Alert dots: findings not opened yet. A page's findings count as opened while it is on screen.
-  const tabId = tab?.tabId ?? null;
-  const [seenList, setSeenList, seenLoaded] = useTabValue<string[]>(tabId === null ? null : seenKey(tabId));
+  const tabId = tab.tabId;
+  const seenList = data?.seen;
+  const setSeenList = (v: string[] | undefined): void => {
+    update({ seen: v });
+    writeTabValue(seenKey(tabId), v);
+  };
+  const seenLoaded = !!data;
   const seen = useMemo(() => new Set(seenList ?? []), [seenList]);
   const unseen = useMemo(() => unseenByPage(findings, seen), [findings, seen]);
   const visible = useVisible();
   useEffect(() => {
-    // While a file is open, the tab's findings aren't on screen.
-    if (file || !visible || !seenLoaded || !isFindingPage(page)) return;
+    // Only on screen: not while kept for later, nor behind an opened file.
+    if (!shown || !visible || !seenLoaded || !isFindingPage(page)) return;
     const fresh = findings.filter((f) => f.page === page && !seen.has(f.key)).map((f) => f.key);
     if (fresh.length) setSeenList([...(seenList ?? []), ...fresh].slice(-500));
-  }, [file, visible, seenLoaded, page, findings, seen]);
+  }, [shown, visible, seenLoaded, page, findings, seen]);
 
   // The go-live QA journey, if one is running in this tab.
-  const [qa, setQa] = useTabValue<QaState>(tabId === null ? null : qaKey(tabId));
+  const qa = data?.qa;
+  const setQa = (v: QaState | undefined): void => {
+    update({ qa: v });
+    writeTabValue(qaKey(tabId), v);
+  };
   // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
   const logMarks = useMemo(readLogMarks, [page]);
   const logMark = useMemo(() => logMarkOf(reports.api, logMarks), [reports, logMarks]);
   // A replay of a saved run on this site, going on in a window of its own: QA shows its tab's journey.
-  const replay = useReplay(site);
+  const replay = useReplay(site, live);
   const replaying = !!replay && replay.phase !== 'done';
   const replayRaw = useLog(replaying ? replay!.tabId : null);
   const replayLog = useMemo(() => (replaying ? alignNotes(replayRaw).filter((e) => e.t >= replay!.started) : null), [replaying, replayRaw, replay?.started]);
@@ -1404,6 +1493,10 @@ function App() {
 
   // Spot something wrong (0.8): Wrong? in the rail, then the pick, the form and the pack.
   const flow = useReportFlow(page);
+  // Pick mode listens on the whole panel: it ends when this tab's panel goes out of view.
+  useEffect(() => {
+    if (!shown && flow.stage?.step === 'pick') flow.cancel();
+  }, [shown]);
   const reportCtx = (): ReportContext => ({
     page,
     pageLabel: pageLabelOf(page),
@@ -1514,57 +1607,6 @@ function App() {
     if (replay?.phase === 'done' && replay.runId) setShownRun(replay.runId);
   }, [replay?.phase, replay?.runId]);
 
-  /** Open the first of the files picked or dropped: a HAR, or a log the Atomiser saved. */
-  async function openFiles(files: File[]): Promise<void> {
-    const f = files[0];
-    if (!f || reading) return;
-    setProblem(null);
-    if (f.size > MAX_FILE_BYTES) {
-      setProblem({ name: f.name, text: `It’s ${sizeOf(f.size)}, and the panel reads up to ${sizeOf(MAX_FILE_BYTES)}. Record a shorter journey.` });
-      return;
-    }
-    setReading({ name: f.name, bytes: f.size });
-    try {
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      // Let the reading card show before the file is parsed, which holds the panel up for a moment.
-      await new Promise((r) => setTimeout(r, 30));
-      // A report pack (0.8): its log opens, with what was reported.
-      if (isZip(bytes)) {
-        const files = await unzip(bytes).catch(() => null);
-        const dec = new TextDecoder();
-        const checks = files?.get('checks.json');
-        const logFile = files?.get('log.json');
-        const pack = checks ? readPack(dec.decode(checks)) : null;
-        if (!pack || !logFile) {
-          setProblem({ name: f.name, text: 'It’s a zip, but not a report pack from the Atomiser. Open the HAR or log inside it instead.' });
-          return;
-        }
-        const result = openFile(dec.decode(logFile));
-        if (result.ok) setFile({ name: f.name, bytes: f.size, summary: result.summary, log: result.log, report: pack });
-        else setProblem({ name: f.name, text: `Its log couldn’t be read: ${result.error}` });
-        return;
-      }
-      const text = new TextDecoder().decode(bytes);
-      const result = openFile(text);
-      if (result.ok) setFile({ name: f.name, bytes: f.size, summary: result.summary, log: result.log });
-      else setProblem({ name: f.name, text: result.error });
-    } catch {
-      setProblem({ name: f.name, text: 'The browser couldn’t read it.' });
-    } finally {
-      setReading(null);
-    }
-  }
-
-  /** An earlier visit on the site, opened like a saved log. */
-  async function showVisit(v: VisitMeta): Promise<void> {
-    setProblem(null);
-    const opened = await openVisit(v);
-    if (opened) setFile(opened);
-    else setProblem({ name: `the visit of ${rangeOf(v.since, v.until)}`, text: 'It was deleted, or nothing was kept from it.' });
-  }
-
-  const chooseFile = () => picker.current?.click();
-
   function toggleRow(key: string): void {
     setOpenRows((prev) => {
       const next = new Set(prev);
@@ -1638,49 +1680,46 @@ function App() {
     />
   );
 
-  const notice = problem && <FileNotice problem={problem} onDismiss={() => setProblem(null)} />;
-  const extras = (
-    <>
-      <input
-        ref={picker}
-        type="file"
-        accept=".har,.json,.zip,application/json,application/zip"
-        hidden
-        onChange={(e) => {
-          const input = e.currentTarget;
-          const files = Array.from(input.files ?? []);
-          // Cleared, so picking the same file again opens it again.
-          input.value = '';
-          void openFiles(files);
-        }}
-      />
-      {dragging && !reading && <DropOverlay />}
-      {reading && <ReadingCard name={reading.name} bytes={reading.bytes} />}
-    </>
+  const notice = props.notice;
+  const chooseFile = props.onOpenFile;
+
+  // Shown once its first read is in, and what its page reads on the way (LoadGate): one frame, whole.
+  const pending = useRef(0);
+  const isReady = useRef(false);
+  const [, setGateTick] = useState(0);
+  const gate = useMemo<LoadGate>(
+    () => ({
+      begin() {
+        if (isReady.current) return () => undefined;
+        pending.current++;
+        let open = true;
+        return () => {
+          if (!open) return;
+          open = false;
+          pending.current--;
+          if (!isReady.current) setGateTick((n) => n + 1);
+        };
+      },
+    }),
+    [],
+  );
+  useEffect(() => {
+    if (isReady.current || !data || pending.current > 0) return;
+    isReady.current = true;
+    props.onReady(tabId, true);
+  });
+  useEffect(() => () => props.onReady(tabId, false), []);
+
+  if (!data) return null;
+  const wrap = (body: ComponentChildren) => (
+    <LoadGateContext.Provider value={gate}>
+      <LiveContext.Provider value={live}>{body}</LiveContext.Provider>
+    </LoadGateContext.Provider>
   );
 
-  // A file is open: every page reads it, until Close.
-  if (file) {
-    return (
-      <>
-        <FileView
-          key={file.visit?.id ?? `${file.name}|${file.bytes}`}
-          file={file}
-          notice={notice}
-          onOpen={chooseFile}
-          onClose={() => {
-            setFile(null);
-            setProblem(null);
-          }}
-        />
-        {extras}
-      </>
-    );
-  }
-
   // Watching: the rail and its pages.
-  if (state === 'watching' && tab) {
-    return (
+  if (state === 'watching') {
+    return wrap(
       <MaskContext.Provider value={mask}>
       <NoteBase.Provider value={noteBase}>
       <ShareContext.Provider value={share}>
@@ -1716,7 +1755,7 @@ function App() {
               share={share}
               visitor={site && <NewVisitor site={site} tabId={tab.tabId} log={log} resetAt={resetAt} busy={replaying || !!resetting} onNewVisitor={() => newVisitor(tabOrigins())} />}
             >
-              {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={(v) => void showVisit(v)} />}
+              {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={props.onOpenVisit} />}
               <SavedData />
             </DashboardPage>
           )}
@@ -1764,15 +1803,14 @@ function App() {
           )}
         </main>
       </div>
-      {extras}
       </ShareContext.Provider>
       </NoteBase.Provider>
-      </MaskContext.Provider>
+      </MaskContext.Provider>,
     );
   }
 
   // Not watching yet: what to do next, and any log kept from before.
-  return (
+  return wrap(
     <div class="app">
       <header class="head">
         <Logo />
@@ -1824,10 +1862,220 @@ function App() {
 
       {log.length > 0 && <LogList {...logView} />}
       {footer}
-      {extras}
-    </div>
+    </div>,
   );
 }
+
+/**
+ * The side panel: follows the active tab in its window, with a panel per tab (src/panel/tabs.ts).
+ * A HAR or a saved log the TAM opens is read instead of the tab, until Close.
+ */
+function App() {
+  // A HAR or a saved log the TAM opened: while one is open, every page reads it instead of the tab.
+  const [file, setFile] = useState<OpenedFile | null>(null);
+  const [reading, setReading] = useState<{ name: string; bytes: number } | null>(null);
+  const [problem, setProblem] = useState<FileProblem | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const dragging = useFileDrop((files) => void openFiles(files));
+  const windowId = useWindowId();
+  const followed = useActiveTab(windowId);
+  const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
+
+  // Each tab's panel, kept for a few tabs after you leave it, and shown once it has read its tab.
+  const [kept, setKept] = useState<readonly TabInfo[]>([]);
+  const [ready, setReady] = useState<ReadonlySet<number>>(new Set());
+  const closed = useRef(new Set<number>());
+  const last = useRef<number | null>(null);
+  const target = followed?.tabId ?? null;
+  const shown = shownTab(target, ready, last.current, kept);
+  // Each tab's page and scroll, while the panel is open (also for tabs whose panels weren't kept).
+  const memory = useRef(new Map<number, { page: PageId; y: number }>());
+  const owner = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    setKept((k) => keepTabs(k, followed, shown, closed.current));
+  }, [followed, shown]);
+  useEffect(() => {
+    const onRemoved = (id: number): void => {
+      closed.current.add(id);
+      memory.current.delete(id);
+      setKept((k) => keepTabs(k, null, last.current, closed.current));
+    };
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    return () => chrome.tabs.onRemoved.removeListener(onRemoved);
+  }, []);
+
+  const onReady = useCallback((id: number, ok: boolean) => {
+    setReady((r) => {
+      if (r.has(id) === ok) return r;
+      const next = new Set(r);
+      if (ok) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  // A panel that hasn't read its tab in time is shown anyway, with what it has.
+  useEffect(() => {
+    if (target === null || ready.has(target)) return;
+    const t = setTimeout(() => onReady(target, true), READY_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [target, ready]);
+  const onPage = useCallback((id: number, page: PageId) => {
+    memory.current.set(id, { y: memory.current.get(id)?.y ?? 0, page });
+  }, []);
+
+  // The panels' own props follow a frame behind: a switch first only shows one panel and hides the
+  // other, then (once that frame is drawn) the one you left holds still and the one you came back
+  // to follows its tab again. A panel reading its tab for the first time follows it at once.
+  const [settled, setSettled] = useState<{ target: number | null; shown: number | null }>({ target: null, shown: null });
+  const onScreen = file ? null : shown;
+  useEffect(() => {
+    if (settled.target !== target || settled.shown !== onScreen) setSettled({ target, shown: onScreen });
+  });
+
+  // The scroll is the page's (one for the whole panel): each tab's is noted as you scroll, and put
+  // back when its panel is shown again, before the frame is drawn. An opened file starts at the top.
+  const scroller = onScreen;
+  useEffect(() => {
+    const onScroll = (): void => {
+      const id = owner.current;
+      if (id !== null) memory.current.set(id, { page: memory.current.get(id)?.page ?? 'home', y: window.scrollY });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+  useLayoutEffect(() => {
+    last.current = shown;
+  }, [shown]);
+  useLayoutEffect(() => {
+    owner.current = scroller;
+    window.scrollTo(0, scroller === null ? 0 : memory.current.get(scroller)?.y ?? 0);
+  }, [scroller]);
+
+  /** Open the first of the files picked or dropped: a HAR, or a log the Atomiser saved. */
+  async function openFiles(files: File[]): Promise<void> {
+    const f = files[0];
+    if (!f || reading) return;
+    setProblem(null);
+    if (f.size > MAX_FILE_BYTES) {
+      setProblem({ name: f.name, text: `It’s ${sizeOf(f.size)}, and the panel reads up to ${sizeOf(MAX_FILE_BYTES)}. Record a shorter journey.` });
+      return;
+    }
+    setReading({ name: f.name, bytes: f.size });
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      // Let the reading card show before the file is parsed, which holds the panel up for a moment.
+      await new Promise((r) => setTimeout(r, 30));
+      // A report pack (0.8): its log opens, with what was reported.
+      if (isZip(bytes)) {
+        const files = await unzip(bytes).catch(() => null);
+        const dec = new TextDecoder();
+        const checks = files?.get('checks.json');
+        const logFile = files?.get('log.json');
+        const pack = checks ? readPack(dec.decode(checks)) : null;
+        if (!pack || !logFile) {
+          setProblem({ name: f.name, text: 'It’s a zip, but not a report pack from the Atomiser. Open the HAR or log inside it instead.' });
+          return;
+        }
+        const result = openFile(dec.decode(logFile));
+        if (result.ok) setFile({ name: f.name, bytes: f.size, summary: result.summary, log: result.log, report: pack });
+        else setProblem({ name: f.name, text: `Its log couldn’t be read: ${result.error}` });
+        return;
+      }
+      const text = new TextDecoder().decode(bytes);
+      const result = openFile(text);
+      if (result.ok) setFile({ name: f.name, bytes: f.size, summary: result.summary, log: result.log });
+      else setProblem({ name: f.name, text: result.error });
+    } catch {
+      setProblem({ name: f.name, text: 'The browser couldn’t read it.' });
+    } finally {
+      setReading(null);
+    }
+  }
+
+  /** An earlier visit on the site, opened like a saved log. */
+  const showVisit = useCallback(async function showVisit(v: VisitMeta): Promise<void> {
+    setProblem(null);
+    const opened = await openVisit(v);
+    if (opened) setFile(opened);
+    else setProblem({ name: `the visit of ${rangeOf(v.since, v.until)}`, text: 'It was deleted, or nothing was kept from it.' });
+  }, []);
+
+  const chooseFile = useCallback(() => picker.current?.click(), []);
+
+  const notice = problem && <FileNotice problem={problem} onDismiss={() => setProblem(null)} />;
+  const extras = (
+    <>
+      <input
+        ref={picker}
+        type="file"
+        accept=".har,.json,.zip,application/json,application/zip"
+        hidden
+        onChange={(e) => {
+          const input = e.currentTarget;
+          const files = Array.from(input.files ?? []);
+          // Cleared, so picking the same file again opens it again.
+          input.value = '';
+          void openFiles(files);
+        }}
+      />
+      {dragging && !reading && <DropOverlay />}
+      {reading && <ReadingCard name={reading.name} bytes={reading.bytes} />}
+    </>
+  );
+
+  // Where the page you're on now is noted: a tab seen for the first time opens on it.
+  const here = last.current !== null ? memory.current.get(last.current)?.page : undefined;
+
+  return (
+    <>
+      {/* A file is open: every page reads it, until Close. */}
+      {file && (
+        <FileView
+          key={file.visit?.id ?? `${file.name}|${file.bytes}`}
+          file={file}
+          notice={notice}
+          onOpen={chooseFile}
+          onClose={() => {
+            setFile(null);
+            setProblem(null);
+          }}
+          masked={masked}
+          onMask={setMasked}
+        />
+      )}
+      {/* In the order the tabs opened, so a panel's place on the page never moves. */}
+      {windowId !== null &&
+        [...kept]
+          .sort((a, b) => a.tabId - b.tabId)
+          .map((t) => {
+            const on = t.tabId === onScreen;
+            const settledOn = t.tabId === settled.shown;
+            return (
+              <div key={t.tabId} class={on ? 'tab-view' : 'tab-view tab-view--kept'} inert={!on} aria-hidden={on ? undefined : 'true'}>
+                <KeptPanel
+                  tab={t}
+                  windowId={windowId}
+                  live={ready.has(t.tabId) ? t.tabId === settled.target : t.tabId === target}
+                  shown={settledOn}
+                  masked={masked}
+                  onMask={setMasked}
+                  initialPage={memory.current.get(t.tabId)?.page ?? here ?? 'home'}
+                  onPage={onPage}
+                  onReady={onReady}
+                  notice={settledOn ? notice : null}
+                  onOpenFile={chooseFile}
+                  onOpenVisit={showVisit}
+                />
+              </div>
+            );
+          })}
+      {extras}
+    </>
+  );
+}
+
+
 
 /** A page load the watcher didn't see start: shown on every page, instead of swapping the panel for Reload. */
 function MissedNotice({ path, shown, onReload }: { path: string; shown: string | null; onReload: () => void }) {

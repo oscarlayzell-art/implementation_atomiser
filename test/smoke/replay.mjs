@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { onScreen } from './on-screen.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
@@ -207,7 +208,7 @@ try {
   const tam = await context.newPage();
   await tam.goto(`${SITE}/`);
   await wait(800);
-  const panel = await context.newPage();
+  const panel = onScreen(await context.newPage());
   const errors = [];
   panel.on('pageerror', (e) => errors.push(String(e)));
   await panel.addInitScript(() => {

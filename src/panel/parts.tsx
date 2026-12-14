@@ -2,7 +2,7 @@
 // check rows and page headers.
 
 import { createContext, type ComponentChildren } from 'preact';
-import { useContext, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { noteText, type Evidence, type NoteContext } from '../checks/notes.ts';
 import { fixForCheck, type FixList } from '../checks/fixes.ts';
 import { ticketMarkdown } from '../checks/share.ts';
@@ -18,20 +18,48 @@ export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'e
 
 type StorageListener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => void;
 
+/**
+ * A tab's panel is shown only once what it reads has arrived: each read from storage under a
+ * LoadGate counts as pending until it answers, so a tab you switch to appears whole, in one frame.
+ */
+export interface LoadGate {
+  /** A read starts; call what it returns when it has answered (or is no longer needed). */
+  begin(): () => void;
+}
+export const LoadGateContext = createContext<LoadGate | null>(null);
+
+/**
+ * False in a tab's panel that is kept, hidden, for when you come back to its tab: what it shows
+ * holds still, and the costlier reads wait until it is in view again.
+ */
+export const LiveContext = createContext(true);
+
+/** A read from storage, counted by the panel's LoadGate (if any) until it answers. */
+export function useLoadGate(): LoadGate | null {
+  return useContext(LoadGateContext);
+}
+
 /** A value in extension storage, live. */
 export function useStored<T>(area: 'local' | 'session', key: string | null): T | null {
   const [value, setValue] = useState<T | null>(null);
+  const gate = useLoadGate();
   useEffect(() => {
     setValue(null);
     if (!key) return;
     let alive = true;
-    void chrome.storage[area].get(key).then((r) => alive && setValue((r[key] ?? null) as T | null));
+    const done = gate?.begin();
+    void chrome.storage[area]
+      .get(key)
+      .then((r) => alive && setValue((r[key] ?? null) as T | null))
+      .catch(() => undefined)
+      .finally(() => done?.());
     const on: StorageListener = (changes, a) => {
       if (a === area && changes[key]) setValue((changes[key].newValue ?? null) as T | null);
     };
     chrome.storage.onChanged.addListener(on);
     return () => {
       alive = false;
+      done?.();
       chrome.storage.onChanged.removeListener(on);
     };
   }, [area, key]);
@@ -472,13 +500,17 @@ export function useRemembered<T extends string | boolean>(key: string, initial: 
       return initial;
     }
   });
-  const set = (v: T): void => {
-    setValue(v);
-    try {
-      localStorage.setItem(key, JSON.stringify(v));
-    } catch {
-      // Not kept; fine for this session.
-    }
-  };
+  // The same function from render to render, so a part given it needn't draw again.
+  const set = useCallback(
+    (v: T): void => {
+      setValue(v);
+      try {
+        localStorage.setItem(key, JSON.stringify(v));
+      } catch {
+        // Not kept; fine for this session.
+      }
+    },
+    [key],
+  );
   return [value, set];
 }
