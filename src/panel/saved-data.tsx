@@ -2,7 +2,8 @@
 // visits, test logins), Back up to a file, and Restore from one. A backup carries everything from one
 // build to another, or from one computer to another. Restore adds and never deletes (src/shared/backup.ts).
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useContext, useEffect, useRef, useState } from 'preact/hooks';
+import { LiveContext, useLoadGate } from './parts.tsx';
 import { backupFileName, countSaved, countsText, isPanelKey, makeBackup, parseBackup, restorePlan, type SavedCounts } from '../shared/backup.ts';
 
 const VERSION = chrome.runtime.getManifest().version;
@@ -18,17 +19,24 @@ function panelStore(): Record<string, string> {
 
 function useCounts(): SavedCounts | null {
   const [counts, setCounts] = useState<SavedCounts | null>(null);
+  const gate = useLoadGate();
+  // A tab's panel kept for later doesn't read: it reads again when its tab is back in view.
+  const live = useContext(LiveContext);
   useEffect(() => {
+    if (!live) return;
     let alive = true;
-    const read = () => void chrome.storage.local.get(null).then((all) => alive && setCounts(countSaved(all)));
-    read();
-    const on = (_c: unknown, area: string) => area === 'local' && read();
+    const read = () => chrome.storage.local.get(null).then((all) => alive && setCounts(countSaved(all)));
+    // A tab's panel shows once the first count is in, so the line doesn't arrive after it.
+    const done = gate?.begin();
+    void read().catch(() => undefined).finally(() => done?.());
+    const on = (_c: unknown, area: string) => area === 'local' && void read().catch(() => undefined);
     chrome.storage.onChanged.addListener(on);
     return () => {
       alive = false;
+      done?.();
       chrome.storage.onChanged.removeListener(on);
     };
-  }, []);
+  }, [live]);
   return counts;
 }
 

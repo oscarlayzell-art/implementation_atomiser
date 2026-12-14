@@ -89,6 +89,8 @@ export async function panelPicture(root: HTMLElement = document.getElementById('
 
   const copy = root.cloneNode(true) as HTMLElement;
   syncForms(root, copy);
+  // Other tabs' panels, kept hidden for when you go back: never in the picture.
+  copy.querySelectorAll('.tab-view--kept').forEach((el) => el.remove());
   copy.querySelectorAll(SECRET).forEach((el) => {
     const note = document.createElement('div');
     note.className = el.className;
