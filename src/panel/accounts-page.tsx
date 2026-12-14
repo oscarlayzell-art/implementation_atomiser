@@ -3,30 +3,33 @@
 // as Medium), then the longest since validated. An account opens to its latest run, notes, sections
 // and runs. Built in src/checks/accounts.ts from what the Atomiser keeps; the background notes each
 // host DY's script ran on. Nothing leaves the browser.
+//
+// 0.7.26: each new account is asked about once (Mine, A colleague's, Part of…), here under New and on
+// Home (accounts-ask.tsx). A colleague's accounts are a dated log on their own tab, out of the totals.
+// Add a site joins any account to this one; Move out undoes it.
 
 import type { ComponentChildren } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  ACCOUNTS_KEY,
   addAccount,
+  addCandidates,
   addUrl,
   agoText,
-  buildAccounts,
+  colleaguesOf,
   filterAccounts,
   HOSTS_KEY,
-  hostsFromLog,
   mediumOf,
   mergeAccounts,
-  noteHost,
+  moveOut,
   readSection,
   readUrl,
   setMeta,
+  setOwner,
   sortAccounts,
+  sortColleagues,
   totalsOf,
   type AccountFilter,
-  type AccountStore,
   type AccountView,
-  type AccountsInput,
   type Counts,
   type HostsSeen,
   type RunRef,
@@ -34,10 +37,9 @@ import {
   type SectionView,
   type SortBy,
 } from '../checks/accounts.ts';
-import type { QaRun, Triage } from '../checks/qa-runs.ts';
 import { adminUrl } from '../shared/dy.ts';
-import type { LogEntry } from '../shared/log.ts';
-import { visitLogKey, type SiteVisits } from '../shared/visits.ts';
+import { AnsweredLine, Ask, type Answered } from './accounts-ask.tsx';
+import { saveStore, useAccounts } from './accounts-data.ts';
 import { useRemembered } from './parts.tsx';
 
 /** Where opening a site lands: QA, on a saved run, on its Steps or Fixes. */
@@ -47,90 +49,6 @@ export interface OpenIntent {
   view: 'steps' | 'fixes';
 }
 export type OpenSite = (url: string, intent?: OpenIntent) => void;
-
-const WATCHED = /^(qaRuns|triage|visits):/;
-const isWatched = (k: string) => k === HOSTS_KEY || k === ACCOUNTS_KEY || WATCHED.test(k);
-
-/** Sites whose hosts were read from their newest saved visit this session (from before 0.7.23). */
-const backfilled = new Set<string>();
-
-async function readInput(): Promise<Omit<AccountsInput, 'now'>> {
-  const local = chrome.storage.local;
-  const keys = typeof local.getKeys === 'function' ? (await local.getKeys()).filter(isWatched) : null;
-  const all = (keys ? await local.get(keys) : await local.get(null)) as Record<string, unknown>;
-  const runs: Record<string, QaRun[]> = {};
-  const triage: Record<string, Triage> = {};
-  const visits: Record<string, SiteVisits> = {};
-  for (const [k, v] of Object.entries(all)) {
-    const m = /^(qaRuns|triage|visits):(.+)$/.exec(k);
-    if (!m || !v) continue;
-    if (m[1] === 'qaRuns' && Array.isArray(v)) runs[m[2]] = v as QaRun[];
-    else if (m[1] === 'triage') triage[m[2]] = v as Triage;
-    else if (m[1] === 'visits' && Array.isArray((v as SiteVisits).visits)) visits[m[2]] = v as SiteVisits;
-  }
-  return { hosts: (all[HOSTS_KEY] ?? {}) as HostsSeen, store: (all[ACCOUNTS_KEY] ?? {}) as AccountStore, runs, triage, visits };
-}
-
-/** Sites saved before 0.7.23 have visits but no hosts: their newest visit's log gives them, once. */
-async function backfill(input: Omit<AccountsInput, 'now'>): Promise<void> {
-  const known = new Set(Object.values(input.hosts).map((h) => h.site));
-  let hosts = input.hosts;
-  let changed = false;
-  for (const [site, index] of Object.entries(input.visits)) {
-    if (known.has(site) || backfilled.has(site)) continue;
-    backfilled.add(site);
-    const v = index.visits[0];
-    if (!v) continue;
-    const key = visitLogKey(v.id);
-    const log = ((await chrome.storage.local.get(key))[key] ?? []) as LogEntry[];
-    for (const h of hostsFromLog(log)) {
-      hosts = noteHost(hosts, h.host, h.section, h.t);
-      changed = true;
-    }
-  }
-  if (changed) {
-    // Merged with what the background wrote meanwhile: its sightings are newer.
-    const now = ((await chrome.storage.local.get(HOSTS_KEY))[HOSTS_KEY] ?? {}) as HostsSeen;
-    let merged = hosts;
-    for (const [host, h] of Object.entries(now)) merged = noteHost(merged, host, h.section, h.last);
-    await chrome.storage.local.set({ [HOSTS_KEY]: merged });
-  }
-}
-
-/** Everything the accounts are built from, read again whenever one of its keys changes. */
-function useAccountsInput(): Omit<AccountsInput, 'now'> | null {
-  const [input, setInput] = useState<Omit<AccountsInput, 'now'> | null>(null);
-  useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = () =>
-      void readInput()
-        .then((i) => {
-          if (!alive) return;
-          setInput(i);
-          void backfill(i).catch(() => undefined);
-        })
-        .catch(() => undefined);
-    load();
-    const on = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area !== 'local' || !Object.keys(changes).some(isWatched)) return;
-      clearTimeout(timer);
-      timer = setTimeout(load, 300);
-    };
-    chrome.storage.onChanged.addListener(on);
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-      chrome.storage.onChanged.removeListener(on);
-    };
-  }, []);
-  return input;
-}
-
-async function saveStore(change: (s: AccountStore) => AccountStore): Promise<void> {
-  const s = ((await chrome.storage.local.get(ACCOUNTS_KEY))[ACCOUNTS_KEY] ?? {}) as AccountStore;
-  await chrome.storage.local.set({ [ACCOUNTS_KEY]: change(s) });
-}
 
 // ---- Small parts -------------------------------------------------------------------------------
 
@@ -151,6 +69,12 @@ const CHEVRON_D = <path d="M9 6l6 6-6 6" />;
 const BACK_D = <path d="M15 6l-6 6 6 6" />;
 const PIN_D = <path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7" />;
 const PLUS_D = <path d="M12 5v14M5 12h14" />;
+const SEARCH_D = (
+  <>
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="M20 20l-4.2-4.2" />
+  </>
+);
 const CLOCK_D = (
   <>
     <circle cx="12" cy="12" r="9" />
@@ -227,6 +151,7 @@ function Row({ a, now, onOpen, onPick }: { a: AccountView; now: number; onOpen: 
             </span>
           )}
           {a.hidden && <Tag>Hidden</Tag>}
+          {a.isNew && <Tag accent>New</Tag>}
           {a.sections.length > 0 && a.sections.every((s) => s.label === 'Staging') && <Tag>Staging</Tag>}
           {a.due && <Tag accent>Due</Tag>}
         </span>
@@ -319,13 +244,110 @@ const SORTS: Array<[SortBy, string, string]> = [
   ['name', 'A–Z', 'By name'],
 ];
 
+/** A new account under New: the question, then what the answer did. */
+function NewRow({ a, all, now, onPick, onAnswered }: { a: AccountView; all: AccountView[]; now: number; onPick: (id: string) => void; onAnswered: (r: Answered) => void }) {
+  const host = a.sections[0]?.hosts[0]?.host ?? hostOfUrl(a.openUrl);
+  const section = a.sections.find((s) => s.id)?.id;
+  return (
+    <li class="acct-new">
+      <span class="acct-name">
+        <button type="button" class="acct-name-btn" onClick={() => onPick(a.id)} aria-label={`Open the ${a.name} account`}>
+          {a.name}
+        </button>
+        <Tag accent>New</Tag>
+      </span>
+      <span class="acct-host">
+        {host}
+        {section ? ` · section ${section}` : ''}
+      </span>
+      <span class="acct-when">
+        First seen {a.first !== null ? whenText(a.first, now) : 'recently'}
+        <span class="muted">
+          {' · '}
+          {a.latest ? 'Go-live QA run' : 'no QA run'}
+        </span>
+      </span>
+      <Ask a={a} all={all} onAnswered={onAnswered} />
+    </li>
+  );
+}
+
+/** A colleague's account: who for, when checked, its fixes, and Move to Mine. */
+function ColleagueRow({ a, now, onOpen, onPick }: { a: AccountView; now: number; onOpen: OpenSite; onPick: (id: string) => void }) {
+  const shown = hostOfUrl(a.openUrl);
+  const when = a.validated !== null && (a.lastLooked === null || a.validated >= a.lastLooked - 60_000) ? a.validated : a.lastLooked;
+  return (
+    <li class="acct-row">
+      <button type="button" class="acct-pick" onClick={() => onPick(a.id)} aria-label={`Open the ${a.name} account`}>
+        <span class="acct-name">
+          {a.name}
+          <span class="acct-for">{a.colleague ? `for ${a.colleague}` : 'no name given'}</span>
+        </span>
+        {shown && <span class="acct-host">{shown}</span>}
+        <span class="acct-when">
+          {when !== null ? `${a.validated !== null && when === a.validated ? 'Checked' : 'Looked at'} ${agoText(when, now) === 'today' || agoText(when, now) === 'yesterday' ? agoText(when, now) : dateText(when)}` : 'Not looked at yet'}
+          <span class="muted"> · {a.latest ? `Go-live QA, ${a.latest.done} of ${a.latest.total} steps` : 'no QA run'}</span>
+        </span>
+        {a.counts && <Pills c={a.counts} />}
+      </button>
+      <span class="acct-row-end">
+        {a.openUrl && <OpenButton url={a.openUrl} onOpen={onOpen} />}
+        <span class="acct-chevron" aria-hidden="true">
+          <Icon d={CHEVRON_D} />
+        </span>
+      </span>
+    </li>
+  );
+}
+
+type Tab = 'mine' | 'colleagues';
+
+function Colleagues(props: { accounts: AccountView[]; now: number; onOpen: OpenSite; onPick: (id: string) => void }) {
+  const [who, setWho] = useState<string | null | undefined>(undefined);
+  const names = colleaguesOf(props.accounts);
+  const shown = sortColleagues(props.accounts.filter((a) => who === undefined || a.colleague === who));
+  return (
+    <>
+      <p class="note acct-intro">Sites you checked for someone else, newest first, with their runs and fixes. They don’t count in Where your time goes and never show Due.</p>
+      {names.length > 1 && (
+        <span class="acct-chips" role="group" aria-label="Show a colleague’s">
+          <button type="button" class="acct-chip" aria-pressed={who === undefined} onClick={() => setWho(undefined)}>
+            All <span class="muted">{props.accounts.length}</span>
+          </button>
+          {names.map((c) => (
+            <button key={c.name ?? '-'} type="button" class="acct-chip" aria-pressed={who === c.name} onClick={() => setWho(c.name)}>
+              {c.name ?? 'No name'} <span class="muted">{c.n}</span>
+            </button>
+          ))}
+        </span>
+      )}
+      {shown.length ? (
+        <ul class="acct-list" aria-label="Checked for colleagues">
+          {shown.map((a) => (
+            <ColleagueRow key={a.id} a={a} now={props.now} onOpen={props.onOpen} onPick={props.onPick} />
+          ))}
+        </ul>
+      ) : (
+        <section class="card">
+          <p class="lead">Nothing here yet. When you check a site for a colleague, answer A colleague’s on its New line, or open its account and choose Move to For colleagues.</p>
+        </section>
+      )}
+    </>
+  );
+}
+
 function List(props: { accounts: AccountView[]; now: number; onOpen: OpenSite; onPick: (id: string) => void; compact?: boolean }) {
   const [sort, setSort] = useRemembered<SortBy>('ia:accounts-sort', 'priority');
+  const [tab, setTab] = useRemembered<Tab>('ia:accounts-tab', 'mine');
   const [filter, setFilter] = useState<AccountFilter>(null);
   const [showHidden, setShowHidden] = useState(false);
   const [adding, setAdding] = useState(false);
   const hiddenCount = props.accounts.filter((a) => a.hidden).length;
-  const visible = showHidden ? props.accounts : props.accounts.filter((a) => !a.hidden);
+  const visibleAll = showHidden ? props.accounts : props.accounts.filter((a) => !a.hidden);
+  const visible = visibleAll.filter((a) => a.owner === 'mine');
+  const theirs = visibleAll.filter((a) => a.owner === 'colleague');
+  const fresh = visible.filter((a) => a.isNew).sort((a, b) => (b.first ?? 0) - (a.first ?? 0));
+  const [last, setLast] = useState<Answered | null>(null);
   const totals = totalsOf(visible);
   const sorted = sortAccounts(filterAccounts(visible, filter), sort);
   const validated = sorted.filter((a) => a.counts);
@@ -339,11 +361,13 @@ function List(props: { accounts: AccountView[]; now: number; onOpen: OpenSite; o
     </button>
   );
   const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const anyTheirs = props.accounts.some((a) => a.owner === 'colleague');
+  const onTab: Tab = tab === 'colleagues' && anyTheirs ? 'colleagues' : 'mine';
   return (
     <>
       <header class="page-header">
         <span class="where">
-          {plural(visible.length, 'account')} · {plural(sections, 'section')}
+          {onTab === 'mine' ? `${plural(visible.length, 'account')} · ${plural(sections, 'section')}` : `${plural(theirs.length, 'account')} checked for colleagues`}
         </span>
         <div class="title-row">
           {props.compact ? <h2 class="acct-h">My accounts</h2> : <h1>My accounts</h1>}
@@ -354,6 +378,16 @@ function List(props: { accounts: AccountView[]; now: number; onOpen: OpenSite; o
             </button>
           )}
         </div>
+        {anyTheirs && (
+          <div class="acct-tabs" role="tablist" aria-label="Whose accounts">
+            <button type="button" role="tab" aria-selected={onTab === 'mine'} onClick={() => setTab('mine')}>
+              Mine <span class="muted">{visible.length}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={onTab === 'colleagues'} onClick={() => setTab('colleagues')}>
+              For colleagues <span class="muted">{theirs.length}</span>
+            </button>
+          </div>
+        )}
       </header>
       {adding && (
         <AddForm
@@ -363,61 +397,83 @@ function List(props: { accounts: AccountView[]; now: number; onOpen: OpenSite; o
           }}
         />
       )}
-      {!visible.length && !adding && (
-        <section class="card">
-          <p class="lead">Accounts appear here as you check their sites, grouped by the DY section in their script. Add one you haven’t checked yet with Add account.</p>
-        </section>
-      )}
-      {visible.length > 0 && (
-        <section class="card acct-summary" aria-label="Where your time goes">
-          <span class="acct-summary-title">Where your time goes</span>
-          <div class="acct-tiles">
-            {tile('high', totals.high, 'High', plural(totals.highAccounts, 'account'), 'acct-tile--high')}
-            {tile('medium', totals.medium, 'Medium', plural(totals.mediumAccounts, 'account'), 'acct-tile--medium')}
-            {tile('no-run', totals.noRun, 'No QA run', plural(totals.noRun, 'account'), '')}
-          </div>
-          <p class="note">
-            Open fixes from each account’s latest Go-live QA runs, by the priority you set; fixes you haven’t prioritised count as Medium.{' '}
-            {filter ? (
-              <button type="button" class="link" onClick={() => setFilter(null)}>
-                Show every account
-              </button>
-            ) : (
-              'Tap a box to show only those accounts.'
-            )}
-          </p>
-        </section>
-      )}
-      {visible.length > 1 && (
-        <div class="acct-sortbar">
-          <span class="acct-label">Sort</span>
-          <div class="acct-seg" role="group" aria-label="Sort accounts">
-            {SORTS.map(([id, label, title]) => (
-              <button key={id} type="button" aria-pressed={sort === id} title={title} onClick={() => setSort(id)}>
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      {validated.length > 0 && (
-        <ul class="acct-list" aria-label="Validated accounts">
-          {validated.map((a) => (
-            <Row key={a.id} a={a} now={props.now} onOpen={props.onOpen} onPick={props.onPick} />
-          ))}
-        </ul>
-      )}
-      {notYet.length > 0 && (
-        <section class="block" aria-label="Not validated yet">
-          <div class="block-head">
-            <h2>Not validated yet</h2>
-          </div>
-          <ul class="acct-list">
-            {notYet.map((a) => (
-              <Row key={a.id} a={a} now={props.now} onOpen={props.onOpen} onPick={props.onPick} />
-            ))}
-          </ul>
-        </section>
+      {last && <AnsweredLine r={last} onUndone={() => setLast(null)} />}
+      {onTab === 'colleagues' ? (
+        <Colleagues accounts={theirs} now={props.now} onOpen={props.onOpen} onPick={props.onPick} />
+      ) : (
+        <>
+          {fresh.length > 0 && (
+            <section class="block" aria-label="New: is it yours?">
+              <div class="block-head">
+                <h2>New · is it yours?</h2>
+                <span class="block-aside">{fresh.length}</span>
+              </div>
+              <ul class="acct-list acct-list--new">
+                {fresh.map((a) => (
+                  <NewRow key={a.id} a={a} all={props.accounts} now={props.now} onPick={props.onPick} onAnswered={setLast} />
+                ))}
+              </ul>
+              <p class="note">Until you answer, a new site counts as yours, so its fixes are in the totals below.</p>
+            </section>
+          )}
+          {!visible.length && !adding && (
+            <section class="card">
+              <p class="lead">Accounts appear here as you check their sites, grouped by the DY section in their script. Add one you haven’t checked yet with Add account.</p>
+            </section>
+          )}
+          {visible.length > 0 && (
+            <section class="card acct-summary" aria-label="Where your time goes">
+              <span class="acct-summary-title">Where your time goes</span>
+              <div class="acct-tiles">
+                {tile('high', totals.high, 'High', plural(totals.highAccounts, 'account'), 'acct-tile--high')}
+                {tile('medium', totals.medium, 'Medium', plural(totals.mediumAccounts, 'account'), 'acct-tile--medium')}
+                {tile('no-run', totals.noRun, 'No QA run', plural(totals.noRun, 'account'), '')}
+              </div>
+              <p class="note">
+                Open fixes from each account’s latest Go-live QA runs, by the priority you set; fixes you haven’t prioritised count as Medium.
+                {theirs.length > 0 ? ' Sites checked for colleagues are left out.' : ''}{' '}
+                {filter ? (
+                  <button type="button" class="link" onClick={() => setFilter(null)}>
+                    Show every account
+                  </button>
+                ) : (
+                  'Tap a box to show only those accounts.'
+                )}
+              </p>
+            </section>
+          )}
+          {visible.length > 1 && (
+            <div class="acct-sortbar">
+              <span class="acct-label">Sort</span>
+              <div class="acct-seg" role="group" aria-label="Sort accounts">
+                {SORTS.map(([id, label, title]) => (
+                  <button key={id} type="button" aria-pressed={sort === id} title={title} onClick={() => setSort(id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {validated.length > 0 && (
+            <ul class="acct-list" aria-label="Validated accounts">
+              {validated.map((a) => (
+                <Row key={a.id} a={a} now={props.now} onOpen={props.onOpen} onPick={props.onPick} />
+              ))}
+            </ul>
+          )}
+          {notYet.length > 0 && (
+            <section class="block" aria-label="Not validated yet">
+              <div class="block-head">
+                <h2>Not validated yet</h2>
+              </div>
+              <ul class="acct-list">
+                {notYet.map((a) => (
+                  <Row key={a.id} a={a} now={props.now} onOpen={props.onOpen} onPick={props.onPick} />
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
       )}
       {props.accounts.length > 0 && (
         <p class="note">
@@ -458,7 +514,14 @@ function TextSetting(props: { label: string; value: string; multiline?: boolean;
   );
 }
 
-function SectionCard({ s, a, now, onOpen }: { s: SectionView; a: AccountView; now: number; onOpen: OpenSite }) {
+function SectionCard({ s, a, now, onOpen, onMoved }: { s: SectionView; a: AccountView; now: number; onOpen: OpenSite; onMoved: (r: Answered) => void }) {
+  const move = () =>
+    s.id &&
+    void (async () => {
+      const hosts = ((await chrome.storage.local.get(HOSTS_KEY))[HOSTS_KEY] ?? {}) as HostsSeen;
+      const saved = await saveStore((st) => moveOut(st, a, s.id!, hosts, Date.now()));
+      onMoved({ text: `Section ${s.id} is its own account again`, saved });
+    })();
   const setLabel = (label: SectionLabel) =>
     s.id && void saveStore((st) => setMeta(st, a.id, { labels: { ...(st[a.id]?.labels ?? {}), [s.id!]: label } }, Date.now()));
   return (
@@ -509,6 +572,13 @@ function SectionCard({ s, a, now, onOpen }: { s: SectionView; a: AccountView; no
           </li>
         ))}
       </ul>
+      {s.movable && s.id && (
+        <span class="acct-moveout">
+          <button type="button" class="link" onClick={move}>
+            Move out of this account
+          </button>
+        </span>
+      )}
     </div>
   );
 }
@@ -575,11 +645,111 @@ function AddUrlForm({ a, onDone }: { a: AccountView; onDone: () => void }) {
   );
 }
 
-function Account(props: { a: AccountView; all: AccountView[]; now: number; onOpen: OpenSite; onBack: () => void }) {
+/** Add a site: another account joins this one (its section, runs and notes come too), or a URL. */
+function AddSite({ a, all, onAdded, onByHand, onClose }: { a: AccountView; all: AccountView[]; onAdded: (r: Answered) => void; onByHand: () => void; onClose: () => void }) {
+  const [q, setQ] = useState('');
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  const list = addCandidates(a, all, q);
+  const suggested = list.filter((x) => x.suggested);
+  const recent = list.filter((x) => !x.suggested);
+  const typed = /\s/.test(q.trim()) ? null : readUrl(q);
+  const known = typed && all.some((o) => o.sections.some((s) => s.hosts.some((h) => h.host === typed.host)));
+  const add = (o: AccountView) =>
+    void saveStore((st) => mergeAccounts(st, o, a.id, Date.now())).then((saved) => onAdded({ text: `Added ${o.name} to ${a.name}`, saved }));
+  const addTyped = () =>
+    typed && void saveStore((st) => addUrl(st, a.id, { url: typed.url }, Date.now())).then((saved) => onAdded({ text: `Added ${typed.host} to ${a.name}`, saved }));
+  const row = (x: { a: AccountView; suggested: boolean }) => {
+    const o = x.a;
+    const host = o.sections[0]?.hosts[0]?.host ?? '';
+    const sid = o.sections.find((s) => s.id)?.id;
+    const note = o.isNew
+      ? `New, first seen ${o.first !== null ? dateText(o.first) : 'recently'}`
+      : `${o.owner === 'colleague' ? `For ${o.colleague ?? 'a colleague'}` : 'Yours'} · ${o.validated !== null ? `validated ${dateText(o.validated)}` : 'no QA run'}`;
+    return (
+      <li key={o.id}>
+        <span class="acct-host-text">
+          <span class="acct-name acct-name--small">
+            {o.name}
+            {x.suggested && <Tag accent>Same name</Tag>}
+          </span>
+          <span class="acct-host">
+            {host}
+            {sid ? ` · section ${sid}` : ''}
+          </span>
+          <span class="muted">{note}</span>
+        </span>
+        <button type="button" class={x.suggested ? 'btn btn--small btn--primary' : 'btn btn--small'} onClick={() => add(o)}>
+          Add
+        </button>
+      </li>
+    );
+  };
+  return (
+    <div class="card acct-addsite" aria-label={`Add a site to ${a.name}`}>
+      <span class="acct-form-title">Add a site to {a.name}</span>
+      <label class="acct-search">
+        <Icon d={SEARCH_D} size={13} />
+        <input ref={ref} type="text" value={q} placeholder="Find a site, or paste a URL" aria-label="Find a site, or paste a URL" onInput={(e) => setQ(e.currentTarget.value)} />
+      </label>
+      {typed && !known && (
+        <ul class="acct-hosts">
+          <li>
+            <span class="acct-host-text">
+              <span class="acct-host">{typed.host}</span>
+              <span class="muted">Not checked yet: its section is read on your first visit</span>
+            </span>
+            <button type="button" class="btn btn--small btn--primary" onClick={addTyped}>
+              Add
+            </button>
+          </li>
+        </ul>
+      )}
+      {suggested.length > 0 && (
+        <>
+          <span class="acct-label">Suggested</span>
+          <ul class="acct-hosts">{suggested.map(row)}</ul>
+        </>
+      )}
+      {recent.length > 0 && (
+        <>
+          <span class="acct-label">{q.trim() ? 'Sites found' : 'Recent sites'}</span>
+          <ul class="acct-hosts">{recent.map(row)}</ul>
+        </>
+      )}
+      {!list.length && !typed && <p class="note">No site matches. Paste its address to add it before you visit.</p>}
+      <span class="acct-ask-foot">
+        <span class="note">
+          A site brings its section, runs and notes.{' '}
+          <button type="button" class="link" onClick={onByHand}>
+            Type a URL and section
+          </button>
+        </span>
+        <button type="button" class="btn btn--small btn--ghost" onClick={onClose}>
+          Done
+        </button>
+      </span>
+    </div>
+  );
+}
+
+function Account(props: {
+  a: AccountView;
+  all: AccountView[];
+  now: number;
+  onOpen: OpenSite;
+  onBack: () => void;
+  onPick: (id: string) => void;
+  /** What the last change did, with Undo; kept by the page so it survives moving to another account. */
+  done: Answered | null;
+  setDone: (r: Answered | null) => void;
+}) {
   const { a, now, onOpen } = props;
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(a.name);
   const [addingUrl, setAddingUrl] = useState(false);
+  const [addingSite, setAddingSite] = useState(false);
+  const { done, setDone } = props;
   const [merging, setMerging] = useState(false);
   const [into, setInto] = useState('');
   const others = props.all.filter((x) => x.id !== a.id).sort((x, y) => x.name.localeCompare(y.name));
@@ -629,11 +799,27 @@ function Account(props: { a: AccountView; all: AccountView[]; now: number; onOpe
           </button>
         </div>
         <span class="where">
+          {a.owner === 'colleague' ? `For ${a.colleague ?? 'a colleague'} · ` : a.isNew ? 'New · ' : 'Yours · '}
           {a.meta?.goLive ? `Go-live ${a.meta.goLive} · ` : ''}
           {a.sections.filter((s) => s.id).length} {a.sections.filter((s) => s.id).length === 1 ? 'section' : 'sections'} · {urlCount} {urlCount === 1 ? 'URL' : 'URLs'}
         </span>
       </header>
 
+      {done && <AnsweredLine r={done} onUndone={() => setDone(null)} />}
+      {a.isNew && (
+        <section class="card acct-askcard" aria-label="Is this one of your accounts?">
+          <span class="acct-latest-title">Is this one of your accounts?</span>
+          <span class="acct-sub">New since you last answered. Until you do, it counts as yours.</span>
+          <Ask
+            a={a}
+            all={props.all}
+            onAnswered={(r) => {
+              setDone(r);
+              if (r.into) props.onPick(r.into);
+            }}
+          />
+        </section>
+      )}
       <section class="card acct-latest">
         {latest && latestUrl ? (
           <>
@@ -692,15 +878,30 @@ function Account(props: { a: AccountView; all: AccountView[]; now: number; onOpe
       <section class="block" aria-label="Sections">
         <div class="block-head">
           <h2>Sections</h2>
-          {!addingUrl && (
-            <button type="button" class="link acct-headlink" onClick={() => setAddingUrl(true)}>
-              + Add URL
+          {!addingUrl && !addingSite && (
+            <button type="button" class="link acct-headlink" aria-expanded={false} onClick={() => setAddingSite(true)}>
+              + Add a site
             </button>
           )}
         </div>
+        {addingSite && (
+          <AddSite
+            a={a}
+            all={props.all}
+            onAdded={(r) => {
+              setDone(r);
+              setAddingSite(false);
+            }}
+            onByHand={() => {
+              setAddingSite(false);
+              setAddingUrl(true);
+            }}
+            onClose={() => setAddingSite(false)}
+          />
+        )}
         {addingUrl && <AddUrlForm a={a} onDone={() => setAddingUrl(false)} />}
         {a.sections.map((s) => (
-          <SectionCard key={s.id ?? 'none'} s={s} a={a} now={now} onOpen={onOpen} />
+          <SectionCard key={s.id ?? 'none'} s={s} a={a} now={now} onOpen={onOpen} onMoved={setDone} />
         ))}
       </section>
 
@@ -718,6 +919,13 @@ function Account(props: { a: AccountView; all: AccountView[]; now: number; onOpe
         </section>
       )}
 
+      {a.owner === 'colleague' && (
+        <section class="block" aria-label="Checked for">
+          <div class="card acct-notes">
+            <TextSetting label="For" value={a.colleague ?? ''} placeholder="The colleague whose account it is" onSave={(v) => patch({ colleague: v.trim() || undefined })} />
+          </div>
+        </section>
+      )}
       {merging ? (
         <form
           class="card acct-form"
@@ -751,6 +959,18 @@ function Account(props: { a: AccountView; all: AccountView[]; now: number; onOpe
         </form>
       ) : (
         <p class="note">
+          <button
+            type="button"
+            class="link"
+            onClick={() =>
+              void saveStore((st) => setOwner(st, a.id, a.owner === 'colleague' ? 'mine' : 'colleague', null, Date.now())).then((saved) =>
+                setDone({ text: a.owner === 'colleague' ? 'Moved to your accounts' : 'Moved to For colleagues', saved }),
+              )
+            }
+          >
+            {a.owner === 'colleague' ? 'Move to Mine' : 'Move to For colleagues'}
+          </button>
+          {' · '}
           {others.length > 0 && (
             <>
               <button type="button" class="link" onClick={() => setMerging(true)}>
@@ -786,14 +1006,14 @@ function Account(props: { a: AccountView; all: AccountView[]; now: number; onOpe
 
 /** My accounts: the list, or one account opened. `compact` on the screen with no site open. */
 export function AccountsPage(props: { onOpen: OpenSite; compact?: boolean; now?: number }) {
-  const input = useAccountsInput();
+  const { accounts, now } = useAccounts(props.now);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [now, setNow] = useState(() => props.now ?? Date.now());
+  const [done, setDone] = useState<Answered | null>(null);
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(t);
-  }, []);
-  const accounts = useMemo(() => (input ? buildAccounts({ ...input, now }) : null), [input, now]);
+    if (!done) return;
+    const t = setTimeout(() => setDone(null), 20_000);
+    return () => clearTimeout(t);
+  }, [done]);
   // A merge takes the opened account away: back to the list.
   const opened = openId && accounts ? accounts.find((a) => a.id === openId) ?? null : null;
   // (A new account shows a moment after it's saved, so only one that was there and went counts.)
@@ -812,7 +1032,14 @@ export function AccountsPage(props: { onOpen: OpenSite; compact?: boolean; now?:
   return (
     <div class="acct-page">
       {opened ? (
-        <Account a={opened} all={accounts} now={now} onOpen={props.onOpen} onBack={() => setOpenId(null)} />
+        <Account key={opened.id} a={opened} all={accounts} now={now} onOpen={props.onOpen} onBack={() => {
+            setDone(null);
+            setOpenId(null);
+          }}
+          onPick={setOpenId}
+          done={done}
+          setDone={setDone}
+        />
       ) : (
         <List accounts={accounts} now={now} onOpen={props.onOpen} onPick={setOpenId} compact={props.compact} />
       )}

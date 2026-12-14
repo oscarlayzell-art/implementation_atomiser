@@ -96,6 +96,8 @@ export function DashboardPage(props: {
   children?: ComponentChildren;
   /** New visitor, on its own (from 0.7.8): in the header, while following the tab. */
   visitor?: ComponentChildren;
+  /** My accounts' new-site line (0.7.26), right under the header, while following the tab. */
+  account?: ComponentChildren;
 }) {
   const { d, now } = props;
   const mask = useMask();
@@ -182,6 +184,7 @@ export function DashboardPage(props: {
           </div>
         </div>
       </header>
+      {props.account}
 
       {props.qa && (
         <button type="button" class="qa-strip" onClick={() => props.onNavigate('qa')}>

@@ -5,9 +5,14 @@
 // (the TAM's rule, 14 Dec 2026); fixes with no priority count as Medium (same day). Pure, so it's
 // tested in Node.
 //
+// Whose an account is (0.7.26): every new account is asked about once (Mine, A colleague's, or Part
+// of another account). Unanswered ones count as the TAM's own; a colleague's are kept as a dated log,
+// out of the totals and never Due. Accounts first seen before 0.7.26 count as answered (Mine).
+//
 // Storage (chrome.storage.local):
 //   acctHosts  HostsSeen: each host a page of DY's was seen on, with its section and when
-//   accounts   Record<id, AccountMeta>: what the TAM set (name, pin, notes, merges, URLs added)
+//   accounts   Record<id, AccountMeta>: what the TAM set (name, pin, notes, merges, URLs added, owner)
+//   acctAskFrom  when 0.7.26 first ran: accounts first seen before it aren't asked about
 // An account with nothing set has no entry: its id is `sec:<section>`, or `site:<site>` when no
 // section was ever seen on it.
 
@@ -19,6 +24,7 @@ import { triageRows, type QaRun, type Triage } from './qa-runs.ts';
 
 export const HOSTS_KEY = 'acctHosts';
 export const ACCOUNTS_KEY = 'accounts';
+export const ASK_FROM_KEY = 'acctAskFrom';
 /** Hosts kept, the least recently seen dropped first. */
 export const MAX_HOSTS = 400;
 /** An account with no QA run for this long is Due (default drawn on the canvas, 14 Dec 2026). */
@@ -59,7 +65,12 @@ export interface AccountMeta {
   urls?: ManualUrl[];
   /** Production or Staging, where the TAM changed the guess. */
   labels?: Record<string, SectionLabel>;
+  /** Whose it is, once answered. Unanswered counts as the TAM's own. */
+  owner?: Owner;
+  /** The colleague it was checked for, when given. */
+  colleague?: string;
 }
+export type Owner = 'mine' | 'colleague';
 export type AccountStore = Record<string, AccountMeta>;
 
 /** Open fixes by priority. unset counts as Medium wherever the two are added up. */
@@ -102,6 +113,8 @@ export interface SectionView {
   latest: RunRef | null;
   /** From the TAM's entry, not seen on a page yet. */
   unconfirmed: boolean;
+  /** Joined to this account (Part of…, Add a site, a merge): Move out makes it its own again. */
+  movable: boolean;
 }
 
 export interface AccountView {
@@ -124,6 +137,13 @@ export interface AccountView {
   openUrl: string | null;
   due: boolean;
   urls: number;
+  /** Whose it is: unanswered counts as mine. */
+  owner: Owner;
+  colleague: string | null;
+  /** Not answered yet, and first seen since 0.7.26: asked about on Home and under New. */
+  isNew: boolean;
+  /** When any of its sites was first seen (a host, a run or a visit). */
+  first: number | null;
 }
 
 export const NO_COUNTS: Counts = { high: 0, medium: 0, unset: 0, low: 0 };
@@ -191,6 +211,8 @@ export interface AccountsInput {
   visits: Record<string, SiteVisits>;
   store: AccountStore;
   now: number;
+  /** acctAskFrom: accounts first seen before it aren't new. Null or missing: none are. */
+  askFrom?: number | null;
 }
 
 interface Unit {
@@ -201,10 +223,12 @@ interface Unit {
   hosts: Map<string, HostRow>;
   runs: RunRef[];
   lastLooked: number | null;
+  first: number | null;
 }
 
 const httpsUrl = (host: string): string => `https://${host}/`;
 const later = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.max(a, b));
+const earlier = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
 
 /** Every account, built from what's kept. Hidden ones are included, marked. */
 export function buildAccounts(input: AccountsInput): AccountView[] {
@@ -213,7 +237,7 @@ export function buildAccounts(input: AccountsInput): AccountView[] {
   const unit = (section: string | null, site: string | null): Unit => {
     const key = section ? `sec:${section}` : `site:${site}`;
     let u = units.get(key);
-    if (!u) units.set(key, (u = { key, section, site: section ? null : site, hosts: new Map(), runs: [], lastLooked: null }));
+    if (!u) units.set(key, (u = { key, section, site: section ? null : site, hosts: new Map(), runs: [], lastLooked: null, first: null }));
     return u;
   };
   // A site's newest section: where its section-less pages and visits belong.
@@ -238,6 +262,7 @@ export function buildAccounts(input: AccountsInput): AccountView[] {
     const u = unitOf(h.section, h.site);
     addHost(u, host, h.last);
     u.lastLooked = later(u.lastLooked, h.last);
+    u.first = earlier(u.first, h.first);
   }
 
   // QA runs: each to its section, from the run's own fix list, else from its host.
@@ -259,6 +284,7 @@ export function buildAccounts(input: AccountsInput): AccountView[] {
         replay: !!run.replay,
       };
       u.runs.push(ref);
+      u.first = earlier(u.first, run.since);
       if (host) {
         const row = addHost(u, host, null);
         row.validated = later(row.validated, run.until);
@@ -272,6 +298,7 @@ export function buildAccounts(input: AccountsInput): AccountView[] {
     if (newest === null) continue;
     const u = unitOf(null, site);
     u.lastLooked = later(u.lastLooked, newest);
+    u.first = earlier(u.first, index.visits.reduce<number | null>((m, v) => earlier(m, v.since), null));
   }
 
   // Which account each unit belongs to: a claim the TAM made (merge, typed section, a URL added by
@@ -311,9 +338,11 @@ export function buildAccounts(input: AccountsInput): AccountView[] {
     // Section-less units on the account join one "no section seen" group.
     const loose = { hosts: new Map<string, HostRow>(), runs: [] as RunRef[] };
     let lastLooked: number | null = null;
+    let first: number | null = null;
     const runs: RunRef[] = [];
     for (const u of list) {
       lastLooked = later(lastLooked, u.lastLooked);
+      first = earlier(first, u.first);
       runs.push(...u.runs);
       if (!u.section) {
         for (const [h, r] of u.hosts) loose.hosts.set(h, r);
@@ -328,11 +357,12 @@ export function buildAccounts(input: AccountsInput): AccountView[] {
         hosts: sortHosts(hostList),
         latest: newest(u.runs),
         unconfirmed: !u.runs.length && hostList.every((r) => r.manual),
+        movable: u.key !== id,
       });
     }
     if (loose.hosts.size || loose.runs.length) {
       const hostList = [...loose.hosts.values()];
-      sections.push({ id: null, region: null, label: guessLabel(hostList.map((r) => r.host)), hosts: sortHosts(hostList), latest: newest(loose.runs), unconfirmed: false });
+      sections.push({ id: null, region: null, label: guessLabel(hostList.map((r) => r.host)), hosts: sortHosts(hostList), latest: newest(loose.runs), unconfirmed: false, movable: false });
     }
     // Sections with a run first, newest first; then the rest by when they were last seen.
     sections.sort((a, b) => (b.latest?.until ?? -1) - (a.latest?.until ?? -1) || (b.hosts[0]?.last ?? 0) - (a.hosts[0]?.last ?? 0));
@@ -347,13 +377,17 @@ export function buildAccounts(input: AccountsInput): AccountView[] {
     const site = list.find((u) => u.site)?.site ?? null;
     const name = meta?.name?.trim() || defaultName(allHosts.map((h) => h.host), latest?.site ?? site);
     const looked = later(lastLooked, validated);
+    const owner: Owner = meta?.owner ?? 'mine';
+    const hidden = !!meta?.hiddenAt && !(looked !== null && looked > meta.hiddenAt);
+    // Asked about once: not answered, not one the TAM added by hand, and first seen since 0.7.26.
+    const isNew = !meta?.owner && !id.startsWith('m:') && !hidden && input.askFrom != null && first !== null && first >= input.askFrom;
     out.push({
       id,
       name,
       named: !!meta?.name?.trim(),
       meta,
       pinned: !!meta?.pinned,
-      hidden: !!meta?.hiddenAt && !(looked !== null && looked > meta.hiddenAt),
+      hidden,
       sections,
       runs,
       latest,
@@ -361,8 +395,12 @@ export function buildAccounts(input: AccountsInput): AccountView[] {
       counts,
       lastLooked,
       openUrl: openHost?.url ?? newestHost?.url ?? (site ? httpsUrl(site) : null),
-      due: validated !== null && now - validated > DUE_DAYS * DAY,
+      due: owner === 'mine' && validated !== null && now - validated > DUE_DAYS * DAY,
       urls: allHosts.length,
+      owner,
+      colleague: meta?.colleague?.trim() || null,
+      isNew,
+      first,
     });
   }
   return out;
@@ -478,6 +516,7 @@ export function addAccount(store: AccountStore, o: { name: string; url: string; 
     id,
     created: now,
     ...(o.name.trim() ? { name: o.name.trim() } : {}),
+    owner: 'mine',
     urls: [{ url: o.url, ...(o.section ? { section: o.section } : {}), added: now }],
     ...(o.section ? { sections: [o.section] } : {}),
   };
@@ -518,6 +557,114 @@ export function mergeAccounts(store: AccountStore, from: AccountView, intoId: st
   const next = { ...store, [intoId]: merged };
   delete next[from.id];
   return next;
+}
+
+// ---- Whose it is, and joining sites (0.7.26) ----------------------------------------------------
+
+/** Mine, or a colleague's with their name if given. */
+export function setOwner(store: AccountStore, id: string, owner: Owner, colleague: string | null, now: number): AccountStore {
+  return setMeta(store, id, { owner, colleague: owner === 'colleague' ? colleague?.trim() || undefined : undefined }, now);
+}
+
+/**
+ * A section joined to an account made its own account again. It keeps the account's owner, so it
+ * isn't asked about. The section's own unit can't be moved out (it is the account).
+ */
+export function moveOut(store: AccountStore, a: AccountView, section: string, hosts: HostsSeen, now: number): AccountStore {
+  const meta = store[a.id];
+  if (!meta || a.id === `sec:${section}`) return store;
+  const sectionOfUrl = (u: ManualUrl) => {
+    const host = hostOf(u.url)?.toLowerCase();
+    return (host ? hosts[host]?.section : null) ?? u.section ?? null;
+  };
+  const next: AccountMeta = {
+    ...meta,
+    sections: (meta.sections ?? []).filter((s) => s !== section),
+    urls: (meta.urls ?? []).filter((u) => sectionOfUrl(u) !== section),
+  };
+  if (!next.sections?.length) delete next.sections;
+  if (!next.urls?.length) delete next.urls;
+  const out = { ...store, [a.id]: next };
+  const own = `sec:${section}`;
+  out[own] = { ...(store[own] ?? { id: own, created: now }), owner: a.owner, ...(a.colleague ? { colleague: a.colleague } : {}) };
+  return out;
+}
+
+/** A site's name without its ending: shop.co.uk and shop.fr are both "shop". */
+export function brandOf(site: string): string {
+  return siteOf(site).split('.')[0]?.toLowerCase() ?? '';
+}
+const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function brands(a: AccountView): Set<string> {
+  const out = new Set<string>();
+  for (const s of a.sections) for (const h of s.hosts) {
+    const b = brandOf(h.host);
+    if (b.length >= 3) out.add(b);
+  }
+  return out;
+}
+
+/**
+ * The account a new one looks like part of: one whose sites share its name before the domain ending
+ * (shop.fr and shop.com), or whose name is that word. Not hidden; answered ones
+ * first, then mine, then the most recently looked at.
+ */
+export function matchAccount(a: AccountView, list: AccountView[]): AccountView | null {
+  const mine = brands(a);
+  if (!mine.size) return null;
+  const hits = list.filter((o) => {
+    if (o.id === a.id || o.hidden) return false;
+    if ([...brands(o)].some((b) => mine.has(b))) return true;
+    const n = squash(o.name);
+    return n.length >= 3 && mine.has(n);
+  });
+  hits.sort(
+    (x, y) =>
+      Number(x.isNew) - Number(y.isNew) ||
+      Number(y.owner === 'mine') - Number(x.owner === 'mine') ||
+      Number(y.pinned) - Number(x.pinned) ||
+      (y.lastLooked ?? 0) - (x.lastLooked ?? 0) ||
+      (x.first ?? 0) - (y.first ?? 0),
+  );
+  return hits[0] ?? null;
+}
+
+/** The account a host belongs to. */
+export function accountOfHost(list: AccountView[], host: string): AccountView | null {
+  const h = host.toLowerCase();
+  return list.find((a) => a.sections.some((s) => s.hosts.some((r) => r.host === h))) ?? null;
+}
+
+/**
+ * Sites to add to an account: other accounts, the one that looks like part of it first, then the
+ * most recently looked at; a search narrows by name or host.
+ */
+export function addCandidates(a: AccountView, list: AccountView[], query: string, max = 6): Array<{ a: AccountView; suggested: boolean }> {
+  const q = query.trim().toLowerCase();
+  const own = brands(a);
+  const suggested = (o: AccountView) => [...brands(o)].some((b) => own.has(b)) || own.has(squash(o.name));
+  const hosts = (o: AccountView) => o.sections.flatMap((s) => s.hosts.map((h) => h.host));
+  return list
+    .filter((o) => o.id !== a.id && (!q || o.name.toLowerCase().includes(q) || hosts(o).some((h) => h.includes(q))))
+    .map((o) => ({ a: o, suggested: suggested(o) }))
+    .sort((x, y) => Number(y.suggested) - Number(x.suggested) || Number(y.a.isNew) - Number(x.a.isNew) || (later(y.a.lastLooked, y.a.validated) ?? 0) - (later(x.a.lastLooked, x.a.validated) ?? 0))
+    .slice(0, max);
+}
+
+/** A colleague's accounts, the most recently checked first. */
+export function sortColleagues(list: AccountView[]): AccountView[] {
+  const when = (a: AccountView) => later(a.lastLooked, a.validated) ?? a.first ?? 0;
+  return [...list].sort((a, b) => when(b) - when(a) || a.name.localeCompare(b.name));
+}
+
+/** The colleagues named on accounts, with how many each; null is "no name given". */
+export function colleaguesOf(list: AccountView[]): Array<{ name: string | null; n: number }> {
+  const m = new Map<string | null, number>();
+  for (const a of list) if (a.owner === 'colleague') m.set(a.colleague, (m.get(a.colleague) ?? 0) + 1);
+  return [...m]
+    .map(([name, n]) => ({ name, n }))
+    .sort((x, y) => (x.name === null ? 1 : y.name === null ? -1 : y.n - x.n || x.name.localeCompare(y.name)));
 }
 
 // ---- Words -------------------------------------------------------------------------------------

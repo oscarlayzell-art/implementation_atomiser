@@ -2,7 +2,7 @@
 // log in session storage, and carries messages between the panel and the page.
 // It never calls DY or any other API itself.
 
-import { HOSTS_KEY, noteHost, type HostsSeen } from '../checks/accounts.ts';
+import { ASK_FROM_KEY, HOSTS_KEY, noteHost, type HostsSeen } from '../checks/accounts.ts';
 import { findingsOf, reportsOf } from '../checks/findings.ts';
 import { keepForDy } from '../checks/csp.ts';
 import { API_KINDS, compactApiNote } from '../shared/api.ts';
@@ -157,6 +157,13 @@ async function writeSightings(): Promise<void> {
   for (const b of batch) hosts = noteHost(hosts, b.host, b.section, b.t);
   await chrome.storage.local.set({ [HOSTS_KEY]: hosts }).catch(() => undefined);
 }
+
+/** From 0.7.26 each new account is asked about once; those first seen before this build aren't. */
+async function ensureAskFrom(): Promise<void> {
+  const r = await chrome.storage.local.get(ASK_FROM_KEY).catch(() => ({}) as Record<string, unknown>);
+  if (typeof r[ASK_FROM_KEY] !== 'number') await chrome.storage.local.set({ [ASK_FROM_KEY]: Date.now() }).catch(() => undefined);
+}
+void ensureAskFrom();
 
 /** Write whatever is waiting, now. */
 function flushNow(): Promise<void> {

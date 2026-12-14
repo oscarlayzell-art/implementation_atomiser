@@ -1,8 +1,10 @@
 // My accounts smoke test (0.7.23): sites become accounts grouped by DY section, a Go-live QA run
 // gives an account its date and counts, the list orders High first, an account opens to its
 // sections and runs, Open fixes lands on Go-live QA's Fixes in a new tab, and accounts can be added
-// by hand and merged. Three made-up shops on .test hosts, mapped to a local server; DY's hosts are
-// answered here, so nothing is sent to DY. Usage: npm run build && npm run smoke:accounts
+// by hand and merged. From 0.7.26: a new account is asked about once (under New, and as one line on
+// Home), a matching site joins its account with one tap and Undo, a colleague's account goes to For
+// colleagues, Add a site and Move out. Made-up shops on .test and .example hosts, mapped to a local
+// server; DY's hosts are answered here, so nothing is sent to DY. Usage: npm run build && npm run smoke:accounts
 // SMOKE_SHOTS=dir saves screenshots of the list and an account at 440 px.
 
 import { execSync } from 'node:child_process';
@@ -22,13 +24,20 @@ const { chromium } = createRequire(join(playwrightDir, 'noop.js'))('playwright')
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Each shop's section: the .com and .ie stores share one; the second shop has its own.
-const SECTIONS = { 'www.shop-one.test': '9876543', 'www.shop-one-ie.test': '9876543', 'www.shop-two.test': '8765432' };
+const SECTIONS = {
+  'www.shop-one.test': '9876543',
+  'www.shop-one-ie.test': '9876543',
+  'www.shop-two.test': '8765432',
+  // 0.7.26: the same shop on another domain (a name match), and a colleague's shop.
+  'www.shop-one.example': '9876550',
+  'www.shop-three.test': '7654321',
+};
 
 // ---- A test build: the shops count as allowed, as if the TAM had clicked Allow on each.
 const ext = mkdtempSync(join(tmpdir(), 'atomiser-ext-'));
 cpSync(join(root, 'dist'), ext, { recursive: true });
 const manifest = JSON.parse(readFileSync(join(ext, 'manifest.json'), 'utf8'));
-for (const s of ['shop-one.test', 'shop-one-ie.test', 'shop-two.test']) manifest.host_permissions.push(`http://*.${s}/*`, `https://*.${s}/*`);
+for (const s of ['shop-one.test', 'shop-one-ie.test', 'shop-two.test', 'shop-one.example', 'shop-three.test']) manifest.host_permissions.push(`http://*.${s}/*`, `https://*.${s}/*`);
 writeFileSync(join(ext, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
 const server = createServer((req, res) => {
@@ -55,7 +64,7 @@ const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir()
     `--load-extension=${ext}`,
     '--no-first-run',
     '--no-proxy-server',
-    '--host-rules=MAP *.test 127.0.0.1, MAP *.dynamicyield.com 127.0.0.1:9, MAP *.dy-api.com 127.0.0.1:9, MAP *.dy-api.eu 127.0.0.1:9',
+    '--host-rules=MAP *.test 127.0.0.1, MAP *.example 127.0.0.1, MAP *.dynamicyield.com 127.0.0.1:9, MAP *.dy-api.com 127.0.0.1:9, MAP *.dy-api.eu 127.0.0.1:9',
   ],
 });
 await context.route(/^https:\/\/[^/]*(dynamicyield\.com|dy-api\.com|dy-api\.eu)\//, (route) =>
@@ -182,10 +191,17 @@ try {
   const fixesTab = await panel.getByRole('tab', { name: /^Fixes/ }).getAttribute('aria-selected').catch(() => null);
   check(tabs.length === before + 1 && tabs.some((t) => (t.url ?? '').startsWith(url('www.shop-one.test'))) && fixesTab === 'true',
     `Open fixes: a new tab on the store, the panel on QA's Fixes (${tabs.length - before} new, Fixes ${fixesTab})`);
+  // Back to the shop's own tab: the panel follows it again.
+  const opened = context.pages().reverse().find((p) => p !== shop && p !== panel && p.url().startsWith(url('www.shop-one.test')));
+  if (opened) await opened.close();
+  await shop.bringToFront();
+  await wait(1200);
 
   // Merge the second shop into the first: one account left with two sections.
   await panel.locator('nav.rail').getByRole('button', { name: /^Accounts(,|$)/ }).click();
   await wait(600);
+  if (await panel.getByRole('button', { name: 'All accounts' }).count()) await panel.getByRole('button', { name: 'All accounts' }).click();
+  await wait(300);
   await panel.locator('.acct-row', { hasText: 'shop-two.test' }).locator('.acct-pick').click();
   await wait(400);
   await panel.getByRole('button', { name: 'Merge into another account' }).click();
@@ -198,6 +214,87 @@ try {
   await wait(400);
   const sections2 = await panel.locator('.acct-section .acct-sid').allInnerTexts();
   check(sections2.join() === '9876543,8765432', `the merged account holds both sections (${sections2.join()})`);
+
+  // ---- 0.7.26: whose each account is ------------------------------------------------------------
+  const accountsStore = () => sw.evaluate(async () => (await chrome.storage.local.get('accounts')).accounts ?? {});
+  const askFrom = await sw.evaluate(async () => (await chrome.storage.local.get('acctAskFrom')).acctAskFrom);
+  check(typeof askFrom === 'number', `the background notes when asking began (${askFrom})`);
+  // Every shop was first seen after that: shop-one is still New (merged, but not answered).
+  await panel.getByRole('button', { name: 'All accounts' }).click();
+  await wait(400);
+  const newNames = (await panel.locator('.acct-new .acct-name').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+  check(newNames.length === 1 && newNames[0].startsWith('shop-one.test'), `New · is it yours? lists the unanswered account (${newNames.join(' | ')})`);
+  await shot('new');
+  await panel.locator('.acct-new').first().getByRole('button', { name: 'Mine', exact: true }).click();
+  await wait(700);
+  if (process.env.SMOKE_DEBUG) await shot('debug-mine');
+  check((await panel.locator('.acct-new').count()) === 0 && /Kept as your account/.test(await text('.acct-line--done')), `Mine: off the New list, with Undo (${await text('.acct-line--done')})`);
+  check((await accountsStore())['sec:9876543']?.owner === 'mine', 'Mine is kept on the account');
+
+  // The same shop on another domain: Home asks in one line, Part of shop-one.test?, and Add joins it.
+  await shop.goto(url('www.shop-one.example'));
+  await wait(2800);
+  await panel.locator('nav.rail').getByRole('button', { name: /^Home(,|$)/ }).click();
+  await wait(800);
+  const line = await text('.acct-line');
+  check(/Part of shop-one\.test\?/.test(line) && (await panel.locator('.acct-line').getByRole('button', { name: 'Add', exact: true }).count()) === 1,
+    `Home: one line offering the matching account (${line})`);
+  const lineBox = await panel.locator('.acct-line').boundingBox();
+  check(lineBox && lineBox.height < 50, `the line is one line high (${lineBox?.height})`);
+  await shot('home-line');
+  await panel.locator('.acct-line').getByRole('button', { name: 'Add', exact: true }).click();
+  await wait(700);
+  check(/Added to shop-one\.test/.test(await text('.acct-line--done')) && (await accountsStore())['sec:9876543']?.sections?.includes('9876550'),
+    `Add: the new section joins shop-one.test (${await text('.acct-line--done')})`);
+  await panel.locator('.acct-line--done').getByRole('button', { name: 'Undo' }).click();
+  await wait(900);
+  check(!(await accountsStore())['sec:9876543']?.sections?.includes('9876550') && /Part of shop-one\.test\?/.test(await text('.acct-line')),
+    `Undo: the section is its own again, and asked about again (${await text('.acct-line')})`);
+
+  // A colleague's shop: More, A colleague's, a name.
+  await shop.goto(url('www.shop-three.test'));
+  await wait(2800);
+  check(/New site www\.shop-three\.test/.test(await text('.acct-line')), `Home: a new site with no match (${await text('.acct-line')})`);
+  await panel.locator('.acct-line').getByRole('button', { name: 'More' }).click();
+  await panel.locator('.acct-line').getByRole('button', { name: 'A colleague’s' }).click();
+  await panel.locator('.acct-line').getByPlaceholder('A colleague’s name').fill('Priya');
+  await panel.locator('.acct-line').getByRole('button', { name: 'Save' }).click();
+  await wait(700);
+  check(/Logged for Priya/.test(await text('.acct-line--done')), `A colleague's: logged with the name (${await text('.acct-line--done')})`);
+  const st3 = (await accountsStore())['sec:7654321'];
+  check(st3?.owner === 'colleague' && st3?.colleague === 'Priya', `kept as Priya's (${JSON.stringify(st3)})`);
+
+  // Accounts: two tabs; the colleague's shop only under For colleagues, out of the totals.
+  await panel.locator('nav.rail').getByRole('button', { name: /^Accounts(,|$)/ }).click();
+  await wait(600);
+  const tabsText = (await panel.locator('.acct-tabs [role=tab]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+  check(tabsText.length === 2 && /^Mine \d+$/.test(tabsText[0]) && tabsText[1] === 'For colleagues 1', `Mine and For colleagues tabs (${tabsText.join(' | ')})`);
+  check(!(await rows()).some((n) => n.startsWith('shop-three.test')), `Mine leaves the colleague's shop out (${(await rows()).join(' | ')})`);
+  await panel.locator('.acct-tabs').getByRole('tab', { name: /^For colleagues/ }).click();
+  await wait(300);
+  const theirs = await text('.acct-row');
+  check(/shop-three\.test/.test(theirs) && /for Priya/.test(theirs), `For colleagues: the shop, for Priya (${theirs})`);
+  await shot('colleagues');
+  await panel.locator('.acct-tabs').getByRole('tab', { name: /^Mine/ }).click();
+  await wait(300);
+
+  // Add a site: the matching shop is suggested first; then Move out makes it its own again.
+  await panel.locator('.acct-row', { hasText: 'shop-one.test' }).first().locator('.acct-pick').click();
+  await wait(400);
+  await panel.getByRole('button', { name: '+ Add a site' }).click();
+  await wait(300);
+  const firstPick = await text('.acct-addsite .acct-hosts li');
+  check(/shop-one\.example/.test(firstPick) && /Same name/.test(firstPick), `Add a site: the same-name shop first (${firstPick})`);
+  await shot('addsite');
+  await panel.locator('.acct-addsite .acct-hosts li').first().getByRole('button', { name: 'Add' }).click();
+  await wait(800);
+  const sections3 = await panel.locator('.acct-section .acct-sid').allInnerTexts();
+  check(sections3.includes('9876550') && (await panel.getByRole('button', { name: 'Move out of this account' }).count()) >= 2,
+    `added: three sections, the joined ones can move out (${sections3.join()})`);
+  await panel.locator('.acct-section', { hasText: '9876550' }).getByRole('button', { name: 'Move out of this account' }).click();
+  await wait(800);
+  const after = await accountsStore();
+  check(!after['sec:9876543']?.sections?.includes('9876550') && after['sec:9876550']?.owner === 'mine', `Move out: its own account again, kept as yours (${JSON.stringify(after['sec:9876550'])})`);
 
   check(errors.length === 0, `no page errors (${errors.join('; ')})`);
 } finally {
