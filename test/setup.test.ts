@@ -245,3 +245,17 @@ test("the position scores what the page puts before DY's scripts, not DY's own t
   assert.equal(headPosition({ count: 30, dy, links: [], context: null, consent: null })?.label, 'High in the head');
   assert.equal(headPosition({ count: 30, dy: [], links: [], context: null, consent: null }), null);
 });
+
+test('a script size is kept per address and replaces an older one', async () => {
+  const { scriptSizeKey, withSizes, MAX_SCRIPT_SIZES } = await import('../src/shared/script-sizes.ts');
+  const src = 'https://cdn.dynamicyield.com/api/8765432/api_dynamic.js?v=1';
+  assert.equal(scriptSizeKey(src), 'cdn.dynamicyield.com/api/8765432/api_dynamic.js');
+  const a = withSizes({}, [{ src, bytes: 39000 }, { src: 'https://cdn.dynamicyield.com/api/8765432/api_static.js', bytes: null }], 1);
+  assert.deepEqual(a, { 'cdn.dynamicyield.com/api/8765432/api_dynamic.js': { bytes: 39000, at: 1 } });
+  assert.equal(withSizes(a!, [{ src, bytes: 39000 }], 2), null);
+  assert.equal(withSizes(a!, [{ src, bytes: 40000 }], 3)![scriptSizeKey(src)].bytes, 40000);
+  const many = Object.fromEntries(Array.from({ length: MAX_SCRIPT_SIZES }, (_, i) => [`h/${i}`, { bytes: 1, at: i + 10 }]));
+  const capped = withSizes(many, [{ src, bytes: 5 }], 999)!;
+  assert.equal(Object.keys(capped).length, MAX_SCRIPT_SIZES);
+  assert.equal(capped['h/0'], undefined);
+});

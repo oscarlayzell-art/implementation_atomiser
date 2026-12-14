@@ -1,9 +1,10 @@
 // The Setup page: how DY is installed on the page load shown, from the checks in src/checks/setup.ts.
 
-import { useMemo } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { beforeText, setupReport, type HeadPosition, type ScriptRow, type SetupReport, type TimelineRow } from '../checks/setup.ts';
 import { adminUrl } from '../shared/dy.ts';
 import type { PageGroup } from '../shared/log.ts';
+import { SCRIPT_SIZES_KEY, scriptSizeKey, withSizes, type ScriptSizes } from '../shared/script-sizes.ts';
 import { sizeLabel } from '../shared/text.ts';
 import { Capsule, CheckRow, ExternalIcon, PageHeader, Section, StatusIcon, type LedKind } from './parts.tsx';
 
@@ -22,6 +23,7 @@ export function SetupPage({ group, report }: { group: PageGroup; report?: SetupR
   const [led, word] = INSTALLED[r.installed];
   const url = group.page?.url ?? null;
   const dataCentre = r.checks.find((c) => c.id === 'setup.data-centre');
+  const sizes = useScriptSizes(r.scripts);
   const listed = LIST_ORDER.map((id) => r.checks.find((c) => c.id === id)).filter((c): c is NonNullable<typeof c> => !!c);
   return (
     <>
@@ -114,7 +116,9 @@ export function SetupPage({ group, report }: { group: PageGroup; report?: SetupR
                     {s.file}
                   </th>
                   <td class={s.loaded === false ? 'differs-ink' : s.loaded ? 'ok-ink' : 'muted'}>{statusText(s)}</td>
-                  <td>{s.bytes ? sizeLabel(s.bytes) : '—'}</td>
+                  <td>
+                    <SizeCell s={s} known={sizes[scriptSizeKey(s.src)]} />
+                  </td>
                   <td>{s.start !== null && s.end !== null ? `${Math.max(0, s.end - s.start)} ms` : '—'}</td>
                 </tr>
               ))}
@@ -133,6 +137,42 @@ function whereOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** Sizes of earlier downloads; this load's downloads are kept for next time. */
+function useScriptSizes(scripts: ScriptRow[]): ScriptSizes {
+  const [sizes, setSizes] = useState<ScriptSizes>({});
+  const seen = scripts.map((s) => `${s.src}|${s.bytes ?? ''}`).join(' ');
+  useEffect(() => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+    let live = true;
+    void (async () => {
+      const stored = (((await chrome.storage.local.get(SCRIPT_SIZES_KEY))[SCRIPT_SIZES_KEY] ?? {}) as ScriptSizes);
+      if (live) setSizes(stored);
+      const next = withSizes(stored, scripts, Date.now());
+      if (next) await chrome.storage.local.set({ [SCRIPT_SIZES_KEY]: next });
+    })();
+    return () => {
+      live = false;
+    };
+  }, [seen]);
+  return sizes;
+}
+
+/** This load's size; from the cache, the size the last time it was downloaded. */
+export function SizeCell({ s, known }: { s: ScriptRow; known: { bytes: number; at: number } | undefined }) {
+  if (s.bytes) return <>{sizeLabel(s.bytes)}</>;
+  const cached = s.cache !== null && s.loaded !== false;
+  if (cached && known) {
+    const when = new Date(known.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    return (
+      <span title={`From the browser's cache, so nothing was downloaded this time. ${sizeLabel(known.bytes)} when last downloaded, ${when}.`}>
+        {sizeLabel(known.bytes)} <span class="muted">· last download</span>
+      </span>
+    );
+  }
+  if (cached) return <span class="muted" title="Nothing was downloaded this time, and no earlier download of this script was seen.">from cache</span>;
+  return <>—</>;
 }
 
 function statusText(s: ScriptRow): string {
