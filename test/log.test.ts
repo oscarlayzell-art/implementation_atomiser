@@ -95,6 +95,26 @@ test('finds the page a beacon left past a replaced page request, and after a sor
   assert.equal(groups[2].page?.url, pdp);
 });
 
+test("keeps a page view from a page the watcher never saw (a sign-in redirect) off the next page's load", () => {
+  // After signing in, a redirect page (/account?signedIn=1) set OTHER · ACCOUNT and
+  // sent its page view as the browser moved on to /cart, before the cart's own document started.
+  const account = 'https://shop.example.com/account?signedIn=1';
+  const groups = groupByPage([
+    page(1000, 'p1'),
+    note(1100, 'start'),
+    page(5000, 'cart'),
+    beacon(5005, 'redirect-view', { md: { rurl: account }, data: [] }),
+    note(5900, 'start'),
+    beacon(6100, 'cart-view', { md: { rurl: 'https://shop.example.com/cart' }, data: [] }),
+    beacon(6200, 'other-path', { md: { rurl: account }, data: [] }),
+  ]);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[1].page, null, 'a load of its own, with no page');
+  assert.deepEqual(groups[1].entries.map((e) => (e.k === 'dy' ? e.id : e.k)), ['redirect-view']);
+  assert.equal(groups[2].page?.id, 'cart');
+  assert.deepEqual(groups[2].entries.map((e) => (e.k === 'dy' ? e.id : e.k)), ['note', 'cart-view', 'other-path'], 'once the cart ran, its requests stay');
+});
+
 // A batch of notes as the background stores it from 0.2.1: page times, the page's clock as the
 // batch left, and the browser's clock as it arrived.
 function batch(doc: string, sentAt: number, arrived: number, notes: Array<[number, string]>): NoteEntry[] {

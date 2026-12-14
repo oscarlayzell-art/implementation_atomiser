@@ -120,6 +120,34 @@ test('a change after the page loaded is a new page view, not a switch', () => {
   assert.equal(r.history[0].note, 'Changed at +9.00 s, after the page loaded, by an inline script (line 80)');
 });
 
+test("a change the visitor's click brought about is a page view, not a switch while loading", () => {
+  // A shop whose window load event came at +61 s: at +29 s the visitor opened the
+  // sign-in overlay, and the page set OTHER · SignIn over the cart's context.
+  const CART = { type: 'CART', data: ['SKU-1'] };
+  const SIGN_IN = { type: 'OTHER', data: ['SignIn'] };
+  const url = `${SITE}/cart`;
+  const r = contextReport(one({
+    ctx: CART, url,
+    extra: [
+      (t0) => note(t0 + 400, 'user-click', { selector: 'a[aria-label="Login to your account"]', tag: 'a', text: 'Login' }, url),
+      (t0) => note(t0 + 450, 'context', { value: SIGN_IN, by: [`${url}:80:3`] }, url),
+    ],
+    views: [CART, SIGN_IN],
+  }));
+  assert.equal(find(r, 'context.steady')?.status, 'ok');
+  assert.match(find(r, 'context.steady')!.detail, /^Steady while the page loaded\. Later it changed to OTHER · SignIn at \+450 ms after a click, and DY counts each change as a page view\.$/);
+  assert.equal(r.history[0].status, 'ok');
+  assert.match(r.history[0].note, /^Changed at \+450 ms, after a click/);
+
+  // The same change with no click is still a switch while the page loads.
+  const alone = contextReport(one({
+    ctx: CART, url,
+    extra: [(t0) => note(t0 + 450, 'context', { value: SIGN_IN, by: [`${url}:80:3`] }, url)],
+    views: [CART, SIGN_IN],
+  }));
+  assert.equal(find(alone, 'context.steady')?.status, 'differs');
+});
+
 test("DY's format: capitals, an array of strings, one SKU on a product page, lng as text", () => {
   const f = (v: unknown) => formatChecks(ctxOf(v)!).map((c) => [c.id, c.status, c.detail]);
   assert.deepEqual(f({ type: 'product', data: ['SKU-1'] })[0], ['context.type', 'differs', "product isn't in capitals."]);
