@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { onScreen } from './on-screen.mjs';
 import { groupByPage } from '../../src/shared/log.ts';
 import { decisionIdFor, slotIdFor } from '../fixtures.ts';
 
@@ -253,7 +254,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const tabId = await sw.evaluate(async (u) => (await chrome.tabs.query({ url: `${u}/*` }))[0]?.id, `http://localhost:${port}`);
 
   // The panel as a tab in the shop's window, then the shop made active so the panel follows it.
-  const panel = await context.newPage();
+  const panel = onScreen(await context.newPage());
   const errors = [];
   panel.on('pageerror', (e) => errors.push(String(e)));
   // The side panel is in view while it's open; this tab sits behind the shop, so say it's in view.
