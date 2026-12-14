@@ -706,6 +706,7 @@ npm run smoke:replay   # a QA run replayed end to end on another stand-in shop
 npm run smoke:file     # opening a HAR and a saved log in the panel
 npm run smoke:visits   # earlier visits: kept, ended, opened, restarted and deleted
 npm run smoke:report   # Wrong?: picking, the pack, and the pack opened again
+npm run smoke:tabs     # switching tabs: straight from one tab's view to the next, each tab's page and scroll kept
 npm run guide          # render guides/record-a-har.html to static/guides/ (PDF and PNG)
 ```
 
@@ -721,6 +722,13 @@ npm run guide          # render guides/record-a-har.html to static/guides/ (PDF 
   `api-page.tsx`, `experiences-page.tsx`, `identity-page.tsx`, `parts.tsx`, and the Log in
   `main.tsx`. `summary.ts` and `view.ts` are pure
   and tested.
+- Switching tabs: each tab gets a panel of its own (`TabPanel` in `main.tsx`). It reads the tab's
+  log, findings opened, QA journey and whether the site is allowed together (`useTabData`), and is
+  shown only once that, and whatever its page reads through `useStored` (the `LoadGate` in
+  `parts.tsx`), has arrived; until then the last tab's panel stays on screen. The last four are
+  kept, hidden with `content-visibility` so they keep their layout, and hold still (`LiveContext`)
+  until their tab is back; each tab's page and scroll are put back. `src/panel/tabs.ts` decides
+  which panels are kept and which is shown.
 - Replay: `src/checks/recording.ts` (a QA run's journey, `journeyOf`), `src/content/replay.ts` (finding an element again by several cues, clicking it, the test login,
   bot checks and sold-out wording, in the page), `src/panel/runner.ts` (the run, driven from the
   panel; saves the replay as the next QA run), `src/panel/reset.ts` and `src/panel/new-visitor.tsx`
@@ -761,6 +769,12 @@ npm run guide          # render guides/record-a-har.html to static/guides/ (PDF 
   again on the same profile and the visit still open is closed as restarted; then one visit and
   all of them are deleted. Playwright can't open incognito windows, so the incognito paths run in
   a normal window.
+- `test/smoke/tabs.mjs` opens tabs on two allowed sites (localhost and 127.0.0.1) and a tab with
+  no site, and runs the panel in a window of its own that follows the shop's window, noting what it
+  shows on every animation frame. Each switch must go straight from one tab's view to the next
+  (no empty screen, no "Reload", no site's data under another's name), and each tab must come back
+  on its own page at its own scroll, also after closing a tab and moving a tab to another site.
+  `SMOKE_EVENTS=300` makes the logs as long as a real site's; it prints how long each switch took.
 
 The `dsi-` CSS classes come from the design system, named before the tool was.
 
