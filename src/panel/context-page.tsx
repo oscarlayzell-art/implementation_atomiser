@@ -13,7 +13,7 @@ import type { Ctx } from '../checks/signals.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { formatGap, formatMs, formatOffset } from '../shared/text.ts';
-import { Capsule, CheckRow, Led, PageHeader, Section, StatusIcon, type LedKind } from './parts.tsx';
+import { Atomise, Capsule, CheckRow, Led, PageHeader, Section, StatusIcon, type LedKind } from './parts.tsx';
 import { clock } from './view.ts';
 
 const LED: Record<CheckStatus, LedKind> = { ok: 'ok', differs: 'differs', unknown: 'none', na: 'none' };
@@ -73,7 +73,7 @@ export function ContextPage({ log, report, now = Infinity, starting = null }: {
 
       {loading && (
         <div class="ctx-checking" role="status">
-          <span class="spin" aria-hidden="true" />
+          <Atomise kind="spin" size={26} glow={false} />
           <span>
             Checking <span class="dsi-mono">{pathOf(loading)}</span>. Settles once the page has loaded and DY’s page view is 2 s old.
           </span>

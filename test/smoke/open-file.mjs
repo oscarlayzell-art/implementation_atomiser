@@ -95,6 +95,20 @@ try {
   check(text.includes('Open a customer site') && text.includes('Or open a HAR or a saved log') && /Recording a HAR/i.test(text) && text.includes('Allow to generate HAR with sensitive data'),
     'no site: the card to open a HAR or a saved log, with how to record a HAR');
   check((await panel.getByRole('button', { name: 'Choose a file' }).count()) === 1 && (await input.getAttribute('accept')) === '.har,.json,.zip,application/json,application/zip', 'no site: Choose a file, for .har, .json and report packs');
+  // The opening screen's animation: one canvas of a fixed size, painted from its first frame, and moving.
+  const painted = () => panel.evaluate(() => {
+    const c = document.querySelector('.hero canvas.atomise');
+    if (!c) return null;
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0, sum = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 0) { n++; sum += d[i - 3] + d[i - 2] * 3 + d[i - 1] * 7 + i % 9973; }
+    return { n, sum, box: c.getBoundingClientRect().width };
+  });
+  const frameA = await painted();
+  await wait(2600);
+  const frameB = await painted();
+  check(frameA && frameA.n > 500 && frameA.box === 160, 'no site: the atomise animation is drawn, 160 px wide');
+  check(frameB && frameB.sum !== frameA?.sum && frameB.box === 160, 'no site: it moves, and its box stays the same size');
   await shots('file-open');
 
   // The developers' guide, shipped in the extension.

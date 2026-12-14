@@ -74,6 +74,12 @@ button { font: inherit; }
 .detail { padding: 0 10px 10px; }
 .detail .dsi-code { max-height: 320px; overflow: auto; font-size: 11.5px; }
 .empty { margin: 0; padding: 12px; font-size: 12.5px; color: var(--ink-3); }
+/* A page waiting for the site's first load: the atomise animation over its one line. The canvas has a fixed size. */
+.waiting { display: flex; flex-direction: column; align-items: center; padding: 20px 12px 28px; text-align: center; }
+.waiting p { margin: 0; font-size: 12.5px; color: var(--ink-3); }
+.atomise { display: block; flex: none; }
+/* The opening screen's animation. The canvas keeps room round the tile for the open lattice, so it sits closer than its box. */
+.hero { display: flex; justify-content: center; margin: -10px 0 -16px; }
 
 .foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
 .foot .actions { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -703,7 +709,7 @@ a.fact-link:hover { border-color: var(--accent); }
 
 .ctx-checking { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px 12px; border-radius: 12px; overflow: hidden;
   background: rgba(165, 163, 255, 0.08); border: 1px solid rgba(165, 163, 255, 0.30); font-size: 12.5px; line-height: 1.4; color: #c4c3ff; }
-.ctx-checking .spin { margin-top: 2px; }
+.ctx-checking .atomise { margin: -4px -2px -5px -4px; }
 .ctx-checking-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: rgba(165, 163, 255, 0.12); overflow: hidden; }
 .ctx-checking-bar i { display: block; width: 30%; height: 100%; background: var(--accent); animation: ia-reading 1.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .ctx-checking-bar i { animation: none; width: 100%; opacity: 0.5; } }
