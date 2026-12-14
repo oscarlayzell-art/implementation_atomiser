@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fixForCheck, fixList } from '../src/checks/fixes.ts';
+import { qaReport } from '../src/checks/qa.ts';
 import type { LogEntry } from '../src/shared/log.ts';
 import { cookie, DYID, note, scriptWrites, SITE, snapshot, T0 } from './fixtures.ts';
 import { ADD, journey, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
@@ -93,23 +94,129 @@ test('_dyid_server written by a script: one fix, with the host-only cookie to ex
   assert.equal(fixForCheck(l, { id: 'identity.scope', label: 'Domain and path' })?.id, 'dyid-server');
 });
 
-test('_dyid_server from the server but without Secure: a fix of its own that names the cookie', () => {
-  const insecure = journey().map((e): LogEntry => {
-    if (e.k === 'site-set-cookie') return { ...e, cookies: e.cookies.map((c) => ({ ...c, secure: false })) };
-    if (e.k === 'cookie-change' && e.cookie.name === '_dyid_server') return { ...e, cookie: { ...e.cookie, secure: false } };
-    if (e.k === 'cookies') return { ...e, cookies: e.cookies.map((c) => (c.name === '_dyid_server' ? { ...c, secure: false } : c)) };
-    return e;
-  });
-  const l = fixList(insecure, O);
-  assert.deepEqual(l.fixes.map((f) => f.id), ['identity.secure']);
+/** The journey with its _dyid_server set without Secure. */
+const insecure = (): LogEntry[] => journey().map((e): LogEntry => {
+  if (e.k === 'site-set-cookie') return { ...e, cookies: e.cookies.map((c) => ({ ...c, secure: false })) };
+  if (e.k === 'cookie-change' && e.cookie.name === '_dyid_server') return { ...e, cookie: { ...e.cookie, secure: false } };
+  if (e.k === 'cookies') return { ...e, cookies: e.cookies.map((c) => (c.name === '_dyid_server' ? { ...c, secure: false } : c)) };
+  return e;
+});
+
+test('any finding about _dyid_server is the one cookie ticket: without Secure, it leads with Secure', () => {
+  const l = fixList(insecure(), O);
+  assert.deepEqual(l.fixes.map((f) => f.id), ['dyid-server']);
   const [fix] = l.fixes;
-  assert.equal(fix.business.title, 'DY expects: _dyid_server: Secure');
-  assert.equal(fix.business.done, 'a re-check shows this as DY expects.');
-  assert.equal(fix.business.why, 'Add Secure to the Set-Cookie header.');
-  assert.equal(fix.developer.title, 'Add Secure to the Set-Cookie header (_dyid_server)');
-  assert.deepEqual(fix.developer.saw, ['Secure: No (_dyid_server).']);
+  assert.deepEqual(fix.checks, ['identity.secure']);
+  assert.equal(fix.business.title, '_dyid_server isn’t marked Secure');
+  assert.equal(fix.developer.title, 'Add Secure to _dyid_server');
+  assert.deepEqual(fix.developer.saw, ['It has no Secure attribute.', 'Already right: it matches _dyid, runs for 365 days and was set on 6 of 6 loads.']);
   assert.equal(fix.developer.who, 'Back-end developers');
+  assert.equal(fix.developer.effort, 'small');
+  assert.equal(fix.developer.docs?.url, 'https://dy.dev/docs/third-party-cookies-expiration');
+  // No script writes it, so nothing is said about one.
+  assert.ok(!JSON.stringify(fix).includes('document.cookie'));
   assert.equal(fixForCheck(l, { id: 'identity.secure', label: 'Secure' }), fix);
+});
+
+test('_dyid_server not set on every page load: the ticket as drawn, with a Done when the developer can check alone', () => {
+  // The server sets it on the first page load only.
+  const log = journey().filter((e) => !((e.k === 'site-set-cookie' || (e.k === 'cookie-change' && e.cookie.name === '_dyid_server')) && e.t > T0 + MINUTE));
+  const l = fixList(log, { ...O, qa: qaReport(log, 0) });
+  assert.deepEqual(l.fixes.map((f) => f.id), ['dyid-server']);
+  const [fix] = l.fixes;
+  assert.equal(fix.business.title, '_dyid_server is not set on every page');
+  assert.equal(fix.developer.title, 'Set _dyid_server on every page response');
+  assert.equal(fix.developer.seen, 'Seen on 5 of 6 page loads');
+  assert.equal(fix.developer.saw[0], 'It was set on 1 of 6 loads. On the other 5, the page request sent _dyid_server and no response set it again, so its year never restarts.');
+  assert.equal(fix.developer.fix[0].code?.text, 'Set-Cookie: _dyid_server=<value of _dyid>; Max-Age=31556926; Domain=.example.com; Path=/; Secure');
+  // DY's doc says to check this in Network, not in Application › Cookies; the last line is what only DY can confirm.
+  assert.match(fix.developer.done[0], /^DevTools › Network, with Preserve log on: .*DY advises against checking this in Application › Cookies\.$/);
+  assert.equal(fix.developer.done.at(-1), 'DY re-checks, and the Identity step passes.');
+  assert.deepEqual(fix.steps, [{ id: 'identity', title: 'Identity' }]);
+  assert.deepEqual(fix.show, { page: 'identity', load: null, key: 'identity.every-load|Set on every load' });
+  // No output line names the tool or a check ID.
+  assert.ok(!fix.developer.done.some((d) => /Atomiser|identity\./.test(d)));
+});
+
+test('the common findings have full wording: scripts twice, in the body, and no preconnects', () => {
+  const log = [
+    ...shopLoad(0, '/', { type: 'HOMEPAGE' }, [SYNC([])], { twice: true, twiceRan: true }),
+    ...shopLoad(MINUTE, '/c/x', { type: 'CATEGORY', data: ['A'] }, [SYNC([])], { tag: { inHead: false }, preconnects: [] }),
+  ];
+  const l = fixList(log, { ...O, qa: qaReport(log, 0) });
+  assert.deepEqual(l.fixes.map((f) => f.id), ['setup.once', 'setup.head', 'setup.preconnect']);
+  const [once, head, pre] = l.fixes;
+  assert.equal(once.business.title, 'DY’s code is on your pages twice');
+  assert.equal(once.developer.title, 'Load DY’s scripts once per page: remove the second copy');
+  assert.equal(once.developer.done[0], 'DevTools › Network, filter on `dynamicyield.com/api` on `/`: api_dynamic.js and api_static.js each load once per page load.');
+  assert.equal(once.developer.saw.at(-1), 'First seen on `/` at 12:00:00.');
+  assert.equal(once.ai.evidence.at(-1), 'First seen on `/` at 12:00:00 UTC.');
+  assert.equal(head.developer.title, 'Move DY’s scripts into the `<head>`');
+  assert.match(head.developer.expects, /Anywhere in the head works, and higher is better\.$/);
+  assert.equal(pre.developer.title, 'Add DY’s preconnect links above its scripts');
+  assert.equal(pre.developer.fix[0].code?.text.split('\n')[0], '<link rel="preconnect" href="https://cdn-eu.dynamicyield.com">');
+  assert.deepEqual(pre.developer.watch, ['Section 9876543 is in DY’s EU data centre, so the hosts are the ones with -eu.']);
+  // Each keeps its check's key, so a priority set before this build stays with it.
+  assert.deepEqual([once.checkLabel, once.checks], ['Each script once, both with the same section ID', ['setup.once']]);
+  for (const f of l.fixes) {
+    assert.equal(f.developer.docs?.url, 'https://dy.dev/docs/implement-script');
+    assert.ok(f.developer.why && f.developer.where && f.business.effort === 'small', f.id);
+    assert.deepEqual(f.steps, [{ id: 'setup', title: 'Setup' }]);
+    assert.equal(f.developer.done.at(-1), 'DY re-checks, and the Setup step passes.');
+    assert.equal(f.show?.page, 'setup');
+  }
+});
+
+test('consent set after DY’s script ran, and a cart context that disagrees with the cart events: full wording, and who set the value', () => {
+  const late = [...shopLoad(0, '/', { type: 'HOMEPAGE' }, [SYNC([])], { consentAt: 300 }), ...shopLoad(MINUTE, '/c/x', { type: 'CATEGORY', data: ['A'] }, [SYNC([])], { consentAt: 300 })];
+  const [timing] = fixList(late, O).fixes;
+  assert.equal(timing.id, 'consent.timing');
+  assert.equal(timing.business.title, 'DY starts before it knows the visitor’s cookie choice');
+  assert.equal(timing.developer.title, 'Set DY.userActiveConsent above DY’s scripts on every page');
+  assert.equal(timing.developer.seen, 'Seen on 2 of 2 page loads');
+  assert.equal(timing.developer.saw.at(-1), '`DY.userActiveConsent` was set by an inline script (line 11).');
+  assert.equal(timing.developer.docs?.url, 'https://dy.dev/docs/active-cookie-consent');
+  // Shared without Go-live QA, the last line names no step.
+  assert.equal(timing.developer.done.at(-1), 'DY re-checks it.');
+  assert.equal(timing.steps, undefined);
+
+  const log = [
+    ...shopLoad(0, '/p/1', { type: 'PRODUCT', data: ['SKU-1'] }, [[900, 'Add to Cart', ADD('SKU-1', [LINE('SKU-1')])]]),
+    ...shopLoad(MINUTE, '/basket', { type: 'CART', data: ['SKU-2'] }, [[400, 'Purchase', { dyType: 'purchase-v1', value: '25', currency: 'GBP', uniqueTransactionId: 'A1', cart: [LINE('SKU-1')] }]]),
+  ];
+  const l = fixList(log, { ...O, qa: qaReport(log, 0) });
+  const cart = l.fixes.find((f) => f.id === 'context.cart')!;
+  assert.equal(cart.developer.title, 'List the cart’s SKUs in the CART context, the same as the cart events');
+  assert.ok(cart.developer.watch.includes('Sync Cart is optional. Where the site sends it, build it from the same cart data.'));
+  assert.deepEqual(cart.developer.saw.slice(-2), ['First seen on `/basket` at 12:01:00.', 'The context was set by an inline script (line 12).']);
+  assert.deepEqual(cart.steps, [{ id: 'cart', title: 'Cart' }]);
+  // A check with no wording of its own still gets the floor: why, DY's doc for the event, where to look and a check to run.
+  const value = l.fixes.find((f) => f.id === 'event.value')!;
+  assert.equal(value.business.title, 'DY expects: Purchase: value');
+  assert.deepEqual(value.developer.docs, { title: 'Purchase', url: 'https://dy.dev/docs/purchase' });
+  assert.equal(value.developer.why, 'DY builds reports, audiences and recommendations from its events, so each Purchase must match DY’s schema for it.');
+  assert.match(value.developer.where, /^The code that sends Purchase/);
+  assert.deepEqual(value.developer.done, [
+    'Trigger Purchase on `/basket`. DevTools › Network, filter on `dpx`: the request’s `props` show value as DY expects.',
+    'DY re-checks, and the Confirmation step passes.',
+  ]);
+  assert.deepEqual(value.show, { page: 'events', load: T0 + MINUTE, key: value.show?.key });
+  assert.match(value.show?.key ?? '', /^ev:/);
+  assert.deepEqual(value.ai.acceptance, ['This holds after the change: Purchase: value.']);
+});
+
+test('shared from Go-live QA, the list says how each step stood, how the visit was made and which events it saw', () => {
+  const log = [...journey(), ...shopLoad(6 * MINUTE, '/de/', { type: 'HOMEPAGE', lng: 'de_DE' }, [SYNC([]), [700, 'Wishlist opened', { list: 'main' }], [800, 'Add to Wishlist', { dyType: 'add-to-wishlist-v1', productId: 'SKU-1' }]])];
+  const l = fixList(log, { ...O, qa: qaReport(log, 0, { notTested: { consent: 'live site only' } }), browser: 'Chrome' });
+  assert.deepEqual(l.tested?.map((t) => `${t.title}: ${t.word}${t.why ? ` (${t.why})` : ''}`), [
+    'Setup: Seen pass', 'Home: Seen pass', 'Category: Seen pass', 'Product: Seen pass', 'Cart: Seen pass', 'Confirmation: Seen pass', 'Login or signup: Seen pass', 'Identity: Seen pass',
+    'API engagement: Not tested (optional, not tried in this run)', 'Consent: Not tested (live site only)', 'Errors: Seen pass',
+  ]);
+  assert.deepEqual(l.conditions, ['Chrome', 'new visitor', 'consent accepted']);
+  // The lng seen, with no verdict; and the events this build only names.
+  assert.deepEqual(l.languages, [{ lng: 'de_DE', pages: 1 }]);
+  assert.deepEqual(l.events?.filter((e) => !e.validated).map((e) => [e.name, e.count]), [['Wishlist opened', 1], ['Add to Wishlist', 1]]);
+  assert.equal(l.fixes.length, 0);
 });
 
 test('the same finding on several loads is one fix, and each path is listed once', () => {

@@ -4,7 +4,7 @@ import { qaReport } from '../src/checks/qa.ts';
 import { validationTicket, validationTicketHtml, validationTicketText, type ValidationTicket } from '../src/checks/validation-ticket.ts';
 import type { LogEntry } from '../src/shared/log.ts';
 import { answer, choose, decision, note, SECTION, SITE, T0 } from './fixtures.ts';
-import { ADD, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
+import { ADD, journey, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
 
 const GTM = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST1:1:2000';
 const O = { version: '0.7.6' };
@@ -44,7 +44,7 @@ test('a ticket lists the TAM’s fields in their order, with every one the run c
   assert.equal(field(t, 'Script Implementation').value, 'Direct in head');
   assert.equal(field(t, 'Additional Events').value, 'Add to Cart (OK); Purchase (not seen in this run); Login (not seen in this run); Signup (not seen in this run); Sync Cart (OK)');
   assert.equal(field(t, 'SPA').source, 'you');
-  assert.match(field(t, 'ITP Solution').value, /^Always tested\. In this run: _dyid_server set by the server/);
+  assert.match(field(t, 'ITP Solution').value, /^Always tested\. Identity step: Seen pass\. In this run: _dyid_server set by the server/);
   assert.match(field(t, 'Active Cookie Consent').value, /^Yes or No: check DYO\.sectionFeatures\.ACTIVE_CONSENT/);
 
   // The TAM's format, for a Jira description: one "* Field: value" line per field, nothing else.
@@ -57,7 +57,7 @@ test('a ticket lists the TAM’s fields in their order, with every one the run c
   assert.ok(lines.includes('* Billing Info: [Add yourself] Core Implementation, Onboarding or Other'));
   assert.ok(lines.includes(`* Section Number: ${SECTION} + https://adm.dynamicyield.eu/bridge#/sites/${SECTION}/features`));
   assert.ok(lines.includes('* Username/Password: [Add yourself] If the site requires a login'));
-  assert.match(lines.at(-1)!, /^\* Other Notes: Go-live QA with Implementation Atomiser 0\.7\.6 on 10 Dec 2026, 12:00 to 12:01: 3 of 8 steps seen pass\. \[Add yourself\] anything else QA should know$/);
+  assert.match(lines.at(-1)!, /^\* Other Notes: Go-live QA with Implementation Atomiser 0\.7\.6 on 10 Dec 2026, 12:00 to 12:01: 5 seen pass, 5 not tested; not tested: Category \(not reached in this run\), Cart \(not reached in this run\), Confirmation \(not reached in this run\), Login or signup \(not reached in this run\) and Consent \(not reached in this run\)\. \[Add yourself\] anything else QA should know$/);
   // The saved test login, as the ticket is copied: only in this internal ticket.
   const withLogin = validationTicketText(t, { timeZone: 'Europe/London', login: { user: 'qa@example.com', password: 'p4ss' } });
   assert.ok(withLogin.split('\n').includes('* Username/Password: qa@example.com / p4ss'));
@@ -128,5 +128,34 @@ test('a test host reads as staging; what differs on an event is named; the notes
 
   const bad = ticket(shopLoad(0, '/p/100245', { type: 'PRODUCT', data: ['100245'] }, [[1500, 'Add to Cart', { ...ADD('100245', cart), value: '25' }]]));
   assert.match(field(bad, 'Additional Events').value, /^Add to Cart \(differs: value\)/);
-  assert.match(field(bad, 'Other Notes').value, /^\d+ of \d+ steps seen pass; Product needs work$/);
+  assert.match(field(bad, 'Other Notes').value, /^\d+ seen pass, 1 differs, \d+ not tested; needs work: Product \(differs\); not tested: /);
+});
+
+test('the ticket never disagrees with the steps: ITP, the events and the notes carry each step’s status, and the notes list the fixes', () => {
+  // _dyid_server is set by the server, but on the first page only: the Identity step differs.
+  const log = journey().filter((e) => !((e.k === 'site-set-cookie' || (e.k === 'cookie-change' && e.cookie.name === '_dyid_server')) && e.t > T0 + MINUTE));
+  const qa = qaReport(log, T0 - 1);
+  const t = validationTicket(log, { ...O, qa });
+  assert.match(field(t, 'ITP Solution').value, /^Always tested\. Identity step: Differs\. In this run: _dyid_server set by the server; it differs on: Set on every load \(1 of 6 loads\./);
+  assert.equal(field(t, 'Other Notes').value, '8 seen pass, 1 differs, 1 not tested; needs work: Identity (differs); not tested: Consent (not reached in this run)');
+  // The fixes join as the ticket is copied, so a saved run's ticket follows the priorities set since.
+  const text = validationTicketText(t, { timeZone: 'Europe/London', fixes: [{ title: 'Set `_dyid_server` on every page response', priority: 'high' }, { title: 'Add Secure', priority: null }] });
+  assert.equal(text.split('\n').length, 18);
+  assert.ok(text.endsWith('not tested: Consent (not reached in this run); fixes for the customer (2): 1. Set _dyid_server on every page response [High]; 2. Add Secure. [Add yourself] anything else QA should know'));
+  assert.ok(validationTicketText(t, { fixes: [] }).includes('; no fixes for the customer. [Add yourself]'));
+
+  // A login form sent with no Login event: "tried, DY saw nothing", as the step says, not "not seen". No test order: the reason given.
+  const sent = note(T0 + 5 * MINUTE + 3000, 'user-login', { fields: 2, passwords: 1, password: { selector: '#password' }, user: { selector: '#email' }, submit: { selector: 'button' } }, `${SITE}/account/login`);
+  const quiet = [
+    ...shopLoad(0, '/', { type: 'HOMEPAGE' }, [SYNC([]), [900, 'Wishlist opened', { list: 'main' }]]),
+    ...shopLoad(5 * MINUTE, '/account/login', null).filter((e) => !(e.k === 'dy' && /uia/.test(e.url))),
+    sent,
+    ...shopLoad(5 * MINUTE + 4000, '/account/', { type: 'OTHER' }),
+  ];
+  const q = validationTicket(quiet, { ...O, qa: qaReport(quiet, T0 - 1, { notTested: { confirmation: 'No test card' } }) });
+  assert.equal(
+    field(q, 'Additional Events').value,
+    'Add to Cart (not seen in this run); Purchase (not tested: no test card); Login (tried, DY saw nothing); Signup (tried, DY saw nothing); Sync Cart (OK); seen, not validated: Wishlist opened',
+  );
+  assert.match(field(q, 'Other Notes').value, /needs work: .*Login or signup \(tried, DY saw nothing\); not tested: .*Confirmation \(no test card\)/);
 });

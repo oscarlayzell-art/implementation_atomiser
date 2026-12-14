@@ -7,17 +7,19 @@
 import { siteOf } from '../shared/site.ts';
 import type { LogEntry, PageGroup } from '../shared/log.ts';
 import { hostText, lifeLabel } from '../shared/text.ts';
-import type { EventRow } from './events.ts';
+import { eventsSeen, type EventRow, type EventSeen } from './events.ts';
 import {
   GROUP_OF_PAGE, OUTCOME_OF_PAGE, WORKING, burstFix, clicksFix, clicksQuestion, cspFix, missedStepFix, noViewFix, serverCookieFix, serverQuestion, skuFix, snippetFix, summaryText, valueFix,
   type ClickFacts, type CspDirective, type NoViewLoad, type ServerCookieFacts, type SnippetFacts, type ValueFacts,
 } from './fixes-catalogue.ts';
 import { CLICK_WINDOW_MS } from './api.ts';
-import type { QaReport, QaStep } from './qa.ts';
+import { outcomeOf, showKey, stepWord, whyNotTested, type QaOutcome, type QaReport, type QaShow, type QaStep, type QaStepId } from './qa.ts';
 import { isApiUrl } from '../shared/api.ts';
-import { contextReport } from './context.ts';
+import { contextPages, contextReport } from './context.ts';
 import { dyCspVerdict, governing, parsePolicy } from './csp.ts';
-import { policiesOf } from './errors.ts';
+import { errorsAcross, policiesOf } from './errors.ts';
+import { seenLines, ticketWords, type TicketFacts } from './fixes-check-tickets.ts';
+import { consentSteps, seenLoad } from './identity.ts';
 import { reportsOf, rowFindings, type FindingPage, type Reports } from './findings.ts';
 import { isKnownLoad, managerOn, notesOf, setByPage, setupReport, type SetupReport } from './setup.ts';
 import { dataOf, type Check } from './types.ts';
@@ -42,6 +44,15 @@ export interface FixItem {
    * and gives the AI brief back the steps (`alone`) that the other fix would have covered.
    */
   refs?: Array<{ fix: string; line: string; alone?: string[] }>;
+  /**
+   * DY received nothing for it: a step tried with nothing reaching DY, a page with no page view,
+   * DY's scripts missing or blocked. Until the account manager sets priorities, these lead (reviewOf).
+   */
+  nothing?: boolean;
+  /** Shared from Go-live QA: the steps it comes from, for "From the Identity step" and the links both ways. */
+  steps?: StepRef[];
+  /** Where its page shows it, for "Show on Events". */
+  show?: QaShow;
   /** Set by reviewOf (qa-runs.ts): the account manager's priority. */
   priority?: 'high' | 'medium' | 'low';
   /** Set by reviewOf: when a run first saw it. */
@@ -78,7 +89,7 @@ export interface FixItem {
     fix: Array<{ text?: string; code?: Code }>;
     watch: string[];
     where: string;
-    /** DevTools lines, then the Atomiser's line. */
+    /** What the developer can check alone (DevTools lines), then "DY re-checks, and the Identity step passes." */
     done: string[];
   };
   ai: {
@@ -95,9 +106,33 @@ export interface FixItem {
   };
 }
 
+/** A Go-live QA step, as a fix or a question names it. */
+export interface StepRef {
+  id: QaStepId;
+  title: string;
+}
+
+/** How a Go-live QA step stood when its fixes were shared: a run that's shared counts as ended. */
+export interface TestedStep extends StepRef {
+  outcome: QaOutcome;
+  /** "Seen pass", "Differs", "Not tested", "Blocked by Consent"… */
+  word: string;
+  /** What the step saw, in its own words. */
+  text: string;
+  /** Why it wasn't tested, or what it would take to tell. */
+  why?: string;
+  auto?: boolean;
+  /** Counts only once it's tried. */
+  optional?: boolean;
+  /** Filled from a file a developer recorded, by its name. */
+  from?: string;
+}
+
 export interface FixQuestion {
   id: string;
   checks: string[];
+  /** Shared from Go-live QA: the steps it comes from. */
+  steps?: StepRef[];
   title: string;
   business: string;
   developer: string[];
@@ -129,6 +164,14 @@ export interface FixList {
   pages: Array<{ t: number; path: string; type: string | null; received: string }>;
   /** The visitor IDs at the end. Not masked: they aren't sensitive (decided 13 Dec 2026). */
   ids: Array<{ name: string; value: string; domain: string; expiry: string; by: string | null }>;
+  /** Shared from Go-live QA: how each step stood, for the "What we tested" block. */
+  tested?: TestedStep[];
+  /** Every event DY received, by name: the ones this build validates and the ones it only names. */
+  events?: EventSeen[];
+  /** The lng each page's context sent, most pages first: a fact, with no verdict. */
+  languages?: Array<{ lng: string; pages: number }>;
+  /** How the visit was made, as far as the log shows: "new visitor", "consent accepted". */
+  conditions?: string[];
   /** The account manager's choices and the last run, once reviewOf (qa-runs.ts) has applied them. */
   review?: FixReview;
 }
@@ -154,13 +197,14 @@ export interface FixOptions {
   logMark?: (t: number) => 'found' | 'missing' | undefined;
   /** Shared from Go-live QA: what its steps caught joins the fixes. */
   qa?: Pick<QaReport, 'steps'>;
+  /** The browser the visit was made in, when the panel knows it: "Chrome". */
+  browser?: string | null;
 }
 
-const PAGE_NAME: Record<FindingPage, string> = {
-  setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls', identity: 'Identity', errors: 'Errors',
-};
 const PAGE_ORDER: FindingPage[] = ['setup', 'context', 'events', 'api', 'identity', 'errors'];
 const TYPE_NAME: Record<string, string> = { HOMEPAGE: 'home', CATEGORY: 'category', PRODUCT: 'product', CART: 'cart' };
+/** The Identity checks about _dyid_server, in the order the cookie ticket picks its lead. */
+const COOKIE_CHECKS = ['identity.present', 'identity.server', 'identity.every-load', 'identity.scope', 'identity.same-site', 'identity.match', 'identity.expiry', 'identity.secure', 'identity.opt-out'];
 
 export function clockText(t: number, timeZone?: string): string {
   return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone }).format(t);
@@ -225,33 +269,63 @@ interface Occurrence {
   path: string | null;
   /** The page load it is on, when it is on one (its page's time). */
   load?: number;
+  /** When it was seen: its page load's start, or the event's own time. */
+  t?: number;
+  /** Who set the value it judges: "by an inline script (line 12)". */
+  by?: string | null;
+  /** Where its page shows it. */
+  show?: QaShow;
 }
 
 /** Every differing check, with the page load it was seen on, oldest first. */
 function occurrences(log: LogEntry[], r: Reports, setups: Array<{ group: PageGroup; report: SetupReport }>): Occurrence[] {
   const out: Occurrence[] = [];
-  for (const { group, report } of setups) for (const c of report.checks) out.push({ page: 'setup', check: c, path: group.page ? pathOfUrl(group.page.url) : null });
+  for (const { group, report } of setups) {
+    const t = group.page!.t;
+    for (const c of report.checks) out.push({ page: 'setup', check: c, path: pathOfUrl(group.page!.url), t, show: { page: 'setup', load: t, key: showKey(c) } });
+  }
   // The Context page judges the load it shows; a fix list covers every load (the cart's context on
   // /basket/ as much as the home page's at the end).
   for (const { group } of setups) {
-    const ctx = contextReport(log, group.page!.t);
-    for (const c of [...ctx.timing, ...ctx.format, ...ctx.signals]) out.push({ page: 'context', check: c, path: ctx.url ? pathOfUrl(ctx.url) : null, load: group.page!.t });
+    const t = group.page!.t;
+    const ctx = contextReport(log, t);
+    for (const c of [...ctx.timing, ...ctx.format, ...ctx.signals]) {
+      out.push({ page: 'context', check: c, path: ctx.url ? pathOfUrl(ctx.url) : null, load: t, t, by: ctx.by, show: { page: 'context', load: t, key: showKey(c) } });
+    }
   }
-  for (const c of r.events.checks) out.push({ page: 'events', check: c, path: null });
+  for (const c of r.events.checks) out.push({ page: 'events', check: c, path: null, show: { page: 'events', load: null, key: showKey(c) } });
   for (const g of [...r.events.groups].reverse()) {
-    for (const c of g.checks) out.push({ page: 'events', check: c, path: g.path, load: g.load });
-    for (const row of g.rows) for (const c of rowFindings(row)) out.push({ page: 'events', check: c, path: g.path });
+    for (const c of g.checks) out.push({ page: 'events', check: c, path: g.path, load: g.load, t: g.t, show: { page: 'events', load: g.load, key: showKey(c) } });
+    for (const row of g.rows) for (const c of rowFindings(row)) out.push({ page: 'events', check: c, path: g.path, t: row.t, show: { page: 'events', load: g.load, key: `ev:${row.id}` } });
   }
-  for (const c of r.api.checks) out.push({ page: 'api', check: c, path: null });
-  for (const l of r.api.loads) for (const c of l.checks) out.push({ page: 'api', check: c, path: l.group.page ? pathOfUrl(l.group.page.url) : null });
-  if (r.api.device) out.push({ page: 'api', check: r.api.device, path: null });
-  for (const c of [...r.identity.checks, ...r.identity.consent.checks]) out.push({ page: 'identity', check: c, path: null });
-  for (const c of r.errors.checks) out.push({ page: 'errors', check: c, path: null });
+  for (const c of r.api.checks) out.push({ page: 'api', check: c, path: null, show: { page: 'api', load: null, key: showKey(c) } });
+  for (const l of r.api.loads) {
+    for (const c of l.checks) out.push({ page: 'api', check: c, path: l.group.page ? pathOfUrl(l.group.page.url) : null, t: l.group.page?.t, show: { page: 'api', load: null, key: showKey(c) } });
+  }
+  if (r.api.device) out.push({ page: 'api', check: r.api.device, path: null, show: { page: 'api', load: null, key: showKey(r.api.device) } });
+  for (const c of r.identity.checks) out.push({ page: 'identity', check: c, path: null, show: { page: 'identity', load: null, key: showKey(c) } });
+  for (const c of r.identity.consent.checks) out.push({ page: 'identity', check: c, path: null, by: r.identity.consent.by, show: { page: 'identity', load: null, key: showKey(c) } });
+  // Every page load's errors and failed requests, not only the load the Errors page shows.
+  const shownErrors = r.errors.current !== null ? r.errors.loads[r.errors.current]?.t ?? null : null;
+  for (const c of errorsAcross(r.errors)) out.push({ page: 'errors', check: c, path: null, show: { page: 'errors', load: shownErrors, key: showKey(c) } });
   return out;
 }
 
-function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixItem {
+/** What a ticket made from one check needs to know about the visit. */
+interface TicketContext {
+  /** Page loads with DY's scripts, for "Seen on 3 of 14 page loads". */
+  loads: number;
+  region: 'EU' | 'US' | null;
+  sectionId: string | null;
+  timeZone?: string;
+}
+
+/** Checks that say DY got nothing at all: its scripts missing or blocked, a request that never arrived. */
+const NOTHING_CHECKS = new Set(['setup.found', 'setup.loaded', 'errors.failed', 'event.sent']);
+
+function genericFix(page: FindingPage, same: Occurrence[], t: TicketContext): FixItem {
   const c = same[0].check;
+  const { loads } = t;
   const paths = [...new Set(same.map((o) => o.path).filter((p): p is string => !!p))];
   const n = same.length;
   const perLoad = same.every((o) => o.path);
@@ -263,12 +337,22 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
   const server = page === 'api' || !!subject;
   const label = subject ? `${subject}: ${c.label}` : c.label;
   // A table cell's detail can be one word ("No"): out of its table it needs its label.
-  const stop = (t: string) => (/[.!?]$/.test(t) ? t : `${t}.`);
+  const stop = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
   const said = (d: string) => stop(d.split(/\s+/).length <= 3 ? `${c.label}: ${d.replace(/\.$/, '')}${subject ? ` (${subject})` : ''}` : d);
   const details = [...new Set(same.map((o) => said(o.check.detail)))];
   const saw = [details[0], ...(details.length > 1 ? [`${details.length - 1} more like it.`] : [])];
   if (paths.length) saw.push(`Pages: ${paths.slice(0, 5).map((p) => `\`${p}\``).join(', ')}${paths.length > 5 ? ` and ${paths.length - 5} more` : ''}.`);
-  const done = `Atomiser: ${PAGE_NAME[page]} › "${c.label}" is OK.`;
+  // The floor under every ticket: where and when it was first seen, who set the value, DY's doc for
+  // the component and a check the developer can run; full wording where the catalogue has it.
+  const facts: TicketFacts = {
+    page,
+    same: same.map((o) => ({ check: o.check, path: o.path, t: o.t, by: o.by })),
+    region: t.region,
+    sectionId: t.sectionId,
+    clock: (at) => clockText(at, t.timeZone),
+    clockUtc: (at) => clockText(at, 'UTC'),
+  };
+  const w = ticketWords(facts);
   // A next step can run long ("Add what DY lists to the policy: https://…"): the title is its first clause or sentence, the steps have all of it.
   const lead = c.fix?.split(': ')[0].split('. ')[0];
   const fixTitle = lead && subject ? `${lead} (${subject})` : lead;
@@ -276,9 +360,10 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
     id: c.id,
     checks: [c.id],
     checkLabel: c.label,
+    ...(NOTHING_CHECKS.has(c.id) || w.nothing ? { nothing: true } : {}),
     page,
-    group: GROUP_OF_PAGE[page] ?? 'Other',
-    outcome: OUTCOME_OF_PAGE[page] ?? null,
+    group: w.group ?? GROUP_OF_PAGE[page] ?? 'Other',
+    outcome: w.outcome !== undefined ? w.outcome : OUTCOME_OF_PAGE[page] ?? null,
     business: {
       // A check's label says what DY expects: on its own it reads like a pass.
       title: `DY expects: ${label}`,
@@ -289,6 +374,7 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
       done: 'a re-check shows this as DY expects.',
       effort: null,
       fixed: `Now as DY expects: ${label}`,
+      ...w.business,
     },
     developer: {
       title: fixTitle ?? label,
@@ -296,7 +382,6 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
       who: server ? 'Back-end developers' : 'Web developers',
       effort: null,
       why: '',
-      saw,
       evidence: null,
       sawAfter: null,
       expects: `${label}.`,
@@ -304,11 +389,12 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
       fix: c.fix ? [{ text: stop(c.fix) }] : [],
       watch: [],
       where: '',
-      done: [done],
+      done: [],
+      ...w.developer,
+      saw: [...saw, ...seenLines(facts)],
     },
     ai: {
       title: fixTitle ?? label,
-      evidence: saw,
       table: null,
       evidenceCode: null,
       expected: `${label}.`,
@@ -316,7 +402,9 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
       change: c.fix ? [{ text: stop(c.fix) }] : [],
       humanSteps: [],
       donts: [],
-      acceptance: [`The Atomiser's check "${c.label}" (${c.id}) is OK.`],
+      acceptance: [`This holds after the change: ${label}.`],
+      ...w.ai,
+      evidence: [...saw, ...seenLines(facts, true)],
     },
   };
 }
@@ -336,6 +424,14 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   const differs = all.filter((o) => o.check.status === 'differs');
   const absorbed = new Set<Occurrence>();
   const fixes: FixItem[] = [];
+  // The sightings behind each fix: where it shows on its page, and which QA steps it comes from.
+  const seenBy = new Map<FixItem, Occurrence[]>();
+  const put = (fix: FixItem, from: Occurrence[]): FixItem => {
+    fixes.push(fix);
+    seenBy.set(fix, from);
+    return fix;
+  };
+  const ticket: TicketContext = { loads: withScripts.length || groups.length, region, sectionId, timeZone: tz };
   const has = (id: string) => differs.some((o) => o.check.id === id);
   let tagManager: { name: string; container: string | null } | null = null;
   // The snippet fix moves the context too, when the tag manager that adds DY's scripts sets it.
@@ -383,10 +479,11 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
       region,
       preconnectNote: preconnect ? `${preconnect.detail}` : null,
     };
-    for (const o of differs) if (o.page === 'setup' && (o.check.id === 'setup.own-code' || o.check.id === 'setup.plain')) absorbed.add(o);
+    const from = differs.filter((o) => o.page === 'setup' && (o.check.id === 'setup.own-code' || o.check.id === 'setup.plain'));
+    for (const o of from) absorbed.add(o);
     snippetMovesContext = contextByManager;
     const checks = ['setup.own-code', ...(has('setup.plain') ? ['setup.plain'] : [])];
-    fixes.push({ ...snippetFix(facts, checks), page: 'setup' });
+    put({ ...snippetFix(facts, checks), page: 'setup' }, from);
   }
 
   // ---- SKUs sent as numbers in a page context's data (the TAM's call, 13 Dec: its own finding, not a
@@ -409,11 +506,11 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     const paths = [...new Set(same.length ? same.map((l) => l.path) : skuSeen.map((o) => o.path).filter((x): x is string => !!x))];
     for (const o of skuSeen) absorbed.add(o);
     const checks = [...new Set(skuSeen.map((o) => o.check.id))].sort((a, b) => (a === 'context.data' ? -1 : b === 'context.data' ? 1 : 0));
-    fixes.push({
+    put({
       ...skuFix({ type, paths, sku: numeric(skuSeen[0])!, json: first?.json ?? null, manager: first?.manager ?? null, loads: Math.max(same.length, 1), snippet: snippetMovesContext ? snippetTitle() : null }, checks),
       page: 'context',
       paths,
-    });
+    }, skuSeen);
   }
 
   // ---- Fix 2: Add to Cart's value ---------------------------------------------------------------
@@ -442,21 +539,28 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
       of: carts.length,
       money: money(expected, currency),
     };
-    fixes.push({ ...valueFix(facts), page: 'events' });
-    for (const o of differs) if (o.page === 'events' && o.check.id === 'event.value' && /^Add to Cart: value$/.test(o.check.label)) absorbed.add(o);
+    const from = differs.filter((o) => o.page === 'events' && o.check.id === 'event.value' && /^Add to Cart: value$/.test(o.check.label));
+    for (const o of from) absorbed.add(o);
+    put({ ...valueFix(facts), page: 'events' }, from);
   }
 
-  // ---- Fix 3: _dyid_server from the server ------------------------------------------------------
-  if (has('identity.server')) {
+  // ---- Fix 3: _dyid_server, one ticket for whatever its checks find ------------------------------
+  // Who writes it, on which page loads, its domain, life, Secure, SameSite and value, and what
+  // happens to it on opt-out are one change in one place: the Set-Cookie header the server sends.
+  const cookieSeen = differs.filter((o) => o.page === 'identity' && COOKIE_CHECKS.includes(o.check.id));
+  if (cookieSeen.length) {
     const id = r.identity;
-    const set = id.serverSets.find((s) => s.name === '_dyid_server' && s.how === 'script' && !s.byDy && !s.deleted) ?? null;
-    const writer = set?.by.replace(/^by /, '') ?? id.dyidServerBy?.replace(/^(written )?by /, '') ?? null;
+    const dif = (cid: string): Check | null => cookieSeen.find((o) => o.check.id === cid)?.check ?? null;
+    const script = !!dif('identity.server');
+    const sets = id.serverSets.filter((x) => x.name === '_dyid_server' && !x.deleted);
+    const set = sets.find((x) => x.how === 'script' && !x.byDy) ?? null;
+    const writer = script ? set?.by.replace(/^by /, '') ?? id.dyidServerBy?.replace(/^(written )?by /, '') ?? null : null;
     // After an opt-out removed it, the cookie as it was before.
     const cookie = id.dyidServer ?? id.before?.dyidServer ?? null;
     const cookieHost = cookie?.domain ?? host ?? '';
     const every = /(\d+) of (\d+)/.exec(id.checks.find((c) => c.id === 'identity.every-load')?.detail ?? '');
-    const setLoads = every ? Number(every[1]) : new Set(id.serverSets.filter((s) => s.name === '_dyid_server' && !s.deleted).map((s) => s.load)).size;
-    const optOut = differs.find((o) => o.check.id === 'identity.opt-out')?.check.detail ?? null;
+    const setLoads = every ? Number(every[1]) : new Set(sets.map((x) => x.load)).size;
+    const optOut = dif('identity.opt-out')?.detail ?? null;
     const ok = (cid: string) => id.checks.find((c) => c.id === cid && c.status === 'ok');
     const right = [
       ok('identity.match') ? 'it matches _dyid' : null,
@@ -464,27 +568,37 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
       ok('identity.expiry') ? `runs for ${ok('identity.expiry')!.detail}` : null,
       ok('identity.every-load') ? `was set on ${ok('identity.every-load')!.detail}` : null,
     ].filter((x): x is string => !!x);
-    const serverAt = /at \+([\d,]+) ms/.exec(differs.find((o) => o.check.id === 'identity.server')?.check.detail ?? '');
+    const serverAt = /at \+([\d,]+) ms/.exec(dif('identity.server')?.detail ?? '');
     const facts: ServerCookieFacts = {
       writer,
       writerOutside: !!writer && (/ from /.test(writer) || /gtm\.js|gtag|utag|launch-|tiqcdn|adobedtm/i.test(writer)),
-      at: serverAt ? Number(serverAt[1].replace(/,/g, '')) : set?.at ?? null,
+      at: !script ? null : serverAt ? Number(serverAt[1].replace(/,/g, '')) : set?.at ?? null,
       hostOnly: !!cookie && !cookie.domain.startsWith('.'),
       host: cookieHost.replace(/^\./, ''),
       root: siteOf(cookieHost.replace(/^\./, '') || 'example.com'),
-      maxAge: set?.maxAge ?? null,
+      // The life it has today, unless that is what differs.
+      maxAge: dif('identity.expiry') ? null : (set ?? sets.at(-1))?.maxAge ?? null,
       setLoads,
       ofLoads: every ? Number(every[2]) : setLoads,
       right,
       optOut: optOut ? `${optOut.charAt(0).toUpperCase()}${optOut.slice(1)}${/[.]$/.test(optOut) ? '' : '.'}` : null,
       // The tag manager that adds DY's scripts also writes the cookie when its script is the writer.
       container: writer && tagManager?.container && /gtm\.js/.test(writer) && /Google Tag Manager/.test(tagManager.name) ? tagManager.container : null,
-      scope: has('identity.scope'),
-      consent: has('identity.opt-out'),
+      scope: !!dif('identity.scope'),
+      consent: !!dif('identity.opt-out'),
+      script,
+      absent: !!dif('identity.present'),
+      everyLoad: dif('identity.every-load')?.detail ?? null,
+      scopeText: dif('identity.scope')?.detail ?? null,
+      sameSite: dif('identity.same-site')?.detail ?? null,
+      insecure: !!dif('identity.secure'),
+      expiry: dif('identity.expiry')?.detail ?? null,
+      mismatch: !!dif('identity.match'),
     };
-    const checks = ['identity.server', ...(facts.scope ? ['identity.scope'] : []), ...(facts.consent ? ['identity.opt-out'] : [])];
-    fixes.push({ ...serverCookieFix(facts, checks), page: 'identity' });
-    for (const o of differs) if (o.page === 'identity' && checks.includes(o.check.id)) absorbed.add(o);
+    // The check that leads comes first: COOKIE_CHECKS is in the order the ticket picks its title.
+    const checks = COOKIE_CHECKS.filter((cid) => dif(cid));
+    put({ ...serverCookieFix(facts, checks), page: 'identity' }, cookieSeen);
+    for (const o of cookieSeen) absorbed.add(o);
   }
 
   // ---- Fix 4: page views, none on a page or several at once --------------------------------------
@@ -515,7 +629,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     const sameCtx = differs.filter((o) => o.page === 'context' && !absorbed.has(o) && !!o.path && emptyPaths.includes(o.path)
       && (o.check.id === 'context.type' || (o.check.id === 'context.before' && /to undefined|no context/i.test(o.check.detail))));
     const fix = noViewFix({ loads, snippet: snippetMovesContext && loads.some((l) => l.manager) ? snippetTitle() : null, beforeConsent: preConsent });
-    fixes.push({ ...fix, checks: [...fix.checks, ...new Set(sameCtx.map((o) => o.check.id))], paths: [...new Set(loads.map((l) => l.path))], page: 'events' });
+    put({ ...fix, checks: [...fix.checks, ...new Set(sameCtx.map((o) => o.check.id))], paths: [...new Set(loads.map((l) => l.path))], page: 'events' }, [...none, ...sameCtx]);
     for (const o of [...none, ...sameCtx]) absorbed.add(o);
   }
   const bursts = views.filter((o) => !absorbed.has(o) && /page views? within|came within/.test(o.check.detail));
@@ -532,7 +646,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
       && (o.check.id === 'context.steady' || (o.check.id === 'context.own' && /emptied the context/.test(o.check.detail))));
     const fix = burstFix({ n, time, path: bursts[0].path ?? '/', types, loads: bursts.length });
     const closes = [...fix.checks, ...(rowsToo.length ? ['event.burst'] : []), ...new Set(ctxToo.map((o) => o.check.id))];
-    fixes.push({ ...fix, checks: closes, paths: [...new Set(bursts.map((o) => o.path).filter((p): p is string => !!p))], page: 'events' });
+    put({ ...fix, checks: closes, paths: [...new Set(bursts.map((o) => o.path).filter((p): p is string => !!p))], page: 'events' }, [...bursts, ...rowsToo, ...ctxToo]);
     for (const o of [...bursts, ...rowsToo, ...ctxToo]) absorbed.add(o);
   }
 
@@ -558,7 +672,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     }
     if (directives.length) {
       const header = !!shown.page!.csp?.enforce?.length;
-      fixes.push({ ...cspFix({ directives, source: header ? 'header' : 'meta tag', path: pathOfUrl(shown.page!.url) }), page: 'errors' });
+      put({ ...cspFix({ directives, source: header ? 'header' : 'meta tag', path: pathOfUrl(shown.page!.url) }), page: 'errors' }, [csp]);
       absorbed.add(csp);
     }
   }
@@ -570,7 +684,14 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     const key = `${o.page}:${o.check.id}:${o.check.label}`;
     byKey.set(key, [...(byKey.get(key) ?? []), o]);
   }
-  for (const same of byKey.values()) fixes.push(genericFix(same[0].page, same, withScripts.length || groups.length));
+  for (const same of byKey.values()) put(genericFix(same[0].page, same, ticket), same);
+  // The snippet fix, done as written, brings the preconnect links and the head position with it.
+  const snippet = fixes.find((f) => f.id === 'snippet');
+  for (const f of snippet ? fixes.filter((x) => x.id === 'setup.preconnect' || x.id === 'setup.head') : []) {
+    const line = `The fix “${snippet!.developer.title}” moves the whole snippet: done as written, this one comes with it.`;
+    f.refs = [{ fix: 'snippet', line }];
+    f.developer.watch = [line, ...f.developer.watch];
+  }
 
   // ---- Clicks on content Choose returned (Go-live QA's API engagement step) ----------------------
   // A click is tested once its Engagement call had 10 s to leave. One with none is a fix when the
@@ -599,7 +720,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   };
   if (notThere.length) {
     const facts = clickFacts(notThere);
-    fixes.push({ ...clicksFix(facts), page: 'api', paths: facts.path ? [facts.path] : [] });
+    put({ ...clicksFix(facts), page: 'api', paths: facts.path ? [facts.path] : [], show: { page: 'api', load: null, key: null } }, []);
   }
 
   // ---- Shared from Go-live QA: what its steps caught that no fix above covers ---------------------
@@ -617,22 +738,26 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     const folded = fixes.filter((f) => f.id === 'consent.value' || f.id === 'consent.timing');
     item.checks = [...item.checks, ...folded.flatMap((f) => f.checks)];
     fixes[acceptAt] = item;
+    seenBy.set(item, [old, ...folded].flatMap((f) => seenBy.get(f) ?? []));
     for (const f of folded) fixes.splice(fixes.indexOf(f), 1);
   }
-  for (const st of opts.qa?.steps ?? []) {
+  const steps = opts.qa?.steps ?? [];
+  for (const st of steps) {
     if (st.skipped || st.id === 'engagement') continue;
     const path = st.page ? pathOfUrl(st.page.url) : null;
     const accepted = st.id === 'consent' && st.checks.some((c) => c.id === 'consent.accept' && c.status === 'differs');
     if (st.status === 'missed' && accepted && fixes.some((f) => f.id === 'consent.accept')) continue;
     if (st.status === 'missed') {
-      fixes.push({ ...missedStepFix({ step: st.id, title: st.title, text: st.text, path, accept: accepted }), page: stepPage(st), paths: path ? [path] : [] });
+      put({ ...missedStepFix({ step: st.id, title: st.title, text: st.text, path, accept: accepted }), page: stepPage(st), paths: path ? [path] : [], ...(st.show ? { show: st.show } : {}) }, []);
       continue;
     }
     if (st.status !== 'differs') continue;
+    // What only the step sees: one page view per page change, or a file a developer recorded.
     for (const c of st.checks.filter((x) => x.status === 'differs')) {
-      if (fixes.some((f) => closesOf(f).some((x) => x.id === c.id && (!x.label || x.label === c.label)))) continue;
+      if (fixes.some((f) => closesCheck(f, c))) continue;
       const page = checkPage(c.id);
-      fixes.push({ ...genericFix(page, [{ page, check: c, path }], withScripts.length || groups.length), ...(path ? { paths: [path] } : {}) });
+      const o: Occurrence = { page, check: c, path, ...(st.page ? { t: st.page.t } : {}), ...(st.show ? { show: st.show } : {}) };
+      put({ ...genericFix(page, [o], ticket), ...(path ? { paths: [path] } : {}) }, [o]);
     }
   }
 
@@ -643,6 +768,16 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     const closes = closesOf(f);
     const paths = differs.filter((o) => o.path && closes.some((c) => c.id === o.check.id && (!c.label || c.label === o.check.label))).map((o) => o.path!);
     f.paths = [...new Set(paths)].slice(0, 10);
+  }
+  // Where its page shows each fix (the newest sighting), and the Go-live QA steps it comes from.
+  for (const f of fixes) {
+    const from = seenBy.get(f) ?? [];
+    const shown = [...from].reverse().find((o) => o.show)?.show;
+    if (!f.show && shown) f.show = shown;
+    const mine = stepsOf(f, from, steps);
+    if (mine.length) f.steps = mine;
+    // What only DY can confirm closes every ticket's "Done when".
+    f.developer.done = [...f.developer.done, recheckLine(mine)];
   }
 
   // ---- Questions only the customer's team can answer ------------------------------------------------
@@ -663,6 +798,12 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
 
   // The server question already asks about its clicks.
   if (!serverAsked && !notThere.length && unchecked.length) questions.push(clicksQuestion(clickFacts(unchecked)));
+  // A question comes from the step whose check can't tell: clicks from API engagement, the rest from API calls.
+  for (const q of questions) {
+    const mine = steps.filter((st) => !st.skipped && (q.checks.includes('api.clicks') || q.id.includes('click') ? st.id === 'engagement' : st.checks.some((c) => q.checks.includes(c.id))));
+    const named = mine.length ? mine : steps.filter((st) => !st.skipped && st.id === 'engagement' && q.checks.some((c) => c.startsWith('api.')));
+    if (named.length) q.steps = named.map((st) => ({ id: st.id, title: st.title }));
+  }
 
   // ---- What works ---------------------------------------------------------------------------------
   const working: string[] = [];
@@ -720,12 +861,92 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     tagManager: tagManager?.name ?? null,
     pages,
     ids,
+    ...(steps.length ? { tested: steps.map(testedOf) } : {}),
+    events: eventsSeen(r.events),
+    languages: languagesOf(log),
+    conditions: conditionsOf(r, groups, opts),
   };
+}
+
+/** A step as the outputs name it: a run that is shared counts as ended, so a step still to do was not tested. */
+function testedOf(st: QaStep): TestedStep {
+  const outcome = outcomeOf(st, true);
+  const open = outcome === 'not-tested' || outcome === 'cannot-tell';
+  return {
+    id: st.id,
+    title: st.title,
+    outcome,
+    word: stepWord(st, true),
+    text: st.text,
+    ...(open ? { why: whyNotTested(st) } : {}),
+    ...(st.auto ? { auto: true } : {}),
+    ...(st.optional ? { optional: true } : {}),
+    ...(st.from ? { from: st.from } : {}),
+  };
+}
+
+/** The lng each page's context carried, most pages first. Any value is valid if it matches the product feed, so this is a fact, never a verdict. */
+function languagesOf(log: LogEntry[]): Array<{ lng: string; pages: number }> {
+  const counts = new Map<string, number>();
+  for (const p of contextPages(log, seenLoad)) {
+    const lng = p.ctx?.lng;
+    if (typeof lng === 'string' && lng.trim()) counts.set(lng, (counts.get(lng) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1]).map(([lng, pages]) => ({ lng, pages }));
+}
+
+/** How the visit was made, as far as the log shows: the browser, a new or a returning visitor, and the consent given. */
+function conditionsOf(r: Reports, groups: PageGroup[], opts: FixOptions): string[] {
+  const out: string[] = [];
+  if (opts.browser) out.push(opts.browser);
+  const first = groups[0]?.page ?? null;
+  // A HAR may be saved without cookies, so it can't say.
+  if (first && !r.identity.har) out.push(first.sentDyCookies?.includes('_dyid') ? 'returning visitor' : 'new visitor');
+  if (r.identity.consent.used) {
+    const accepted = groups.flatMap((g) => consentSteps(g)).some((x) => x.accepted === true);
+    out.push(r.identity.before ? 'consent accepted, then withdrawn' : accepted ? 'consent accepted' : 'consent not given');
+  }
+  return out;
+}
+
+/** A check a fix closes: by ID and label, and for page views by which of the two page-view fixes it is. */
+function closesCheck(f: Pick<FixItem, 'id' | 'checks' | 'checkLabel'>, c: Check): boolean {
+  if (!closesOf(f).some((x) => x.id === c.id && (!x.label || x.label === c.label))) return false;
+  if (c.id !== 'event.views') return true;
+  const none = c.detail.startsWith('No uia page view');
+  return f.id === 'page-views-none' ? none : f.id === 'page-views-burst' ? !none : true;
+}
+
+/** The Go-live QA steps a fix comes from: the step tried with nothing reaching DY, else every step that lists one of its sightings. */
+function stepsOf(f: FixItem, from: Occurrence[], steps: QaStep[]): StepRef[] {
+  const live = steps.filter((st) => !st.skipped);
+  const ref = (st: QaStep): StepRef => ({ id: st.id, title: st.title });
+  const direct = f.checks.map((c) => /^qa\.(.+)$/.exec(c)?.[1]).filter((x): x is string => !!x);
+  if (direct.length) return live.filter((st) => direct.includes(st.id)).map(ref);
+  if (f.id === 'api-clicks') return live.filter((st) => st.id === 'engagement').map(ref);
+  const differing = (st: QaStep) => st.checks.filter((c) => c.status === 'differs');
+  // The same sighting, word for word; else the same check (a step keeps its newest sighting only).
+  const same = live.filter((st) => differing(st).some((c) => from.some((o) => o.check.id === c.id && o.check.label === c.label && o.check.detail === c.detail)));
+  return (same.length ? same : live.filter((st) => differing(st).some((c) => closesCheck(f, c)))).map(ref);
+}
+
+/** "the Product and Cart steps", for a sentence. */
+export function stepsText(steps: StepRef[]): string {
+  const names = steps.map((x) => x.title);
+  return `the ${names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`} ${names.length === 1 ? 'step' : 'steps'}`;
+}
+
+/** The last "Done when" line: what only DY can confirm. */
+function recheckLine(steps: StepRef[]): string {
+  return steps.length ? `DY re-checks, and ${stepsText(steps)} ${steps.length === 1 ? 'passes' : 'pass'}.` : 'DY re-checks it.';
 }
 
 /** Where a QA step's fix belongs, for its group and who fixes it. */
 function stepPage(st: Pick<QaStep, 'id'>): FindingPage {
-  return st.id === 'consent' || st.id === 'identity' ? 'identity' : st.id === 'home' || st.id === 'category' || st.id === 'cart' ? 'context' : st.id === 'engagement' ? 'api' : 'events';
+  const PAGE: Partial<Record<QaStepId, FindingPage>> = {
+    setup: 'setup', home: 'context', category: 'context', cart: 'context', route: 'context', identity: 'identity', consent: 'identity', api: 'api', engagement: 'api', errors: 'errors',
+  };
+  return PAGE[st.id] ?? 'events';
 }
 
 /** The page a check lives on, by its ID. */

@@ -1,12 +1,17 @@
 // The implementation validation ticket: the request DY's QA team works from, filled from a Go-live
 // QA run where the browser shows the answer, marked for the account manager where it can't (13 Dec
 // 2026). Field names and order are the TAM's own. Pure, so it's tested in Node.
+//
+// The ticket never disagrees with the run's steps (14 Dec 2026): ITP Solution carries the Identity
+// step's status, an event not seen says whether its step tried it or why it wasn't tested, and
+// Other Notes gives the run's outcome, the steps that need work and the fixes for the customer.
 
 import { adminUrl } from '../shared/dy.ts';
 import { groupByPage, type LogEntry, type NoteEntry } from '../shared/log.ts';
 import { hostText } from '../shared/text.ts';
+import { EVENT_NAMES, eventsSeen } from './events.ts';
 import { reportsOf, type Reports } from './findings.ts';
-import type { QaReport } from './qa.ts';
+import { outcomeLine, outcomeOf, qaCounts, stepWord, whyNotTested, type QaReport, type QaStep, type QaStepId } from './qa.ts';
 import { isKnownLoad, notesOf, setByPage, setupReport } from './setup.ts';
 import { dataOf } from './types.ts';
 
@@ -27,28 +32,19 @@ export interface ValidationTicket {
   fields: TicketField[];
 }
 
-/** DY's standard events, by dyType, as its docs name them. */
-const EVENT_NAMES: Record<string, string> = {
-  'add-to-cart-v1': 'Add to Cart',
-  'purchase-v1': 'Purchase',
-  'login-v1': 'Login',
-  'signup-v1': 'Signup',
-  'sync-cart-v1': 'Sync Cart',
-  'remove-from-cart-v1': 'Remove from Cart',
-  'add-to-wishlist-v1': 'Add to Wishlist',
-  'newsletter-subscription-v1': 'Newsletter Subscription',
-  'identify-v1': 'Identify User',
-  'keyword-search-v1': 'Keyword Search',
-  'filter-items-v1': 'Filter Items',
-  'sort-items-v1': 'Sort Items',
-  'change-attribute-v1': 'Change Attribute',
-  'promo-code-entered-v1': 'Promo Code Entered',
-  'message-optin-v1': 'Message Opt-in',
-  'information-request-v1': 'Information Request',
-  'video-watch-v1': 'Video Watch',
-};
 /** Always listed, seen or not: the events a go-live check expects. */
 const CORE = ['add-to-cart-v1', 'purchase-v1', 'login-v1', 'signup-v1'];
+/** The step that tries each of them. */
+const CORE_STEP: Record<string, QaStepId> = { 'add-to-cart-v1': 'product', 'purchase-v1': 'confirmation', 'login-v1': 'login', 'signup-v1': 'login' };
+/** The Identity checks about _dyid_server. */
+const COOKIE_CHECKS = ['identity.present', 'identity.server', 'identity.every-load', 'identity.scope', 'identity.same-site', 'identity.match', 'identity.expiry', 'identity.secure'];
+const lowerFirst = (t: string): string => (/^[A-Z][a-z]/.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t);
+
+export interface TicketInput {
+  version: string;
+  qa: Pick<QaReport, 'steps' | 'done' | 'total'>;
+  reports?: Reports;
+}
 
 /** A host name that reads like a test environment. */
 const TEST_HOST = /(^|[.-])(stag(e|ing)?|stg|uat|dev|develop|test|qa|preprod|pre-prod|sandbox)(\d*)([.-]|$)/i;
@@ -82,7 +78,7 @@ function originOf(url: string): string | null {
   }
 }
 
-export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick<QaReport, 'steps' | 'done' | 'total'>; reports?: Reports }): ValidationTicket {
+export function validationTicket(log: LogEntry[], o: TicketInput): ValidationTicket {
   const r = o.reports ?? reportsOf(log);
   const groups = groupByPage(log).filter((g) => g.page && isKnownLoad(g));
   const setups = groups.map((g) => ({ group: g, report: setupReport(g) }));
@@ -93,7 +89,9 @@ export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick
   const times = log.map((e) => e.t).filter((t) => Number.isFinite(t));
   const fields: TicketField[] = [];
   const add = (name: string, value: string, source: TicketSource) => fields.push({ name, value, source });
-  const step = (id: string) => o.qa.steps.find((s) => s.id === id);
+  const step = (id: string): QaStep | undefined => o.qa.steps.find((s) => s.id === id);
+  /** A step's word as the run ended: "Differs", "Tried, DY saw nothing", "Not tested". */
+  const word = (st: QaStep): string => stepWord(st, true);
 
   // ---- Type of Validation ----------------------------------------------------------------------
   const scripts = withScripts.length > 0;
@@ -171,8 +169,16 @@ export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick
   // The go-live events first, seen or not, then the others the run saw, in DY's order.
   const events = [...CORE, ...Object.keys(EVENT_NAMES).filter((t) => !CORE.includes(t) && seen.has(t))].map((t) => {
     const e = seen.get(t);
-    return `${EVENT_NAMES[t]} (${!e ? 'not seen in this run' : e.differs.length ? `differs: ${list([...new Set(e.differs)].slice(0, 3))}` : 'OK'})`;
+    if (e) return `${EVENT_NAMES[t]} (${e.differs.length ? `differs: ${list([...new Set(e.differs)].slice(0, 3))}` : 'OK'})`;
+    // Not seen: as its step says it. Tried with nothing reaching DY isn't the same as never tried.
+    const st = step(CORE_STEP[t]);
+    const out = st && !st.skipped ? outcomeOf(st, true) : null;
+    const why = out === 'missed' ? 'tried, DY saw nothing' : out === 'blocked' ? `not seen: ${lowerFirst(word(st!))}` : (out === 'not-tested' || out === 'cannot-tell') && (st!.reason || st!.needs) ? `not tested: ${lowerFirst(whyNotTested(st!))}` : 'not seen in this run';
+    return `${EVENT_NAMES[t]} (${why})`;
   });
+  // DY's other events and the site's own: named, and marked as not validated.
+  const other = eventsSeen(r.events).filter((e) => !e.validated);
+  if (other.length) events.push(`seen, not validated: ${list(other.slice(0, 8).map((e) => e.name))}${other.length > 8 ? ` and ${other.length - 8} more` : ''}`);
   add('Additional Events', events.join('; '), 'run');
 
   // ---- SPA ----------------------------------------------------------------------------------------
@@ -223,7 +229,11 @@ export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick
       ? `_dyid_server set by the server${every?.status === 'ok' ? ` on ${every.detail}` : ''}`
       : `_dyid_server: ${identity.detail.replace(/\.$/, '')}`
     : r.identity.checks.find((c) => c.id === 'identity.present')?.detail ?? null;
-  add('ITP Solution', `Always tested.${itp ? ` In this run: ${itp}${r.identity.before ? ' (before the opt-out)' : ''}.` : ''}`, 'run');
+  // The Identity step's own status leads, so "set by the server" never sits beside a step that differs.
+  const idStep = step('identity');
+  const cookie = r.identity.checks.filter((c) => COOKIE_CHECKS.includes(c.id) && c.status === 'differs' && c.id !== 'identity.server' && c.id !== 'identity.present');
+  const also = cookie.length ? `; it differs on: ${cookie.slice(0, 3).map((c) => `${c.label} (${c.detail.replace(/\.$/, '')})`).join('; ')}` : '';
+  add('ITP Solution', `Always tested.${idStep && !idStep.skipped ? ` Identity step: ${word(idStep)}.` : ''}${itp ? ` In this run: ${itp}${also}${r.identity.before ? ' (before the opt-out)' : ''}.` : ''}`, 'run');
 
   // A language is the part before the region: en_GB and en_ES are one language in two markets.
   const langOf = (x: string) => x.split(/[-_]/)[0].toLowerCase();
@@ -241,9 +251,19 @@ export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick
   const ordered = seen.has('purchase-v1');
   add('Purchase Credentials', `Name, card number, expiry and CVV if available${ordered ? ' (an order was placed in this run)' : ''}`, 'you');
 
-  const open = o.qa.steps.filter((s) => !s.skipped && (s.status === 'differs' || s.status === 'missed'));
+  // The run's outcome as the panel gives it, each step that needs work with its status, each one not
+  // tested with its reason. The fixes for the customer join as the ticket is copied (ticketLines), so
+  // they follow the account manager's choices. One line, in the "* Field: value" format.
+  const live = o.qa.steps.filter((s) => !s.skipped);
+  const open = live.filter((s) => s.status === 'differs' || s.status === 'missed');
+  const untested = live.filter((s) => ['not-tested', 'cannot-tell', 'blocked'].includes(outcomeOf(s, true)) && !(s.optional && !s.reason && !s.needs && !s.blockedBy));
+  const parts = [
+    outcomeLine(qaCounts(o.qa.steps, true)).replace(/ · /g, ', '),
+    open.length ? `needs work: ${list(open.map((s) => `${s.title} (${lowerFirst(word(s))})`))}` : null,
+    untested.length ? `not tested: ${list(untested.map((s) => `${s.title} (${s.blockedBy ? lowerFirst(word(s)) : lowerFirst(whyNotTested(s))})`))}` : null,
+  ].filter((x): x is string => !!x);
   // The renderer adds the tool and when: "Go-live QA with Implementation Atomiser 0.7.6 on …: ".
-  add('Other Notes', `${o.qa.done} of ${o.qa.total} steps seen pass${open.length ? `; ${list(open.map((s) => s.title))} ${open.length === 1 ? 'needs' : 'need'} work` : ''}`, 'run');
+  add('Other Notes', parts.join('; '), 'run');
 
   return {
     host,
@@ -264,6 +284,16 @@ export interface TicketOptions {
   timeZone?: string;
   /** The site's saved test login (Re-check's notepad): it goes in this internal ticket only (the TAM's call, 13 Dec). */
   login?: { user: string; password: string } | null;
+  /**
+   * The fixes going to the customer, in the order shared, by their ticket titles: Other Notes lists
+   * them. Given as the ticket is copied, so a saved run's ticket follows the choices made since.
+   */
+  fixes?: Array<{ title: string; priority?: 'high' | 'medium' | 'low' | null }>;
+}
+
+function fixesText(fixes: NonNullable<TicketOptions['fixes']>): string {
+  if (!fixes.length) return 'no fixes for the customer';
+  return `fixes for the customer (${fixes.length}): ${fixes.map((f, i) => `${i + 1}. ${f.title.replace(/`/g, '')}${f.priority ? ` [${f.priority.charAt(0).toUpperCase()}${f.priority.slice(1)}]` : ''}`).join('; ')}`;
 }
 
 /** Each field's line as it is pasted, in the TAM's order and words. */
@@ -272,7 +302,7 @@ export function ticketLines(t: ValidationTicket, o: TicketOptions = {}): Array<{
   const range = t.from !== null && t.to !== null ? ` on ${when(t.from)}${new Date(t.to).toDateString() === new Date(t.from).toDateString() ? ` to ${when(t.to).split(', ').at(-1)}` : ` to ${when(t.to)}`}` : '';
   return t.fields.map((f) => {
     if (f.name === 'Username/Password' && o.login?.user && o.login.password) return { name: f.name, text: `${o.login.user} / ${o.login.password}` };
-    if (f.name === 'Other Notes') return { name: f.name, text: `Go-live QA with ${t.tool}${range}: ${f.value}. [Add yourself] anything else QA should know` };
+    if (f.name === 'Other Notes') return { name: f.name, text: `Go-live QA with ${t.tool}${range}: ${f.value}${o.fixes ? `; ${fixesText(o.fixes)}` : ''}. [Add yourself] anything else QA should know` };
     return { name: f.name, text: MARK[f.source](f.value) };
   });
 }

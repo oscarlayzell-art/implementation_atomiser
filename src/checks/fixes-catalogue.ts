@@ -126,7 +126,6 @@ export function snippetFix(f: SnippetFacts, checks: string[]): Omit<FixItem, 'pa
       done: [
         'View page source (not Elements): the snippet comes right after `<head>`, and neither DY script has async or defer.',
         `Network: api_dynamic.js and api_static.js load once per page, and the initiator is the document, not ${f.where?.split(' ')[0] ?? 'another script'}.`,
-        'Atomiser: Setup › "In the page\'s HTML" and "Plain script tags" are OK on every load. "Each script once" and "Context set before the scripts run" stay OK.',
       ],
     },
     ai: {
@@ -228,7 +227,6 @@ export function valueFix(f: ValueFacts): Omit<FixItem, 'page'> {
       where: 'Where `DY.API("event", …)` sends "Add to Cart": the add-to-basket handler, or a tag manager tag that reads the data layer. Search for `add-to-cart-v1`.',
       done: [
         `Add a product to the basket. In Network, filter on dpx: the Add to Cart request's props has \`"value": ${f.expected ?? 'price × quantity'}\`, a number without quotes.`,
-        "Atomiser: Events › Add to Cart › value is OK, and QA's Product step passes.",
       ],
     },
     ai: {
@@ -323,7 +321,6 @@ export function skuFix(f: SkuFacts, checks: string[]): Omit<FixItem, 'page'> {
       where: `Where \`DY.recommendationContext\` is set on ${pages}${f.manager ? `; in ${f.manager}, the rule that sets it there` : ''}.`,
       done: [
         `Open \`${f.paths[0]}\`${cart ? ' with a product in the basket' : ''}. In Network, filter on uia: the request's ctx has \`"data":[${JSON.stringify(f.sku)}]\`, each SKU in quotes.`,
-        `Atomiser: Context › data is OK on ${pages}${cart ? ", and QA's Cart step passes" : ''}.`,
       ],
     },
     ai: {
@@ -341,7 +338,10 @@ export function skuFix(f: SkuFacts, checks: string[]): Omit<FixItem, 'page'> {
   };
 }
 
-// ---- Fix 3: _dyid_server from the server, on the root domain, with consent ----------------------
+// ---- Fix 3: _dyid_server, one ticket for whatever its checks find -----------------------------------
+// The cookie's attributes are one change in one place (the Set-Cookie header the site's server
+// sends), so every finding about it shares a ticket (14 Dec 2026): who writes it, on which page
+// loads, its domain, life, Secure, SameSite and value, and what happens to it on opt-out.
 
 export interface ServerCookieFacts {
   /** "gtm.js from sgtm.example.com (line 1233)", or null when it was a Set-Cookie of another host. */
@@ -364,20 +364,50 @@ export interface ServerCookieFacts {
   container: string | null;
   scope: boolean;
   consent: boolean;
+  /** A script writes it, not a Set-Cookie header (identity.server). Left out, it is taken as true. */
+  script?: boolean;
+  /** _dyid is set and _dyid_server isn't at all (identity.present). */
+  absent?: boolean;
+  /** "1 of 2 loads. On the other, …", when it isn't set on every load (identity.every-load). */
+  everyLoad?: string | null;
+  /** "shop.example.com only, path /, so other subdomains can't read it" (identity.scope). */
+  scopeText?: string | null;
+  /** The SameSite=Strict finding, as the Identity page words it (identity.same-site). */
+  sameSite?: string | null;
+  /** No Secure attribute (identity.secure). */
+  insecure?: boolean;
+  /** "A session cookie, so it goes when the browser closes" (identity.expiry). */
+  expiry?: string | null;
+  /** Its value isn't _dyid's (identity.match). */
+  mismatch?: boolean;
 }
+
+type CookieLead = 'absent' | 'script' | 'every' | 'scope' | 'same-site' | 'match' | 'expiry' | 'secure' | 'consent';
+
+const COOKIE_BASE = "_dyid_server is the server's copy of _dyid, so DY's ID outlives Safari's 7-day cap on cookies written by JavaScript.";
+const lowerStart = (t: string): string => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t);
+const fullStop = (t: string): string => (/[.!?]$/.test(t) ? t : `${t}.`);
 
 export function serverCookieFix(f: ServerCookieFacts, checks: string[]): Omit<FixItem, 'page'> {
   const age = f.maxAge ?? 31536000;
-  const saw = [
-    `${f.writer ? writerText(f.writer) : 'A script'} writes it with document.cookie${f.at !== null ? `, ${Math.round(f.at)} ms into the load` : ''}, not with a Set-Cookie header.`,
-  ];
+  const script = f.script ?? true;
+  const lead: CookieLead = f.absent ? 'absent' : script ? 'script' : f.everyLoad ? 'every' : f.scope ? 'scope' : f.sameSite ? 'same-site' : f.mismatch ? 'match' : f.expiry ? 'expiry' : f.insecure ? 'secure' : 'consent';
+  const saw: string[] = [];
+  if (f.absent) saw.push('_dyid is set, and no _dyid_server: nothing on the site writes the copy.');
+  if (script && !f.absent) saw.push(`${f.writer ? writerText(f.writer) : 'A script'} writes it with document.cookie${f.at !== null ? `, ${Math.round(f.at)} ms into the load` : ''}, not with a Set-Cookie header.`);
+  if (f.everyLoad) saw.push(fullStop(`It was set on ${f.everyLoad}`));
   if (f.hostOnly) saw.push(`There's no Domain, so only ${f.host} can read it.`);
+  else if (f.scopeText) saw.push(fullStop(`Its scope is ${f.scopeText}`));
+  if (f.sameSite) saw.push(fullStop(f.sameSite));
+  if (f.insecure) saw.push('It has no Secure attribute.');
+  if (f.expiry) saw.push(fullStop(`Its life: ${lowerStart(f.expiry)}`));
+  if (f.mismatch) saw.push('Its value differs from _dyid’s, so one visitor has two IDs.');
   if (f.optOut) saw.push(f.optOut);
   if (f.right.length) saw.push(`Already right: ${list(f.right)}.`);
   const watch: string[] = [];
   if (f.hostOnly) watch.push('Expire the old cookie that has no Domain in the same release (`_dyid_server=; Max-Age=0; Path=/`, with no Domain), or the browser keeps two.');
   if (f.writerOutside) watch.push("Setting it from a server-side tag manager or another host only helps if that server answers from the same IP range as the site. Safari 16.4 and later caps the rest at 7 days.");
-  const cleanup = f.container ? `Then remove the code in ${f.container} that writes _dyid_server.` : f.writer ? `Then stop ${f.writer.split(' ')[0]} writing it.` : null;
+  const cleanup = !script ? null : f.container ? `Then remove the code in ${f.container} that writes _dyid_server.` : f.writer ? `Then stop ${f.writer.split(' ')[0]} writing it.` : null;
   const extra = f.scope && f.consent
     ? ` The copy also only works on ${f.host}, and it was briefly written for a visitor who had just opted out.`
     : f.scope
@@ -385,67 +415,169 @@ export function serverCookieFix(f: ServerCookieFacts, checks: string[]): Omit<Fi
       : f.consent
         ? ' The copy was also briefly written for a visitor who had just opted out.'
         : '';
+  // What else the same header fixes, after the title's lead.
+  const also = [
+    f.scope && lead !== 'scope' ? 'on the root domain' : null,
+    f.sameSite && lead !== 'same-site' ? 'with SameSite=Lax' : null,
+    f.insecure && lead !== 'secure' ? 'with Secure' : null,
+    f.expiry && lead !== 'expiry' ? 'for 1 year' : null,
+    f.mismatch && lead !== 'match' ? 'with _dyid’s value' : null,
+    f.consent && lead !== 'consent' ? 'only with consent' : null,
+  ].filter((x): x is string => !!x).map((x) => `, ${x}`).join('');
+  const TITLE: Record<CookieLead, string> = {
+    absent: 'Set _dyid_server from your server, as a copy of _dyid',
+    script: "Set _dyid_server in the server's Set-Cookie header",
+    every: 'Set _dyid_server on every page response',
+    scope: 'Set _dyid_server on the root domain',
+    'same-site': 'Set _dyid_server with SameSite=Lax, not Strict',
+    match: 'Copy _dyid’s value into _dyid_server unchanged',
+    expiry: 'Give _dyid_server a 1-year life',
+    secure: 'Add Secure to _dyid_server',
+    consent: 'Remove _dyid_server when the visitor withdraws consent',
+  };
+  const SAFARI = 'Safari visitors, including on iPhone, who return after a week look new: their history, test groups and personalisation start again.';
+  const KEEPS = 'Your server keeps a backup copy of DY’s visitor ID, in a cookie called _dyid_server, so returning visitors stay recognised in browsers such as Safari.';
+  const BIZ: Record<CookieLead, { title: string; fixed: string; why: string; done: string }> = {
+    script: {
+      title: 'Returning Safari visitors look new to DY after 7 days',
+      fixed: 'Returning Safari visitors now stay recognised',
+      why: `DY recognises returning visitors by an ID cookie, and your site keeps a backup copy of it. On your site a script writes that copy, and Safari deletes cookies written by scripts after 7 days. ${SAFARI}${extra}`,
+      done: `your server sets the copy${f.scope ? `, across ${f.root}` : ''}${f.consent ? ', only for visitors who consent' : ''}.`,
+    },
+    absent: {
+      title: 'Returning Safari visitors look new to DY after 7 days',
+      fixed: 'Returning Safari visitors now stay recognised',
+      why: `DY recognises returning visitors by an ID cookie. Safari deletes that cookie after 7 days unless your server keeps a backup copy of it, and your site doesn’t set one. ${SAFARI}`,
+      done: 'your server sets the backup copy with every page.',
+    },
+    every: {
+      title: '_dyid_server is not set on every page',
+      fixed: '_dyid_server is now set on every page',
+      why: `${KEEPS} It should be set again with every page, and here it was on ${f.setLoads} of ${f.ofLoads}. Where it isn’t, the copy can run out or be missing, and that visitor looks new to DY.`,
+      done: 'every page your server sends sets the copy again.',
+    },
+    scope: {
+      title: '_dyid_server only works on part of your site',
+      fixed: '_dyid_server now works across your site',
+      why: `${KEEPS} The copy is tied to ${f.hostOnly ? `${f.host} only` : 'one part of your site'}, so other parts of your site can’t read it, and a visitor who moves between them can look like a new one.`,
+      done: `the copy is set for the whole of ${f.root}.`,
+    },
+    'same-site': {
+      title: '_dyid_server is left out when visitors arrive from other sites',
+      fixed: '_dyid_server now arrives with visitors from other sites',
+      why: `${KEEPS} It is set so strictly that the browser leaves it out when a visitor arrives from an ad, an email or a search result, so on those first pages your server can’t recognise the visitor for DY.`,
+      done: 'the copy is sent on visits that start from another site.',
+    },
+    match: {
+      title: '_dyid_server and _dyid disagree',
+      fixed: '_dyid_server and _dyid now agree',
+      why: `${KEEPS} The copy holds a different value from the original, so DY can see one visitor as two.`,
+      done: 'the copy always holds the same value as DY’s own ID cookie.',
+    },
+    expiry: {
+      title: '_dyid_server doesn’t last a year',
+      fixed: '_dyid_server now lasts a year',
+      why: `${KEEPS} DY expects the copy to last a year, and here it doesn’t${f.expiry ? ` (${lowerStart(f.expiry).replace(/\.$/, '')})` : ''}. Visitors who return after it has gone look new to DY.`,
+      done: 'the copy is set to last a year.',
+    },
+    secure: {
+      title: '_dyid_server isn’t marked Secure',
+      fixed: '_dyid_server is now marked Secure',
+      why: `${KEEPS} DY expects the copy to be marked Secure, so it only travels over HTTPS.`,
+      done: 'the copy is marked Secure.',
+    },
+    consent: {
+      title: '_dyid_server stays after visitors withdraw consent',
+      fixed: '_dyid_server now goes when consent is withdrawn',
+      why: 'Your server keeps a backup copy of DY’s visitor ID, in a cookie called _dyid_server. After a visitor withdrew consent the copy was still there, so a DY cookie stayed on their device without consent.',
+      done: 'withdrawing consent removes the copy, and it isn’t set again until the visitor agrees.',
+    },
+  };
+  const WHY: Record<CookieLead, string> = {
+    script: `${COOKIE_BASE} Written by a script, it gets that cap: returning Safari visitors become new visitors after 7 days.`,
+    absent: `${COOKIE_BASE} Without it, returning Safari visitors become new visitors after 7 days.`,
+    every: `${COOKIE_BASE} The server should send it with every page response whose request has _dyid: a response without it doesn't renew the cookie's year, and a visitor whose first page is one of those gets no copy.`,
+    scope: `${COOKIE_BASE} DY reads it on whichever host and page the visitor is on. Without Domain=.${f.root} and Path=/, other subdomains or pages can't read it, and the visitor gets a second ID there.`,
+    'same-site': `${COOKIE_BASE} With SameSite=Strict the browser leaves it out of page requests that start on another site, so the server can't read or renew it on landing pages.`,
+    match: `${COOKIE_BASE} It must hold _dyid's value unchanged: with different values DY sees two visitors.`,
+    expiry: `${COOKIE_BASE} DY asks for a 1-year life, so the copy outlasts the time between a visitor's visits.`,
+    secure: `${COOKIE_BASE} DY's guidance sets it with Secure, so it only travels over HTTPS.`,
+    consent: 'With Active Cookie Consent, no DY cookie may stay once the visitor withdraws consent, and _dyid_server is one of them.',
+  };
+  const b = BIZ[lead];
+  const missing = Math.max(f.ofLoads - f.setLoads, 0);
+  const seen = lead === 'script' ? `Seen on ${f.setLoads} of ${f.ofLoads} loads that set it` : lead === 'every' ? `Seen on ${missing} of ${f.ofLoads} page loads` : lead === 'absent' ? 'Seen on every page load' : 'Seen on the cookie as the site set it';
+  const header: Code = { lang: 'http', text: `Set-Cookie: _dyid_server=<value of _dyid>; Max-Age=${age}; Domain=.${f.root}; Path=/; Secure${f.sameSite ? '; SameSite=Lax' : ''}` };
+  const express: Code = {
+    lang: 'js',
+    text: [
+      `// On every page response, from the server that serves ${f.host}`,
+      'app.use((req, res, next) => {',
+      '  const dyid = req.cookies._dyid;                    // needs cookie-parser',
+      `  const opts = { domain: '.${f.root}', path: '/', secure: true${f.sameSite ? ", sameSite: 'lax'" : ''} };`,
+      '  if (!hasDyConsent(req)) {',
+      "    res.clearCookie('_dyid_server', opts);           // no consent, or withdrawn",
+      '  } else if (dyid) {',
+      `    res.cookie('_dyid_server', dyid, { ...opts, maxAge: ${age} * 1000 }); // about 1 year, in ms`,
+      '  }',
+      '  next();',
+      '});',
+    ].join('\n'),
+  };
   return {
     id: 'dyid-server',
     checks,
     group: 'Recognising returning visitors',
-    outcome: 'keep returning Safari visitors recognised',
+    outcome: lead === 'consent' ? 'respect the visitor’s cookie choice' : lead === 'script' || lead === 'absent' ? 'keep returning Safari visitors recognised' : 'keep returning visitors recognised',
     business: {
-      title: 'Returning Safari visitors look new to DY after 7 days',
-      fixed: 'Returning Safari visitors now stay recognised',
-      why: `DY recognises returning visitors by an ID cookie, and your site keeps a backup copy of it. On your site a script writes that copy, and Safari deletes cookies written by scripts after 7 days. Safari visitors, including on iPhone, who return after a week look new: their history, test groups and personalisation start again.${extra}`,
-      seen: f.setLoads === f.ofLoads ? `Seen on every page load that set it (${f.setLoads} of ${f.ofLoads})` : `Seen on ${f.setLoads} of ${f.ofLoads} page loads that set it`,
+      title: b.title,
+      fixed: b.fixed,
+      why: b.why,
+      seen: lead === 'script'
+        ? (f.setLoads === f.ofLoads ? `Seen on every page load that set it (${f.setLoads} of ${f.ofLoads})` : `Seen on ${f.setLoads} of ${f.ofLoads} page loads that set it`)
+        : lead === 'every' ? `Seen on ${missing} of ${f.ofLoads} page loads` : lead === 'absent' ? 'Seen on every page load' : 'Seen on the cookie your site sets',
       who: 'Fixed by your back-end developers',
-      done: `your server sets the copy${f.scope ? `, across ${f.root}` : ''}${f.consent ? ', only for visitors who consent' : ''}.`,
-      effort: 'medium',
+      done: b.done,
+      effort: script || f.absent ? 'medium' : 'small',
     },
     developer: {
-      title: `Set _dyid_server in the server's Set-Cookie header${f.scope ? ', on the root domain' : ''}${f.consent ? ', only with consent' : ''}`,
-      seen: `Seen on ${f.setLoads} of ${f.ofLoads} loads that set it`,
-      who: `Back-end developers${f.container ? ' and the tag manager admin' : ''}`,
-      effort: 'medium',
-      why: "_dyid_server is the server's copy of _dyid, so DY's ID outlives Safari's 7-day cap on cookies written by JavaScript. Written by a script, it gets that cap: returning Safari visitors become new visitors after 7 days.",
+      title: `${TITLE[lead]}${also}`,
+      seen,
+      who: `Back-end developers${script && f.container ? ' and the tag manager admin' : ''}`,
+      effort: script || f.absent ? 'medium' : 'small',
+      why: WHY[lead],
       saw,
       evidence: null,
       sawAfter: null,
       expects: `The backend serving the site sets _dyid_server in a Set-Cookie response header whenever the request has _dyid: same value, 1 year, Domain=.${f.root}, Path=/, Secure. With Active Cookie Consent, wait for consent, or cookies get written for visitors who opted out.`,
       docs: { title: 'Server-Side Cookies', url: 'https://dy.dev/docs/third-party-cookies-expiration' },
       fix: [
+        { text: 'On every page response whose request has `_dyid`, for a visitor who consents:', code: header },
         { text: "(Node.js with Express shown; DY's page also has PHP, Python and cURL versions)" },
-        {
-          code: {
-            lang: 'js',
-            text: [
-              `// On every page response, from the server that serves ${f.host}`,
-              'app.use((req, res, next) => {',
-              '  const dyid = req.cookies._dyid;                    // needs cookie-parser',
-              `  const opts = { domain: '.${f.root}', path: '/', secure: true };`,
-              '  if (!hasDyConsent(req)) {',
-              "    res.clearCookie('_dyid_server', opts);           // no consent, or withdrawn",
-              '  } else if (dyid) {',
-              `    res.cookie('_dyid_server', dyid, { ...opts, maxAge: ${age} * 1000 }); // about 1 year, in ms`,
-              '  }',
-              '  next();',
-              '});',
-            ].join('\n'),
-          },
-        },
+        { code: express },
+        ...(f.sameSite ? [{ text: 'Use SameSite=Lax, as DY sets `_dyid`, or leave SameSite out: not Strict.' }] : []),
         ...(cleanup ? [{ text: cleanup }] : []),
       ],
       watch,
-      where: `Server middleware for page responses, where other first-party cookies are set; the consent check${f.writer ? `; ${f.container ? `in ${f.container}, ` : ''}the code that writes _dyid_server (${writerText(f.writer)})` : ''}.`,
+      where: `Server middleware for page responses, where other first-party cookies are set; the consent check${script && f.writer ? `; ${f.container ? `in ${f.container}, ` : ''}the code that writes _dyid_server (${writerText(f.writer)})` : ''}.`,
       done: [
-        `In Network, for a consenting visitor who has _dyid, the page's own response has \`set-cookie: _dyid_server=<same as _dyid>; Domain=.${f.root}; Path=/; Secure\` with about a year to run. DY advises against checking this in Application › Cookies.`,
+        `DevTools › Network, with Preserve log on: for a consenting visitor who has _dyid, each page's own response has \`set-cookie: _dyid_server=<same as _dyid>; Max-Age=${age}; Domain=.${f.root}; Path=/; Secure\`. DY advises against checking this in Application › Cookies.`,
+        ...(f.sameSite ? ['That header has no `SameSite=Strict`: open the site from a link on another site, and the page request still sends `_dyid_server`.'] : []),
         ...(f.consent ? ['After opting out, no response sets it, and the next response removes it.'] : []),
-        `Atomiser: Identity › "Set by the server"${f.scope ? ', "Domain and path"' : ''}${f.consent ? ' and "Removed on opt-out"' : ''} are OK, and QA's Identity${f.consent ? ' and Consent steps pass' : ' step passes'}.`,
       ],
     },
     ai: {
-      title: 'Set `_dyid_server` from the server',
+      title: lead === 'script' || lead === 'absent' ? 'Set `_dyid_server` from the server' : TITLE[lead].replace('_dyid_server', '`_dyid_server`').replace(/_dyid’s/, '`_dyid`’s'),
       evidence: [
-        `${f.writer ? writerText(f.writer) : 'A script'} writes \`_dyid_server\` with \`document.cookie\`${f.at !== null ? `, ${Math.round(f.at)} ms into the load` : ''}. No server response sets it.`,
-        ...(f.hostOnly ? [`It has no Domain, so only ${f.host} can read it.`] : []),
-        ...(f.optOut ? ['On the first load after the visitor opted out, it was written again before the page set consent to false.'] : []),
+        ...(f.absent ? ['`_dyid` is set and `_dyid_server` isn’t: nothing on the site writes it.'] : []),
+        ...(script && !f.absent ? [`${f.writer ? writerText(f.writer) : 'A script'} writes \`_dyid_server\` with \`document.cookie\`${f.at !== null ? `, ${Math.round(f.at)} ms into the load` : ''}. No server response sets it.`] : []),
+        ...(f.everyLoad ? [fullStop(`It was set on ${f.everyLoad}`)] : []),
+        ...(f.hostOnly ? [`It has no Domain, so only ${f.host} can read it.`] : f.scopeText ? [fullStop(`Its scope is ${f.scopeText}`)] : []),
+        ...(f.sameSite ? ['It is set with `SameSite=Strict`, so page requests that start on another site leave it out.'] : []),
+        ...(f.insecure ? ['It has no `Secure` attribute.'] : []),
+        ...(f.expiry ? [fullStop(`Its life: ${lowerStart(f.expiry)}`)] : []),
+        ...(f.mismatch ? ['Its value differs from `_dyid`’s.'] : []),
+        ...(f.optOut ? [script ? 'On the first load after the visitor opted out, it was written again before the page set consent to false.' : f.optOut] : []),
       ],
       table: null,
       evidenceCode: null,
@@ -455,10 +587,11 @@ export function serverCookieFix(f: ServerCookieFacts, checks: string[]): Omit<Fi
         { text: '1. Add the cookie logic above to page responses (not to API or asset responses).' },
         ...(f.hostOnly ? [{ text: '2. In the same release, expire the old cookie that has no Domain, once: `Set-Cookie: _dyid_server=; Max-Age=0; Path=/` with no Domain attribute.' }] : []),
       ],
-      humanSteps: f.writer ? [`Remove the code${f.container ? ` in ${f.container}` : ''} that writes \`_dyid_server\` (${writerText(f.writer)}).`] : [],
+      humanSteps: script && f.writer ? [`Remove the code${f.container ? ` in ${f.container}` : ''} that writes \`_dyid_server\` (${writerText(f.writer)}).`] : [],
       donts: [
         'Write `_dyid_server` from browser JavaScript.',
         ...(f.writerOutside ? [`Set it from a separate server, such as a server-side tag manager, unless that server answers from the same IP range as ${f.host}. Safari 16.4 and later caps those cookies at 7 days too.`] : []),
+        ...(f.sameSite ? ['Set it with `SameSite=Strict`.'] : []),
         'Write `_dyid` or `_dyjsession`.',
       ],
       acceptance: [
@@ -553,6 +686,7 @@ export function clicksFix(f: ClickFacts): Omit<FixItem, 'page'> {
   return {
     id: 'api-clicks',
     checks: ['api.clicks'],
+    nothing: true,
     group: 'Campaigns from DY’s API',
     outcome: 'let DY measure clicks on its API campaigns',
     business: {
@@ -580,7 +714,6 @@ export function clicksFix(f: ClickFacts): Omit<FixItem, 'page'> {
       where: 'Where the page renders what Choose returned (the recommendation widget or the custom campaign component) and its click handler. Search for `slotId`, `decisionId` and `/v2/serve/user/choose`.',
       done: [
         'Click a product in the API campaign. In Network, filter on `engagement`: a POST to `/v2/collect/user/engagement` leaves with SLOT_CLICK and that product’s `slotId` (CLICK and the `decisionId` for a custom campaign).',
-        'Atomiser: API › Your click shows SLOT_CLICK or CLICK, and Go-live QA’s API engagement step passes.',
       ],
     },
     ai: {
@@ -799,11 +932,13 @@ export function missedStepFix(f: MissedStepFacts): Omit<FixItem, 'page'> {
   const id = `qa.${f.step}`;
   const lower = f.title.toLowerCase();
   const saw = [`${f.text.replace(/\.$/, '')}.`, ...(f.path ? [`Page: \`${f.path}\`.`] : [])];
-  const done = [...(m ? [m.check] : []), `Atomiser: Go-live QA’s ${f.title} step passes.`];
+  // What the developer can check alone: fixList adds "DY re-checks, and the step passes".
+  const done = m ? [m.check] : [];
   return {
     id,
     checks: f.accept ? [id, 'consent.accept'] : [id],
-    group: GROUP_OF_PAGE[f.step === 'consent' || f.step === 'identity' ? 'identity' : ['home', 'category', 'cart'].includes(f.step) ? 'context' : 'events'] ?? 'Other',
+    nothing: true,
+    group: GROUP_OF_PAGE[f.step === 'consent' || f.step === 'identity' ? 'identity' : ['home', 'category', 'cart', 'route'].includes(f.step) ? 'context' : f.step === 'setup' || f.step === 'errors' ? f.step : f.step === 'api' || f.step === 'engagement' ? 'api' : 'events'] ?? 'Other',
     outcome: f.step === 'login' ? 'link visitors to their accounts' : f.step === 'confirmation' ? 'count your orders' : f.step === 'product' ? 'complete your basket data' : f.step === 'consent' ? (f.accept ? 'count and personalise for visitors who accept cookies' : 'respect the visitor’s cookie choice') : 'tell DY about every page',
     business: {
       title: m?.biz ?? `Nothing reached DY in the ${lower} step`,
@@ -840,7 +975,7 @@ export function missedStepFix(f: MissedStepFacts): Omit<FixItem, 'page'> {
       change: m?.code ? [{ code: m.code }] : [],
       humanSteps: [],
       donts: [],
-      acceptance: m?.acceptance ?? [`The Atomiser's Go-live QA step "${f.title}" passes.`],
+      acceptance: m?.acceptance ?? [`What DY expects for “${f.title}” reaches it when the step is repeated on the site.`],
     },
   };
 }
@@ -899,6 +1034,7 @@ export function noViewFix(f: NoViewFacts): Omit<FixItem, 'page'> {
   return {
     id: 'page-views-none',
     checks: ['event.views'],
+    nothing: true,
     ...(withSnippet ? { refs: [{ fix: 'snippet', line: withSnippet, ...(manager ? { alone: [tagManagerStep] } : {}) }] } : {}),
     group: 'Counting page views',
     outcome: 'count every page view',
@@ -927,8 +1063,7 @@ export function noViewFix(f: NoViewFacts): Omit<FixItem, 'page'> {
       watch,
       where: `The template for ${pages}${manager ? `; in ${manager}, the rule that sets the context (${state === 'missing' ? 'none' : 'empty'} here)` : ''}.`,
       done: [
-        `Open \`${paths[0]}\`. In Network, filter on uia: one request goes out per page load.`,
-        `Atomiser: Events › "One page view per page load and context change" is OK on ${pages}, and Context shows OTHER there.`,
+        `Open \`${paths[0]}\`. In Network, filter on uia: one request goes out per page load, and its ctx has type OTHER.`,
       ],
     },
     ai: {
@@ -986,7 +1121,6 @@ export function burstFix(f: BurstFacts): Omit<FixItem, 'page'> {
       where: "Code that sets `DY.recommendationContext` on route changes or re-renders; anything that adds DY's scripts a second time.",
       done: [
         `Load \`${f.path}\`. In Network, filter on uia: one request goes out per page load.`,
-        `Atomiser: Events › "One page view per page load and context change" is OK on \`${f.path}\`.`,
       ],
     },
     ai: {
@@ -1094,7 +1228,7 @@ export function cspFix(f: CspFacts): Omit<FixItem, 'page'> {
         'If a page sends two policies, both must allow DY.',
       ],
       where: 'Where the Content-Security-Policy header is set: web server or CDN config, or security middleware (search for `Content-Security-Policy`, `contentSecurityPolicy`, `helmet`, `csp`); or a `<meta http-equiv="Content-Security-Policy">` tag in the head template.',
-      done: [done, `Atomiser: Errors › "The page's Content Security Policy allows what DY needs" is OK.`],
+      done: [done],
     },
     ai: {
       title: `Allow DY in the Content Security Policy (${list(names)})`,

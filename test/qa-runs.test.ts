@@ -165,7 +165,7 @@ test('what is shared after a re-test: priority, still there since, and what was 
   assert.match(html, /<h2>Fixed since our last check<\/h2>/);
 
   const tickets = ticketsMarkdown(l, o);
-  assert.match(tickets, /Fix 1 of 1 · Priority: High · Closes /);
+  assert.match(tickets, /Fix 1 of 1 · Priority: High · Found on the Setup page · /);
   assert.match(tickets, /Fixed since our last check: Basket adds now reach DY with their value\. No tickets for these\./);
   assert.ok(!tickets.includes('## [DY] Add to Cart'));
 

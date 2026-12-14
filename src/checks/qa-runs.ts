@@ -6,8 +6,9 @@
 
 import { closesOf, type CheckSeen, type FixItem, type FixList, type FixQuestion, type FixReview } from './fixes.ts';
 import { summaryText } from './fixes-catalogue.ts';
-import type { QaReport, QaStatus } from './qa.ts';
+import { QA_STEPS, qaCounts, type QaCounts, type QaEvidence, type QaReport, type QaShow, type QaStatus, type QaStep, type QaStepId } from './qa.ts';
 import type { PlanStep } from './recording.ts';
+import type { Check } from './types.ts';
 import type { ValidationTicket } from './validation-ticket.ts';
 
 export type Priority = 'high' | 'medium' | 'low';
@@ -42,6 +43,83 @@ export interface QaRunStep {
   status: QaStatus;
   text: string;
   optional?: boolean;
+  // From 0.7.24, a saved step keeps what was behind it, so it opens like a live one.
+  auto?: boolean;
+  /** Why it wasn't tested, what it would take to tell, or the step that blocked it. */
+  reason?: string;
+  needs?: string;
+  blockedBy?: QaStepId;
+  /** Filled from a file a developer recorded, by its name. */
+  from?: string;
+  /** The checks behind it, those that differ first. */
+  checks?: Check[];
+  page?: { url: string; t: number } | null;
+  evidence?: QaEvidence;
+  show?: QaShow;
+}
+
+/** How many checks a saved step keeps, and how long each one's detail may run. */
+const MAX_STEP_CHECKS = 14;
+const MAX_DETAIL = 600;
+const clip = (t: string): string => (t.length > MAX_DETAIL ? `${t.slice(0, MAX_DETAIL - 1)}…` : t);
+
+/** A step as a run keeps it. */
+export function savedStepOf(s: QaStep): QaRunStep {
+  return {
+    id: s.id,
+    title: s.title,
+    status: s.status,
+    text: s.text,
+    ...(s.optional ? { optional: true } : {}),
+    ...(s.auto ? { auto: true } : {}),
+    ...(s.reason ? { reason: s.reason } : {}),
+    ...(s.needs ? { needs: s.needs } : {}),
+    ...(s.blockedBy ? { blockedBy: s.blockedBy } : {}),
+    ...(s.from ? { from: s.from } : {}),
+    ...(s.checks.length ? { checks: s.checks.slice(0, MAX_STEP_CHECKS).map((c) => ({ id: c.id, label: c.label, status: c.status, detail: clip(c.detail), ...(c.fix ? { fix: c.fix } : {}) })) } : {}),
+    ...(s.page ? { page: s.page } : {}),
+    ...(s.evidence ? { evidence: { ...s.evidence, rows: s.evidence.rows.slice(0, 30).map((r) => ({ ...r, sent: clip(r.sent), rule: clip(r.rule) })) } } : {}),
+    ...(s.show ? { show: s.show } : {}),
+  };
+}
+
+/** A saved step as the panel shows a live one. A run saved before 0.7.24 has the line it saw, and no checks. */
+export function liveStepOf(s: QaRunStep): QaStep {
+  const def = QA_STEPS.find((d) => d.id === s.id);
+  return {
+    id: s.id as QaStepId,
+    title: s.title,
+    wants: def?.wants ?? '',
+    status: s.status,
+    text: s.text,
+    checks: s.checks ?? [],
+    page: s.page ?? null,
+    skipped: s.status === 'na',
+    optional: !!s.optional,
+    auto: s.auto ?? !!def?.auto,
+    ...(s.reason ? { reason: s.reason } : {}),
+    ...(s.needs ? { needs: s.needs } : {}),
+    ...(s.blockedBy ? { blockedBy: s.blockedBy } : {}),
+    ...(s.from ? { from: s.from } : {}),
+    ...(s.evidence ? { evidence: s.evidence } : {}),
+    ...(s.show ? { show: s.show } : {}),
+  };
+}
+
+/** A run's outcome counts. It has ended, so a step it never reached was not tested. */
+export function runCounts(r: Pick<QaRun, 'steps'>): QaCounts {
+  return qaCounts(r.steps, true);
+}
+
+/** IDs in a saved run's evidence (a customer ID, a hashed email, an order number), for masking it on a shared screen. */
+export function runSecrets(r: Pick<QaRun, 'steps'>): string[] {
+  const keys = new Set(['cuid', 'hashedEmail', 'uniqueTransactionId']);
+  const out = new Set<string>();
+  for (const s of r.steps) for (const row of s.evidence?.rows ?? []) {
+    const v = row.sent.replace(/^"|"$/g, '');
+    if (keys.has(row.key) && v.length >= 6) out.add(v);
+  }
+  return [...out];
 }
 
 export type RunEnd = 'button' | 'tab-closed' | 'left-site' | 'restart' | 'replay';
@@ -160,7 +238,7 @@ export function snapshotRun(o: {
     loads: o.report.loads,
     done: o.report.done,
     total: o.report.total,
-    steps: o.report.steps.map((s) => ({ id: s.id, title: s.title, status: s.status, text: s.text, ...(s.optional ? { optional: true } : {}) })),
+    steps: o.report.steps.map(savedStepOf),
     fixes: o.fixes,
     coverage: o.coverage,
     firstSeen,
@@ -271,7 +349,21 @@ export function triageAfter(triage: Triage, c: Comparison, t: number): Triage {
 // ---- What's shared -----------------------------------------------------------------------------------
 
 const RANK: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
-const rank = (f: FixItem): number => (f.priority ? RANK[f.priority] : 3);
+/** A fix with no priority reads as Medium (the TAM's call, 14 Dec 2026), in the order and in every output. */
+export const priorityOf = (p: Priority | null | undefined): Priority => p ?? 'medium';
+/**
+ * The order Share sends fixes in: High, Medium, Low, with a fix that has no priority among the
+ * Medium ones. Until a priority is set, the fixes where DY received nothing lead their group.
+ */
+const sendOrder = (priority: Priority | null | undefined, nothing: boolean | undefined): number => RANK[priorityOf(priority)] * 2 + (!priority && nothing ? 0 : 1);
+
+/** A fix's choices. The cookie ticket takes over the ones made on the separate _dyid_server fixes of builds before 0.7.24. */
+export function triageOf(triage: Triage, f: Pick<FixItem, 'id' | 'checkLabel' | 'checks'>): TriageEntry {
+  const own = triage[fixKey(f)];
+  if (own || f.id !== 'dyid-server') return own ?? {};
+  const old = Object.keys(triage).find((k) => f.checks.some((c) => k.startsWith(`${c}|`)));
+  return old ? triage[old] : {};
+}
 
 /**
  * The fix list as it's shared: left-out fixes gone, done ones moved to "fixed", the last run's
@@ -287,7 +379,7 @@ export function reviewOf(list: FixList, o: { triage: Triage; comparison?: Compar
   const consider = [...list.fixes, ...(c?.items.filter((i) => i.state === 'untested').map((i) => i.fix) ?? [])];
   for (const f of consider) {
     const key = fixKey(f);
-    const t = triage[key] ?? {};
+    const t = triageOf(triage, f);
     if (t.excluded) {
       left++;
       continue;
@@ -319,7 +411,7 @@ export function reviewOf(list: FixList, o: { triage: Triage; comparison?: Compar
     const steps = gone.flatMap((r) => r.alone ?? []).filter((x) => !f.ai.humanSteps.includes(x));
     return { ...f, developer: { ...f.developer, watch: f.developer.watch.filter((w) => !lines.includes(w)) }, ai: { ...f.ai, humanSteps: [...f.ai.humanSteps, ...steps] } };
   };
-  const fixes = kept.map((f, i) => ({ f: alone(f), i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i).map((x) => x.f);
+  const fixes = kept.map((f, i) => ({ f: alone(f), i })).sort((a, b) => sendOrder(a.f.priority, a.f.nothing) - sendOrder(b.f.priority, b.f.nothing) || a.i - b.i).map((x) => x.f);
   const outcomes = [...new Set(fixes.map((f) => f.outcome).filter((x): x is string => !!x))];
   // Questions go to the site's team only once the account manager has confirmed them.
   const questions = list.questions.filter((q) => triage[questionKey(q)]?.asked);
@@ -355,7 +447,7 @@ export function triageRows(list: FixList, o: { triage: Triage; comparison?: Comp
   const fixes = [...list.fixes, ...(c?.items.filter((i) => i.state === 'untested' || i.state === 'fixed').map((i) => i.fix) ?? [])];
   const rows = fixes.map((fix, i): TriageRow & { i: number } => {
     const key = fixKey(fix);
-    const t = o.triage[key] ?? {};
+    const t = triageOf(o.triage, fix);
     const s = state.get(key) ?? null;
     // A fix this run confirmed, or one marked done that this run hasn't seen again.
     const done = s?.state === 'fixed' || (!!t.done && s?.state !== 'still' && s?.state !== 'new');
@@ -371,6 +463,6 @@ export function triageRows(list: FixList, o: { triage: Triage; comparison?: Comp
     };
   });
   const order = (r: TriageRow) => (r.state === 'open' ? 0 : r.state === 'excluded' ? 1 : 2);
-  const prank = (r: TriageRow) => (r.priority ? RANK[r.priority] : 3);
+  const prank = (r: TriageRow) => sendOrder(r.priority, r.fix.nothing);
   return rows.sort((a, b) => order(a) - order(b) || prank(a) - prank(b) || a.i - b.i).map(({ i: _i, ...r }) => r);
 }

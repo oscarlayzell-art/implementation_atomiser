@@ -734,7 +734,7 @@ interface Owned {
 /**
  * Every check a page shows as differing on this journey, under the step it belongs to: by what it
  * is about (CHECK_STEP, an event's type), else by the type of the page it was seen on. A check on a
- * page of no step's type (an account page's context) has no step.
+ * page of no step's type (an account page's context, a custom event sent there) has no step.
  */
 function ownedChecks(j: Journey, r: Reports): Map<QaStepId, Owned[]> {
   const out = new Map<QaStepId, Map<string, Owned>>();
@@ -766,7 +766,8 @@ function ownedChecks(j: Journey, r: Reports): Map<QaStepId, Owned[]> {
       add(to, c, { page: 'events', load: g.load, key: showKey(c) }, page);
     }
     for (const row of g.rows) {
-      const to = row.source === 'uia' ? mine : row.dyType ? EVENT_STEP[row.dyType] : undefined;
+      // An event with no step of its own (a custom event, a wishlist add) is its page's step's to carry.
+      const to = row.source === 'uia' ? mine : (row.dyType ? EVENT_STEP[row.dyType] : undefined) ?? mine;
       for (const c of rowFindings(row)) add(to, c, rowShow(row, g.load), page);
     }
   }
