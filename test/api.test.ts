@@ -471,3 +471,27 @@ test('DY’s API logs link goes to the section’s data centre', () => {
   assert.equal(apiLogsUrl('9876543'), 'https://adm.dynamicyield.eu/r?redirectToSectionId=9876543#/r/api/logs');
   assert.equal(apiLogsUrl('8765432'), 'https://adm.dynamicyield.com/r?redirectToSectionId=8765432#/r/api/logs');
 });
+
+test('a Choose sending a session that expired names the expiry and the site’s own copy, and counts two sessions, not two visitors', () => {
+  const fresh = 'freshsession000000000000000w8jr';
+  const log = visit([
+    cookieChange(at(50), '_dy_app_jsession', SESSION, null),
+    { k: 'cookie-change', t: at(31 * 60_000), removed: true, cause: 'expired', cookie: cookie('_dyjsession', SESSION, { expirationDate: (T0 + 30 * 60_000) / 1000 }) },
+    cookieChange(at(50 * 60_000), '_dyjsession', fresh, 1800),
+    ...choose(at(50 * 60_000 + 600), { ids: { dyid: DYID, dyid_server: DYID, session: SESSION } }),
+  ]);
+  const r = apiReport(log);
+  const c = find(r, 'api.ids-match')!;
+  assert.equal(c.status, 'differs');
+  assert.match(c.detail, /count two sessions for one visitor/);
+  assert.doesNotMatch(c.detail, /two visitors\./);
+  assert.match(c.detail, /expired after 30 minutes without activity, kept in the site’s own cookie _dy_app_jsession/);
+  const row = r.calls[0].idRows.find((x) => x.cookie === '_dyjsession')!;
+  assert.match(row.text, /^Differs from _dyjsession \(…w8jr\): …\w{4} is the session that expired 20 min before/);
+  assert.match(row.text, /_dy_app_jsession still held/);
+});
+
+test('a differing dyid still says two visitors', () => {
+  const r = apiReport(visit(choose(at(600), { ids: { dyid: '999', dyid_server: DYID, session: SESSION } })));
+  assert.match(find(r, 'api.ids-match')!.detail, /see two visitors\.$/);
+});
