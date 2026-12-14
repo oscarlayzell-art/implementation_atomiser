@@ -36,6 +36,12 @@ export interface FixItem {
   checkLabel?: string;
   /** The pages it was seen on, for a re-test ("open /account/login"). */
   paths?: string[];
+  /**
+   * "Watch out for" lines that name another fix by its title, and hold only while that fix is in
+   * what's shared. When the other fix is left out or done, reviewOf (qa-runs.ts) drops the line
+   * and gives the AI brief back the steps (`alone`) that the other fix would have covered.
+   */
+  refs?: Array<{ fix: string; line: string; alone?: string[] }>;
   /** Set by reviewOf (qa-runs.ts): the account manager's priority. */
   priority?: 'high' | 'medium' | 'low';
   /** Set by reviewOf: when a run first saw it. */
@@ -334,6 +340,9 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   let tagManager: { name: string; container: string | null } | null = null;
   // The snippet fix moves the context too, when the tag manager that adds DY's scripts sets it.
   let snippetMovesContext = false;
+  // Another fix names the snippet fix by its ticket title: a number would be wrong as soon as the
+  // account manager's priorities re-order the list (reviewOf, qa-runs.ts).
+  const snippetTitle = (): string | null => fixes.find((f) => f.id === 'snippet')?.developer.title ?? null;
 
   // ---- Fix 1: the snippet, when a script such as a tag manager added it --------------------------
   const ownDiffers = setups.filter((s) => s.report.checks.some((c) => c.id === 'setup.own-code' && c.status === 'differs'));
@@ -401,7 +410,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     for (const o of skuSeen) absorbed.add(o);
     const checks = [...new Set(skuSeen.map((o) => o.check.id))].sort((a, b) => (a === 'context.data' ? -1 : b === 'context.data' ? 1 : 0));
     fixes.push({
-      ...skuFix({ type, paths, sku: numeric(skuSeen[0])!, json: first?.json ?? null, manager: first?.manager ?? null, loads: Math.max(same.length, 1), snippetFix: snippetMovesContext && fixes.some((f) => f.id === 'snippet') ? fixes.findIndex((f) => f.id === 'snippet') + 1 : null }, checks),
+      ...skuFix({ type, paths, sku: numeric(skuSeen[0])!, json: first?.json ?? null, manager: first?.manager ?? null, loads: Math.max(same.length, 1), snippet: snippetMovesContext ? snippetTitle() : null }, checks),
       page: 'context',
       paths,
     });
@@ -499,14 +508,13 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   if (none.length) {
     const loads = noView.map((x) => x.load);
     const preConsent = all.some((o) => o.check.id === 'event.views' && o.check.status === 'na' && o.check.detail.includes('userActiveConsent'));
-    // The snippet fix, when there is one, sorts first (Setup), so it is fix 1.
     // On those loads, Context's "no type", and "set before the scripts run" when the page set no
     // context at all, are the same empty context.
     // (on any load of those pages: before consent DY sends no page view, but the context is as empty).
     const emptyPaths = loads.map((l) => l.path);
     const sameCtx = differs.filter((o) => o.page === 'context' && !absorbed.has(o) && !!o.path && emptyPaths.includes(o.path)
       && (o.check.id === 'context.type' || (o.check.id === 'context.before' && /to undefined|no context/i.test(o.check.detail))));
-    const fix = noViewFix({ loads, snippetFix: snippetMovesContext && loads.some((l) => l.manager) ? 1 : null, beforeConsent: preConsent });
+    const fix = noViewFix({ loads, snippet: snippetMovesContext && loads.some((l) => l.manager) ? snippetTitle() : null, beforeConsent: preConsent });
     fixes.push({ ...fix, checks: [...fix.checks, ...new Set(sameCtx.map((o) => o.check.id))], paths: [...new Set(loads.map((l) => l.path))], page: 'events' });
     for (const o of [...none, ...sameCtx]) absorbed.add(o);
   }

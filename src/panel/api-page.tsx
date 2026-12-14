@@ -208,6 +208,7 @@ function VisitCard({ r, onNavigate }: { r: ApiReport; onNavigate: (p: PageId) =>
   const facts: Array<{ label: string; checks: Check[]; ok: string }> = [
     { label: 'IDs', checks: by('api.ids-sent', 'api.ids-match', 'api.one-device'), ok: `Sent on ${calls === 1 ? 'the call' : `all ${calls} calls`}, the same as the cookies` },
     { label: 'Cookies', checks: by('api.cookies-set', 'api.first-cookies', 'api.first-alone'), ok: 'Choose’s cookies set after every answer' },
+    { label: 'Consent', checks: by('api.consent'), ok: 'The consent each call sent matched DY.userActiveConsent' },
     { label: 'Clicks', checks: by('api.clicks', 'api.engagement-ids'), ok: r.clicks.length ? `${r.clicks.length} click${r.clicks.length === 1 ? '' : 's'} on content Choose picked, each reported` : 'Every engagement named content Choose returned' },
     { label: 'Answers', checks: by('api.failed', 'api.decisions'), ok: `All ${calls} succeeded${timings(r.calls)}` },
     { label: 'Server', checks: by('api.server'), ok: 'Choose runs on the site’s server too' },

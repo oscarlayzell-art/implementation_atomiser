@@ -280,6 +280,47 @@ function speedOf(group: PageGroup, load: number): LoadSpeed {
   };
 }
 
+/**
+ * The Errors checks over every page load in the log, not only the one shown: Go-live QA's Errors
+ * step and the fix list cover the whole journey. Errors from DY's code and failed requests are
+ * counted across the loads; what DY kept to send again and the page's security policy are the
+ * shown load's, as the page has them.
+ */
+export function errorsAcross(r: ErrorsReport): Check[] {
+  const loads = r.loads.length;
+  if (!loads) return r.checks;
+  const of = (id: string) => r.checks.find((c) => c.id === id) ?? null;
+  const on = (xs: Array<{ load: number }>) => new Set(xs.filter((x) => x.load >= 0).map((x) => x.load)).size;
+  const out: Check[] = [];
+  const consoleNow = of('errors.console');
+  const errors = r.errors.filter((x) => x.level === 'error' && x.load >= 0);
+  if (consoleNow) {
+    if (consoleNow.status === 'unknown' && !errors.length) out.push(consoleNow);
+    else if (!errors.length) out.push(check('errors.console', consoleNow.label, 'ok', `None on ${plural(loads, 'page load')}.`));
+    else {
+      const first = errors.at(-1)!;
+      const where = first.file ? ` in ${first.file}` : first.byText ? ', naming DY' : '';
+      out.push(check('errors.console', consoleNow.label, 'differs', `${plural(errors.length, 'error')} on ${on(errors)} of ${plural(loads, 'page load')}. The first: “${short(first.message)}”${where}.`, FIX_CONSOLE));
+    }
+  }
+  const failedNow = of('errors.failed');
+  const failed = r.failed.filter((x) => x.load >= 0);
+  if (failedNow) {
+    if (failedNow.status === 'unknown' && !failed.length) out.push(failedNow);
+    else if (!failed.length) out.push(check('errors.failed', failedNow.label, 'ok', `None failed or was blocked on ${plural(loads, 'page load')}.`));
+    else {
+      const first = failed.at(-1)!;
+      const more = failed.length > 1 ? `, and ${plural(failed.length - 1, 'more')}` : '';
+      out.push(check('errors.failed', failedNow.label, 'differs', `${first.what}: ${first.reason.charAt(0).toLowerCase()}${first.reason.slice(1)}${more}, on ${on(failed)} of ${plural(loads, 'page load')}.`, FIX_FAILED_REQUEST));
+    }
+  }
+  for (const id of ['errors.retry', 'errors.csp']) {
+    const c = of(id);
+    if (c) out.push(c);
+  }
+  return out;
+}
+
 function short(text: string, max = 90): string {
   const one = text.replace(/\s+/g, ' ').trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;

@@ -310,7 +310,16 @@ export function reviewOf(list: FixList, o: { triage: Triage; comparison?: Compar
     if (i.state !== 'fixed' || triage[i.key]?.excluded || fixed.some((x) => x.key === i.key)) continue;
     fixed.push({ key: i.key, title: i.fix.business.fixed ?? i.fix.business.title, how: i.how, at: triage[i.key]?.done?.t ?? null, by: 'retest' });
   }
-  const fixes = kept.map((f, i) => ({ f, i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i).map((x) => x.f);
+  // A line that names another fix holds only while that fix is shared too.
+  const shared = new Set(kept.map((f) => f.id));
+  const alone = (f: FixItem): FixItem => {
+    const gone = (f.refs ?? []).filter((r) => !shared.has(r.fix));
+    if (!gone.length) return f;
+    const lines = gone.map((r) => r.line);
+    const steps = gone.flatMap((r) => r.alone ?? []).filter((x) => !f.ai.humanSteps.includes(x));
+    return { ...f, developer: { ...f.developer, watch: f.developer.watch.filter((w) => !lines.includes(w)) }, ai: { ...f.ai, humanSteps: [...f.ai.humanSteps, ...steps] } };
+  };
+  const fixes = kept.map((f, i) => ({ f: alone(f), i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i).map((x) => x.f);
   const outcomes = [...new Set(fixes.map((f) => f.outcome).filter((x): x is string => !!x))];
   // Questions go to the site's team only once the account manager has confirmed them.
   const questions = list.questions.filter((q) => triage[questionKey(q)]?.asked);

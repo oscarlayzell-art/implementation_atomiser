@@ -1,7 +1,8 @@
 // The Events page: every event DY received in this tab (dpx) and every page view (uia). Events
 // that claim one of DY's suggested version 1 types are checked against its schema on dy.dev:
-// Add to Cart, Purchase and Sync Cart, and Login with Signup, Newsletter and Identify User, which
-// take the same customer ID. Values are compared with DY's other signals, never with the page.
+// Add to Cart, Remove from Cart, Purchase and Sync Cart, and Login with Signup, Newsletter and
+// Identify User, which take the same customer ID. Values are compared with DY's other signals,
+// never with the page.
 // Each fix is the check catalogue's "Next step" (plan doc, tab 2).
 
 import { groupByPage, pagesOf, sentFromUrl, type DyRequestEntry, type LogEntry, type PageGroup } from '../shared/log.ts';
@@ -17,6 +18,7 @@ const FIX_FIELDS = "Add the properties DY's schema for this event needs";
 const FIX_STRING = 'Send it as a string, as in the product feed';
 const FIX_ATC_VALUE = 'Send price times quantity of the items added';
 const FIX_QUANTITY = 'Send how many items were added or removed: 1 or more';
+const FIX_REMOVED = "Send the SKU of the item removed, as the Add to Cart and the feed have it";
 const FIX_CART_VALUE = "Send the whole cart's value: price times quantity of every item";
 const FIX_SKUS = "Use the feed's SKU in every event. Items left in the cart from an earlier visit also explain a difference";
 const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
@@ -35,11 +37,13 @@ const TWICE_MS = 1000;
 /** Prices within this are the same (DY rounds values to 0.01). */
 const CENT = 0.011;
 
-type Kind = 'cart' | 'purchase' | 'sync' | 'identify';
+type Kind = 'cart' | 'remove' | 'purchase' | 'sync' | 'identify';
 
 /** The events this build checks, with the label DY's docs give them. */
 export const STANDARD: Record<string, { label: string; kind: Kind }> = {
   'add-to-cart-v1': { label: 'Add to Cart', kind: 'cart' },
+  // dy.dev/docs/remove-from-cart lists value, productId and quantity with no optional mark (14 Dec 2026).
+  'remove-from-cart-v1': { label: 'Remove from Cart', kind: 'remove' },
   'purchase-v1': { label: 'Purchase', kind: 'purchase' },
   'sync-cart-v1': { label: 'Sync Cart', kind: 'sync' },
   'login-v1': { label: 'Login', kind: 'identify' },
@@ -49,6 +53,27 @@ export const STANDARD: Record<string, { label: string; kind: Kind }> = {
 };
 
 const REVENUE = new Set(['add-to-cart-v1', 'purchase-v1', 'sync-cart-v1', 'remove-from-cart-v1']);
+
+/** DY's standard events, by dyType, as its docs name them: the ones above, and those this build only names. */
+export const EVENT_NAMES: Record<string, string> = {
+  'add-to-cart-v1': 'Add to Cart',
+  'purchase-v1': 'Purchase',
+  'login-v1': 'Login',
+  'signup-v1': 'Signup',
+  'sync-cart-v1': 'Sync Cart',
+  'remove-from-cart-v1': 'Remove from Cart',
+  'add-to-wishlist-v1': 'Add to Wishlist',
+  'newsletter-subscription-v1': 'Newsletter Subscription',
+  'identify-v1': 'Identify User',
+  'keyword-search-v1': 'Keyword Search',
+  'filter-items-v1': 'Filter Items',
+  'sort-items-v1': 'Sort Items',
+  'change-attribute-v1': 'Change Attribute',
+  'promo-code-entered-v1': 'Promo Code Entered',
+  'message-optin-v1': 'Message Opt-in',
+  'information-request-v1': 'Information Request',
+  'video-watch-v1': 'Video Watch',
+};
 
 export type EventStatus = 'ok' | 'differs' | 'custom' | 'unknown';
 
@@ -259,7 +284,7 @@ function schemaRows(kind: Kind, p: Record<string, unknown>): PropRow[] {
   rows.push(isMissing(p.currency) ? null
     : typeof p.currency === 'string' && /^[A-Z]{3}$/.test(p.currency) ? row('currency', p.currency, 'A currency code', 'ok')
       : row('currency', p.currency, 'Not a three-letter currency code', 'differs', FIX_CURRENCY));
-  if (kind === 'cart') {
+  if (kind === 'cart' || kind === 'remove') {
     rows.push(stringRow('productId', p.productId, true));
     const q = numberRow('quantity', p.quantity, true);
     // Adding or removing nothing isn't an add or a removal: DY counts the items it's told of.
@@ -273,7 +298,8 @@ function schemaRows(kind: Kind, p: Record<string, unknown>): PropRow[] {
           : row('uniqueTransactionId', id, typeof id === 'number' ? 'A number; DY reads it as text' : 'A string', 'ok'));
   }
   const out = rows.filter((x): x is PropRow => !!x);
-  out.push(...cartRows(p.cart, kind !== 'cart'));
+  // Add to Cart and Remove from Cart may leave the cart out (DY recommends it); the others need it.
+  out.push(...cartRows(p.cart, kind !== 'cart' && kind !== 'remove'));
   return out;
 }
 
@@ -359,7 +385,7 @@ function summaryOf(kind: Kind | null, p: Record<string, unknown> | null): string
   if (!p) return 'No properties';
   const bits = (keys: string[]) => keys.filter((k) => !isMissing(p[k])).map((k) => `${k} ${typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k])}`);
   const items = Array.isArray(p.cart) ? [plural(p.cart.length, 'item')] : [];
-  if (kind === 'cart') return [...bits(['productId', 'quantity', 'value']), ...items].join(' · ');
+  if (kind === 'cart' || kind === 'remove') return [...bits(['productId', 'quantity', 'value']), ...items].join(' · ');
   if (kind === 'purchase') return [...bits(['uniqueTransactionId', 'value']), ...items].join(' · ');
   if (kind === 'sync') return [...items, ...bits(['value'])].join(' · ');
   if (kind === 'identify') {
@@ -485,6 +511,17 @@ export function eventsReport(log: LogEntry[]): EventsReport {
             const order = eventOrder(allViews, groups, group, e, 'Add to Cart');
             orders.push(order);
             checks.push(check('event.order', ORDER, order.status, order.detail, order.status === 'differs' ? FIX_ORDER : undefined));
+          }
+        } else if (std.kind === 'remove') {
+          // The item removed was in the cart, by DY's own events: an Add to Cart sent it, or an
+          // earlier event's cart listed it.
+          const { skus, adds, listed } = addedBy(timeline, e);
+          const label = 'The SKU removed was in the cart';
+          const id = typeof p.productId === 'string' && p.productId !== '' ? p.productId : null;
+          if (id) {
+            checks.push(!adds && !listed ? check('event.skus', label, 'unknown', 'No Add to Cart or cart listing before it in this visit to compare with.')
+              : skus.has(id) ? check('event.skus', label, 'ok', `${id} was added or listed in the cart earlier in this visit.`)
+                : check('event.skus', label, 'differs', `${id} was removed, but no Add to Cart in this visit sent it, and no earlier cart listed it.`, FIX_REMOVED));
           }
         } else if (std.kind === 'purchase' || std.kind === 'sync') {
           cartValue(props, std.kind, p);
@@ -663,6 +700,35 @@ function keyRows(raw: Record<string, unknown>): PropRow[] {
   const order = ['type', 'data', 'lng'];
   const keys = [...order.filter((k) => k in raw), ...Object.keys(raw).filter((k) => !order.includes(k))];
   return keys.map((k) => row(k, raw[k], '', null));
+}
+
+export interface EventSeen {
+  /** DY's name for a standard event, else the name the site gave it. */
+  name: string;
+  dyType: string | null;
+  count: number;
+  /** This build checks its properties against DY's schema. */
+  validated: boolean;
+  /** How many of them had something that differs. */
+  differs: number;
+}
+
+/**
+ * Every event DY received (dpx), by name, oldest first: the standard events this build validates,
+ * DY's other standard events and the site's own custom events, which it only names.
+ */
+export function eventsSeen(r: EventsReport): EventSeen[] {
+  const out = new Map<string, EventSeen>();
+  const rows = r.groups.flatMap((g) => g.rows).filter((x) => x.source === 'dpx').sort((a, b) => a.t - b.t);
+  for (const row of rows) {
+    const name = row.dyType ? EVENT_NAMES[row.dyType] ?? row.label ?? row.dyType : row.name;
+    const key = `${row.dyType ?? ''}|${name}`;
+    const e = out.get(key) ?? { name, dyType: row.dyType, count: 0, validated: !!row.dyType && !!STANDARD[row.dyType], differs: 0 };
+    e.count++;
+    if (row.status === 'differs') e.differs++;
+    out.set(key, e);
+  }
+  return [...out.values()];
 }
 
 export type EventFilter = 'all' | 'dpx' | 'uia' | 'differs';

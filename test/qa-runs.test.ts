@@ -86,6 +86,34 @@ test('the account manager’s choices: priority first, left-out fixes gone, done
   assert.deepEqual(done.review!.fixed.map((f) => [f.title, f.how]), [['DY now loads from the page itself', 'Marked done by your DY contact.']]);
 });
 
+test('a fix that depends on another names it by title, and drops the line when the other fix isn’t shared', () => {
+  const log = [
+    ...viaGtm(0, '/', { type: 'HOMEPAGE', data: [''] }, [SYNC([])]),
+    ...viaGtm(MINUTE, '/p/100245', { type: 'PRODUCT', data: ['100245'] }, [SYNC([]), [1500, 'Add to Cart', { ...ADD('100245', cart), value: null }]]),
+    ...viaGtm(2 * MINUTE, '/basket', { type: 'CART', data: [100245] }, [SYNC(cart)]),
+  ];
+  const fixes = fixList(log, O);
+  assert.deepEqual(fixes.fixes.map((f) => f.id), ['snippet', 'skus-as-numbers', 'add-to-cart-value']);
+  const line = "If the fix “Load DY's snippet in the page's `<head>`, not through Google Tag Manager” moves the context into the page template, send the SKUs as strings there.";
+  // Priorities put the snippet fix last: the line still names the right fix.
+  const l = reviewOf(fixes, { triage: { 'add-to-cart-value': { priority: 'high' }, 'skus-as-numbers': { priority: 'medium' }, snippet: { priority: 'low' } } });
+  assert.deepEqual(l.fixes.map((f) => f.id), ['add-to-cart-value', 'skus-as-numbers', 'snippet']);
+  assert.ok(l.fixes[1].developer.watch.includes(line));
+  const md = ticketsMarkdown(l, { timeZone: 'Europe/London', note: '' });
+  assert.ok(md.includes(`- ${line}`));
+  assert.doesNotMatch(md, /If fix \d/);
+  assert.deepEqual(l.fixes[1].ai.humanSteps, []);
+  // Left out, or done: the line would point at a fix the reader never gets.
+  for (const triage of [{ snippet: { excluded: true } }, { snippet: { done: { t: T0, by: 'manual' as const } } }]) {
+    const alone = reviewOf(fixes, { triage });
+    const sku = alone.fixes.find((f) => f.id === 'skus-as-numbers')!;
+    assert.ok(!sku.developer.watch.includes(line));
+    assert.deepEqual(sku.developer.watch, ['An empty basket sends `data: []`.']);
+    assert.deepEqual(sku.ai.humanSteps, ['In Google Tag Manager (GTM-TEST1), make the rule that sets the CART context send each SKU as a string.']);
+    assert.doesNotMatch(ticketsMarkdown(alone, { timeZone: 'Europe/London', note: '' }), /moves the context into the page template/);
+  }
+});
+
 test('after a re-test: confirmed fixes are done, a done fix seen again opens again, untested ones carry over', () => {
   const second = visit(30 * MINUTE, undefined);
   const cur = { fixes: fixList(second, O), coverage: coverageOf(checksSeen(second)) };

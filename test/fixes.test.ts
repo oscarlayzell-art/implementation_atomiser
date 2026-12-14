@@ -56,7 +56,11 @@ test('the snippet through a tag manager is one fix; the cart SKU sent as a numbe
   assert.equal(sku.developer.saw[0], 'On `/basket`, Google Tag Manager (GTM-TEST1) set the context:');
   assert.equal(sku.developer.evidence?.text, '{"type":"CART","data":[100245]}');
   assert.equal(sku.developer.fix[0].code?.text, '- DY.recommendationContext = { type: "CART", data: [100245] };\n+ DY.recommendationContext = { type: "CART", data: ["100245"] };');
-  assert.ok(sku.developer.watch.includes('If fix 1 moves the context into the page template, send the SKUs as strings there.'));
+  // The other fix is named by its title: a number would be wrong once priorities re-order the list.
+  const named = "If the fix “Load DY's snippet in the page's `<head>`, not through Google Tag Manager” moves the context into the page template, send the SKUs as strings there.";
+  assert.ok(sku.developer.watch.includes(named));
+  assert.deepEqual(sku.refs, [{ fix: 'snippet', line: named, alone: ['In Google Tag Manager (GTM-TEST1), make the rule that sets the CART context send each SKU as a string.'] }]);
+  assert.ok(!l.fixes.some((f) => [...f.developer.watch, ...f.developer.saw, f.developer.where].some((t) => /\bfix \d/i.test(t))));
   assert.equal(snippet.developer.effort, 'medium');
   assert.equal(value.developer.title, 'Add to Cart: send value (price × quantity) as a number');
   assert.deepEqual(value.checks, ['event.value']);
@@ -130,7 +134,7 @@ test('pages with an empty context: one fix that names them, and points to the sn
   assert.equal(fix.business.title, "Some pages don't count as page views in DY");
   assert.equal(fix.developer.title, 'Set a page context on /account/login and /account/, so DY counts a page view');
   assert.deepEqual(fix.developer.watch, [
-    'If fix 1 moves the context into the page template, set OTHER on these pages there, and this fix comes with it.',
+    "If the fix “Load DY's snippet in the page's `<head>`, not through Google Tag Manager” moves the context into the page template, set OTHER on these pages there, and this fix comes with it.",
     "Loads before the visitor consents send nothing; that's expected and isn't flagged.",
   ]);
   // Pages that differ only by path share a line.

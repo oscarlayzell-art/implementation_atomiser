@@ -5,6 +5,7 @@
 // log shows it. Pure, so it's tested in Node.
 
 import type { Code, FixItem, FixQuestion } from './fixes.ts';
+import type { QaStepId } from './qa.ts';
 
 const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
@@ -262,8 +263,8 @@ export interface SkuFacts {
   /** The tag manager that set it, such as "Google Tag Manager (GTM-ABC1234)". */
   manager: string | null;
   loads: number;
-  /** The snippet fix's number, when it moves the context into the template. */
-  snippetFix: number | null;
+  /** The snippet fix's ticket title, when that fix moves the context into the template. */
+  snippet: string | null;
 }
 
 const PAGE_WORD: Record<string, string> = { CART: 'basket page', PRODUCT: 'product pages', CATEGORY: 'category pages', HOMEPAGE: 'home page', OTHER: 'pages' };
@@ -276,13 +277,17 @@ export function skuFix(f: SkuFacts, checks: string[]): Omit<FixItem, 'page'> {
   const after = before.replace(/"data":\[([^\]]*)\]/, (_m, inner: string) => `"data":[${inner.split(',').map((x) => (/^-?\d+(\.\d+)?$/.test(x.trim()) ? `"${x.trim()}"` : x)).join(',')}]`);
   const js = (j: string) => j.replace(/"(\w+)":/g, '$1: ').replace(/,(?=\S)/g, ', ').replace(/^\{/, '{ ').replace(/\}$/, ' }');
   const managerName = f.manager?.replace(/ \(.*\)$/, '') ?? null;
+  const tagManagerStep = `In ${f.manager}, make the rule that sets the ${f.type} context send each SKU as a string.`;
+  // Named by its title, never its number: the account manager's priorities re-order the list.
+  const withSnippet = f.snippet ? `If the fix “${f.snippet}” moves the context into the page template, send the SKUs as strings there.` : null;
   const watch = [
-    ...(f.snippetFix ? [`If fix ${f.snippetFix} moves the context into the page template, send the SKUs as strings there.`] : []),
+    withSnippet,
     cart ? 'An empty basket sends `data: []`.' : null,
   ].filter((x): x is string => !!x);
   return {
     id: 'skus-as-numbers',
     checks,
+    ...(withSnippet ? { refs: [{ fix: 'snippet', line: withSnippet, ...(f.manager ? { alone: [tagManagerStep] } : {}) }] } : {}),
     group: 'Telling DY about each page',
     outcome: cart ? 'tell DY what is in the basket' : 'tell DY which products are on the page',
     business: {
@@ -329,7 +334,7 @@ export function skuFix(f: SkuFacts, checks: string[]): Omit<FixItem, 'page'> {
       expected: `\`DY.recommendationContext.data\` on ${f.type} pages is an array of SKU strings that match the product feed${cart ? ' (`[]` for an empty basket)' : ''}. Here: \`${after.match(/"data":\[[^\]]*\]/)?.[0] ?? `"data":["${f.sku}"]`}\`.`,
       where: `the code that sets \`DY.recommendationContext\` on ${pages}${managerName ? `. If ${managerName} sets it and that isn't in this codebase, list the change as a human step` : ''}.`,
       change: [{ text: 'Convert each SKU with `String(sku)` when building `data`.' }],
-      humanSteps: f.manager && !f.snippetFix ? [`In ${f.manager}, make the rule that sets the ${f.type} context send each SKU as a string.`] : [],
+      humanSteps: f.manager && !f.snippet ? [tagManagerStep] : [],
       donts: ['Don’t change the SKUs themselves: only their type.'],
       acceptance: [`Every ${f.type} context sends \`data\` as strings only.`, 'The values are unchanged: the same SKUs, in quotes.'],
     },
@@ -619,7 +624,7 @@ export function clicksQuestion(f: ClickFacts): FixQuestion {
 
 /** A QA step the account manager tried on the site, where DY received nothing. */
 export interface MissedStepFacts {
-  step: 'home' | 'category' | 'product' | 'cart' | 'confirmation' | 'login' | 'identity' | 'consent' | 'engagement';
+  step: QaStepId;
   /** The step's name on QA: "Login or signup". */
   title: string;
   /** What the tool saw, in QA's words. */
@@ -855,8 +860,8 @@ export interface NoViewLoad {
 
 export interface NoViewFacts {
   loads: NoViewLoad[];
-  /** The snippet fix's number, when that fix moves the context and the tag manager sets it here. */
-  snippetFix: number | null;
+  /** The snippet fix's ticket title, when that fix moves the context and the tag manager sets it here. */
+  snippet: string | null;
   /** The log has loads before the visitor consented, which send nothing and aren't flagged. */
   beforeConsent: boolean;
 }
@@ -884,14 +889,17 @@ export function noViewFix(f: NoViewFacts): Omit<FixItem, 'page'> {
   const manager = f.loads.map((l) => l.manager).find((m) => m) ?? null;
   const managerName = manager?.replace(/ \(.*\)$/, '') ?? null;
   const n = f.loads.length;
+  const tagManagerStep = `In ${manager}, stop the rule that sets an empty context on ${plainPages}, or make it set OTHER.`;
+  const withSnippet = f.snippet ? `If the fix “${f.snippet}” moves the context into the page template, set OTHER on these pages there, and this fix comes with it.` : null;
   const watch = [
-    ...(f.snippetFix ? [`If fix ${f.snippetFix} moves the context into the page template, set OTHER on these pages there, and this fix comes with it.`] : []),
+    ...(withSnippet ? [withSnippet] : []),
     ...(f.beforeConsent ? ["Loads before the visitor consents send nothing; that's expected and isn't flagged."] : []),
   ];
   const acceptance = [`${paths.map((p) => `\`${p}\``).join(', ')} set the context before DY's scripts, type OTHER (or a better fit), data \`[]\` or a label. No page sets an empty context.`];
   return {
     id: 'page-views-none',
     checks: ['event.views'],
+    ...(withSnippet ? { refs: [{ fix: 'snippet', line: withSnippet, ...(manager ? { alone: [tagManagerStep] } : {}) }] } : {}),
     group: 'Counting page views',
     outcome: 'count every page view',
     business: {
@@ -931,7 +939,7 @@ export function noViewFix(f: NoViewFacts): Omit<FixItem, 'page'> {
       expected: "`DY.recommendationContext` is set in the `<head>` of every page, before DY's scripts. Pages with no better type use `OTHER`, with `data: []` or a label.",
       where: `the template that renders ${pages}${manager ? `. If ${managerName} sets the context and that isn't in this codebase, list the change as a human step` : ''}.`,
       change: [{ text: `Set \`${OTHER_CODE}\` on these pages, before DY's scripts run.` }],
-      humanSteps: manager && !f.snippetFix ? [`In ${manager}, stop the rule that sets an empty context on ${plainPages}, or make it set OTHER.`] : [],
+      humanSteps: manager && !f.snippet ? [tagManagerStep] : [],
       donts: ['Never set an empty context: replace it in one step.'],
       acceptance,
     },

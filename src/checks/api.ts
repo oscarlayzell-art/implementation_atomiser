@@ -27,6 +27,7 @@ import { decisionHash, findDyIds, type DyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
 import { blindCookieReads, groupByPage, pageIndexAt, pagesOf, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
+import { consentSteps } from './identity.ts';
 import { clockOf, HAR_ONLY, isKnownLoad, notesOf, scriptFileOf } from './setup.ts';
 import { ctxData, ctxMoments } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
@@ -42,6 +43,7 @@ export const FIX_ENGAGEMENT = 'Report CLICK with the decisionId, and SLOT_CLICK 
 export const FIX_DECISIONS = 'Rule out the global control group, then check selector names, targeting and schedule in Experience OS';
 export const FIX_SERVER = 'Ask the customer which calls run on the server, then hold those calls to the API-first or script-first rules';
 export const FIX_FAILED = 'Check the request’s status and the Content Security Policy';
+export const FIX_CONSENT = 'Send user.active_consent_accepted in every call, with the value DY.userActiveConsent has on the page';
 export const FIX_CLICKS = 'Report SLOT_CLICK with the slot’s slotId, or CLICK with the decisionId, on every click: from the browser or the server';
 
 /** The visitor's cookies each call is compared with, and the request field that carries each. */
@@ -1080,6 +1082,46 @@ function oneDevice(calls: ApiCall[], loads: ApiLoad[]): Check | null {
   );
 }
 
+/**
+ * The consent each call sent (user.active_consent_accepted) against DY.userActiveConsent on the
+ * page when the call went out: DY against DY. DY reads a call without the field as not opted in
+ * (dy.dev/docs/cookie-consent-api, 14 Dec 2026), so leaving it out while the page says accepted
+ * differs too. Null when the page never set DY.userActiveConsent: the site may not use Active Consent.
+ */
+export function consentInCalls(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[]): Check | null {
+  const label = 'Consent sent in API calls matches DY.userActiveConsent';
+  const identified = calls.filter((c) => c.kind !== 'other' && c.readable && c.load >= 0);
+  if (!identified.length) return null;
+  const stepsOf = new Map<number, ReturnType<typeof consentSteps>>();
+  const pageAt = (c: ApiCall): boolean | null => {
+    const load = loads[c.load];
+    if (!load) return null;
+    if (!stepsOf.has(c.load)) stepsOf.set(c.load, consentSteps(load.group));
+    // The value the page had when the call left; a value found by looking counts from when it was set.
+    return stepsOf.get(c.load)!.filter((s) => (s.since ?? s.t) <= c.t).at(-1)?.accepted ?? null;
+  };
+  const rows = identified.map((c) => ({ c, page: pageAt(c) }));
+  const compared = rows.filter((x) => x.page !== null);
+  if (!rows.some((x) => (stepsOf.get(x.c.load)?.length ?? 0) > 0)) return null;
+  // The section's own setting: DY ignores the field while Active Cookie Consent is off.
+  const flags = log.filter((e): e is NoteEntry => e.k === 'note' && (e.kind === 'objects' || e.kind === 'load')).map((n) => dataOf(n.data).activeConsent).filter((x): x is boolean => typeof x === 'boolean');
+  if (flags.length && !flags.includes(true)) return check('api.consent', label, 'na', 'Active Cookie Consent isn’t on for this section (DYO.sectionFeatures.ACTIVE_CONSENT), so DY doesn’t read the consent in API calls.');
+  if (!compared.length) return check('api.consent', label, 'unknown', `${plural(identified.length, 'call')} went out before the page set DY.userActiveConsent on its page load, so there was no value to compare with.`);
+  const other = compared.filter((x) => x.c.ids.consent !== null && x.c.ids.consent !== x.page);
+  const absent = compared.filter((x) => x.c.ids.consent === null && x.page === true);
+  if (other.length) {
+    const x = other[0];
+    return check('api.consent', label, 'differs', `${other.length} of ${plural(compared.length, 'call')} sent active_consent_accepted: ${x.c.ids.consent} while DY.userActiveConsent was accepted: ${x.page} on the page${absent.length ? `, and ${absent.length} sent no value` : ''}. The API and the script then treat the same visitor differently.`, FIX_CONSENT);
+  }
+  if (absent.length) {
+    return check('api.consent', label, 'differs', `${absent.length} of ${plural(compared.length, 'call')} sent no user.active_consent_accepted while DY.userActiveConsent was accepted: true on the page. DY reads a call without it as not opted in, so it keeps no cookies and collects nothing from that call.`, FIX_CONSENT);
+  }
+  const sent = compared.filter((x) => x.c.ids.consent !== null).length;
+  return check('api.consent', label, 'ok', sent
+    ? `${sent === compared.length ? (compared.length === 1 ? 'The call' : `All ${compared.length} calls`) : `${sent} of ${plural(compared.length, 'call')}`} sent the same value the page had${sent < compared.length ? '; the rest sent none while the page said accepted: false, which DY reads the same way' : ''}.`
+    : `${compared.length === 1 ? 'The call' : `All ${compared.length} calls`} sent no value while the page said accepted: false, which DY reads as not opted in.`);
+}
+
 function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeline: CookieTimeline, device: Check | null, server: ServerChoice[], clicks: DyClick[]): Check[] {
   const out: Check[] = [];
   const chooses = calls.filter((c) => c.kind === 'choose');
@@ -1111,6 +1153,9 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
   }
 
   if (device) out.push(device);
+
+  const consent = consentInCalls(log, calls, loads);
+  if (consent) out.push(consent);
 
   // Cookies returned by Choose are set on the page.
   const rows = chooses.flatMap((c) => c.cookieRows).filter((r) => r.status !== 'na');

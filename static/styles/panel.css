@@ -522,7 +522,10 @@ a.fact-link:hover { border-color: var(--accent); }
   font-size: 10px; font-weight: 700; line-height: 11px; text-align: center; }
 .qa-step-text { font-size: 12px; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
 .qa-step--na .qa-step-title, .qa-step--na .qa-step-text { color: var(--ink-3); }
-.qa-step-detail { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 0 0 10px 24px; }
+.qa-step-detail { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 0 0 10px 24px; min-width: 0; }
+/* A page address with a long query string has nowhere to break: it wraps here, or it pushed the whole panel sideways. */
+.qa-step-detail > * { min-width: 0; max-width: 100%; }
+.qa-step-detail > .note, .qa-step-where { overflow-wrap: anywhere; word-break: break-word; }
 .qa-step-detail .checks { align-self: stretch; }
 .qa-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
