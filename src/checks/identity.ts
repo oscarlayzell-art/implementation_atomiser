@@ -5,10 +5,11 @@
 
 import { daysToExpiry, parseSetCookie } from '../shared/decode.ts';
 import { isDyHost, isDyName } from '../shared/dy.ts';
-import { blindCookieReads, cookiesUnread, fromPageClock, groupByPage, type CookieInfo, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
+import { blindCookieReads, cookiesUnread, fromPageClock, groupByPage, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { isIpOrLocal, siteOf } from '../shared/site.ts';
 import { callerLabel, formatMs, hostText, lifeLabel } from '../shared/text.ts';
 import { clockOf, HAR_ONLY, htmlHeadOf, isHarLog, isKnownLoad, notesOf, scriptRanAt, setByPage } from './setup.ts';
+import { pageViews } from './signals.ts';
 import { check, dataOf, type Check } from './types.ts';
 
 const DAY = 86_400_000;
@@ -290,6 +291,68 @@ function sameConsent(a: unknown, b: unknown): boolean {
   }
 }
 
+/** Where a consent banner's buttons live: the consent tools' own names, or cookie and consent words. */
+export const CONSENT_UI = /onetrust|ot-pc|ot-sdk|cookiebot|cybot|didomi|usercentrics|uc-|cookie|consent|cmp|privacy|truste|quantcast|sp_message/i;
+/** A button that gives consent to everything, in the languages DY's customers use. */
+const ACCEPT_WORDS = /\baccept|\bagree|\ballow|akzeptier|zustimm|einverstanden|erlauben|annehmen|accepter|accepte|acept|accett|accepteren|akkoord|toestaan|akceptuj|zgadzam|souhlas|přijm|\bgot it\b|^\s*ok\s*$/i;
+/** Words that make it a partial choice, a refusal or a settings button, not consent to everything. */
+const NOT_ALL_WORDS = /reject|decline|refuse|deny|essential|necessary|\bonly\b|ablehn|notwendig|nur\b|refuser|rechaz|rifiut|weiger|selection|auswahl|speichern|\bsave\b|settings|einstellung|preferences|manage|customi[sz]e|anpassen|details|more info/i;
+const CMP_NAMES: Array<[RegExp, string]> = [
+  [/usercentrics|\buc-/i, 'Usercentrics'], [/onetrust|ot-sdk|ot-pc/i, 'OneTrust'], [/cookiebot|cybot/i, 'Cookiebot'],
+  [/didomi/i, 'Didomi'], [/sp_message/i, 'Sourcepoint'], [/truste/i, 'TrustArc'], [/quantcast/i, 'Quantcast'],
+];
+
+/** A click's element, or a choice's (user-choice notes keep it under target). */
+export const clickTargetOf = (n: NoteEntry): Record<string, unknown> => {
+  const d = dataOf(n.data);
+  return d.target ? dataOf(d.target) : d;
+};
+/** Everything a click's element says about itself: text, label, id, name, value and selector. */
+export const clickText = (n: NoteEntry): string => {
+  const d = clickTargetOf(n);
+  const attrs = dataOf(d.attrs);
+  return [d.text, attrs['aria-label'], attrs.id, attrs.name, attrs.value, d.selector].filter((x) => typeof x === 'string').join(' ');
+};
+/** A click's element in a few words, as the visitor saw it. */
+export const clickLabel = (n: NoteEntry): string => {
+  const d = clickTargetOf(n);
+  const attrs = dataOf(d.attrs);
+  const label = [d.text, attrs['aria-label'], attrs.id].find((x) => typeof x === 'string' && x.trim());
+  return typeof label === 'string' ? label.trim().replace(/\s+/g, ' ').slice(0, 40) : 'the button';
+};
+
+/** A click on a consent banner's button that accepts everything. */
+export function isAcceptClick(n: NoteEntry): boolean {
+  if (n.kind !== 'user-click') return false;
+  const d = clickTargetOf(n);
+  const attrs = dataOf(d.attrs);
+  const label = [d.text, attrs['aria-label'], attrs.id].filter((x) => typeof x === 'string').join(' ');
+  return CONSENT_UI.test(clickText(n)) && ACCEPT_WORDS.test(label) && !NOT_ALL_WORDS.test(label);
+}
+
+/** The consent tool a click was in, when its name shows in the element's selector or id. */
+function cmpOf(n: NoteEntry): string | null {
+  const text = clickText(n);
+  return CMP_NAMES.find(([re]) => re.test(text))?.[1] ?? null;
+}
+
+/**
+ * DY's own word on consent at a load: its script's first request (st) carries noConsent=true when
+ * the script started without the visitor's consent. Null when the load sent no such request.
+ */
+export function dyNoConsent(group: PageGroup): boolean | null {
+  const st = group.entries.find((e): e is DyRequestEntry => e.k === 'dy' && e.kind === 'script-data');
+  if (!st) return null;
+  return String((st.params as Record<string, unknown>)?.noConsent ?? '') === 'true';
+}
+
+/** A load the visitor saw: not one Chrome rendered ahead of a click that never came. */
+export function seenLoad(group: PageGroup): boolean {
+  const start = group.entries.find((e): e is NoteEntry => e.k === 'note' && e.kind === 'start');
+  if (!group.page?.speculative && dataOf(start?.data).prerendering !== true) return true;
+  return group.entries.some((e) => e.k === 'note' && e.kind === 'shown');
+}
+
 const isConsentNote = (e: LogEntry): e is NoteEntry => e.k === 'note' && (e.kind === 'consent' || e.kind === 'consent-changed');
 
 function howOf(how: unknown): ConsentHow {
@@ -480,6 +543,8 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
   // ---- _dyid_server checks --------------------------------------------------------------------
   const checks: Check[] = [];
   const PRESENT = 'On the device';
+  const lastRan = [...loads].reverse().find((l) => seenLoad(l.group) && dyNoConsent(l.group) !== null);
+  const lastOptedOut = !!lastRan && dyNoConsent(lastRan.group) === true;
   if (!dyidServer) {
     checks.push(
       removedAfterOptOut
@@ -488,7 +553,7 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
           ? check('identity.present', PRESENT, 'differs', "_dyid_server isn't set on this site", FIX_SET)
           : har
             ? check('identity.present', PRESENT, 'unknown', 'No DY cookie was sent or set in this HAR. Chrome saves a HAR without cookies unless “Allow to generate HAR with sensitive data” is on in DevTools’ settings (Preferences, Network).')
-            : check('identity.present', PRESENT, 'unknown', 'Neither _dyid nor _dyid_server is set yet'),
+            : check('identity.present', PRESENT, 'unknown', `Neither _dyid nor _dyid_server is set yet${lastOptedOut ? '. DY’s script started the last page load with noConsent=true, so it stores no ID until it’s told the visitor consented' : ''}`),
     );
   } else {
     checks.push(
@@ -677,7 +742,7 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
         ? check('consent.timing', TIMING, 'unknown', "api_static.js hasn't run on a watched page yet.")
         : late.length
           ? check('consent.timing', TIMING, 'differs',
-            `Not set before api_static.js ran on ${late.length} of ${plural(timed.length, 'load')}${late.at(-1)!.set !== null ? `: set at ${formatMs(late.at(-1)!.set!)}, after it ran at ${formatMs(late.at(-1)!.ran)}` : ''}.${then}`,
+            `${late.every((x) => x.set === null) && allSteps.some((x) => x.accepted === null) ? 'No true or false accepted' : 'Not set'} before api_static.js ran on ${late.length} of ${plural(timed.length, 'load')}${late.at(-1)!.set !== null ? `: set at ${formatMs(late.at(-1)!.set!)}, after it ran at ${formatMs(late.at(-1)!.ran)}` : ''}.${then}`,
             'Set it above the DY scripts, from the choice the consent tool has stored')
           : check('consent.timing', TIMING, 'ok', `Set at ${formatMs(last!.set!)}, before api_static.js ran at ${formatMs(last!.ran)}${timed.length > 1 ? `, on all ${timed.length} loads` : ''}.${then}`),
     );
@@ -736,6 +801,16 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
               ? check('consent.wait', WAIT, 'ok', 'DY cookies were written after consent.')
               : check('consent.wait', WAIT, 'unknown', 'No DY cookie write to judge yet.'),
     );
+  }
+
+  // Accepting the site's consent banner must reach DY: accepted turns true on that page (DY's docs:
+  // update it whenever consent changes), and later loads start with it. A site can show its banner,
+  // store the choice and never tell DY, which then keeps the visitor opted out.
+  const accept = har ? null : acceptCheck(log, loads, allSteps, now, !!dyid);
+  if (accept) {
+    // It leads: it says why the other consent rows differ.
+    if (accept.status === 'differs') consentChecks.unshift(accept);
+    else consentChecks.push(accept);
   }
 
   // ---- Other DY storage -----------------------------------------------------------------------
@@ -864,4 +939,67 @@ export function noDyidText(v: VisitorDyid): { status: 'unknown' | 'na' | 'differ
     return { status: 'unknown', text: 'No _dyid. The visitor hasn’t consented, which explains it only if Active Cookie Consent is on (DYO.sectionFeatures.ACTIVE_CONSENT wasn’t read).' };
   const why = v.activeConsent === false ? 'Active Cookie Consent is off' : v.accepted === true ? 'the visitor consented' : 'nothing says the visitor withheld consent';
   return { status: 'differs', text: `No _dyid cookie, though ${why}: DY’s script sets _dyid on the first page view, so DY can’t tie this visitor’s calls together. Check DY’s script ran and nothing removes the cookie.` };
+}
+
+/** How long after an accept click DY may still be told on the same page, before it counts as missed. */
+export const ACCEPT_WAIT_MS = 10_000;
+
+/**
+ * The visitor accepted everything in the site's consent banner while DY.userActiveConsent wasn't
+ * true: was DY told? On that page (accepted turned true), and on the loads after it (accepted true,
+ * or DY's own request without noConsent). Null when the log has no such click.
+ */
+function acceptCheck(log: LogEntry[], loads: Load[], allSteps: ConsentStep[], now: number, hasDyid: boolean): Check | null {
+  const LABEL = 'Accepting the cookie banner reaches DY';
+  const stateAt = (t: number) => allSteps.filter((x) => x.t <= t).at(-1)?.accepted ?? null;
+  const seen = loads.filter((l) => seenLoad(l.group));
+  // DY treats a load as not consented when its script said so, or the page never said true.
+  const optedOut = (g: PageGroup) => dyNoConsent(g) === true;
+  const clicks = log.filter((e): e is NoteEntry => e.k === 'note' && isAcceptClick(e)).sort((a, b) => a.t - b.t)
+    .filter((n) => stateAt(n.t) !== true);
+  // Only where consent is in play: the page set a value, or DY started a load without consent.
+  if (!clicks.length || (!allSteps.length && !seen.some((l) => optedOut(l.group)))) return null;
+  const click = clicks.at(-1)!;
+  const clickLoad = [...seen].reverse().find((l) => (l.group.page?.t ?? Infinity) <= click.t) ?? null;
+  const next = seen.find((l) => (l.group.page?.t ?? 0) > click.t) ?? null;
+  const pageEnd = next?.group.page?.t ?? Infinity;
+  const toldOnPage = allSteps.find((x) => x.accepted === true && x.t >= click.t - CONSENT_GRACE_MS && x.t < pageEnd) ?? null;
+  const rel = clickLoad ? clockOf(clickLoad.group).rel : null;
+  const path = (g: PageGroup | undefined) => {
+    try {
+      return new URL(g?.page?.url ?? '').pathname;
+    } catch {
+      return 'the page';
+    }
+  };
+  const cmp = cmpOf(click);
+  const what = `You clicked “${clickLabel(click)}” in the ${cmp ? `${cmp} ` : ''}consent banner${rel ? ` at ${formatMs(rel(click.t))} on ${path(clickLoad!.group)}` : ''}`;
+  if (toldOnPage) {
+    const how = toldOnPage.how === 'dyo' ? 'through DYO.ActiveConsent.updateConsentAcceptedStatus' : 'DY.userActiveConsent turned accepted: true';
+    return check('consent.accept', LABEL, 'ok', `${what}; ${how} ${Math.max(0, Math.round(toldOnPage.t - click.t)).toLocaleString('en-GB')} ms later.`);
+  }
+  // What the page said instead, after the click.
+  const after = allSteps.filter((x) => x.t >= click.t).at(-1) ?? allSteps.filter((x) => x.t < click.t).at(-1) ?? null;
+  const stayed = !after ? 'DY.userActiveConsent was never set' : after.accepted === false ? 'DY.userActiveConsent stayed accepted: false' : `DY.userActiveConsent stayed ${short(after.value)}, with no accepted: true`;
+  const notCalled = 'and DYO.ActiveConsent wasn’t told either';
+  const FIX = `In the ${cmp ? `${cmp} ` : 'consent tool’s '}accept callback, set DY.userActiveConsent = { accepted: true }; on every later page, set it from the stored choice above the DY scripts`;
+  const later = seen.filter((l) => (l.group.page?.t ?? 0) > click.t && (scriptRanAt(l.group, 'api_static.js') !== null || dyNoConsent(l.group) !== null));
+  if (!later.length) {
+    if (now - click.t < ACCEPT_WAIT_MS) return check('consent.accept', LABEL, 'unknown', `${what}. Waiting up to 10 s for DY to be told.`);
+    return check('consent.accept', LABEL, 'differs', `${what}, but DY wasn’t told on that page: ${stayed}, ${notCalled}. Load another page to see whether it starts with the stored choice.`, FIX);
+  }
+  const told = (l: Load) => dyNoConsent(l.group) === false || consentSteps(l.group).some((x) => x.accepted === true);
+  const first = later.find(told);
+  if (first) {
+    const n = later.indexOf(first);
+    return check('consent.accept', LABEL, 'differs',
+      `${what}, but DY wasn’t told on that page: ${stayed}, ${notCalled}. DY was told ${n === 0 ? 'only on the next page load' : `only ${n + 1} page loads later`}, so it counted nothing in between.`,
+      'In the consent tool’s accept callback, set DY.userActiveConsent = { accepted: true } at once, as DY’s docs ask whenever consent changes');
+  }
+  const out = later.filter((l) => optedOut(l.group)).length;
+  const views = later.reduce((n, l) => n + pageViews(l.group).length, 0);
+  const evidence = out
+    ? ` On ${out === later.length ? (later.length === 1 ? 'the page load' : `all ${later.length} page loads`) : `${out} of ${later.length} page loads`} after, DY’s own request still said noConsent=true, so DY kept the visitor opted out${!hasDyid && !views ? ': no _dyid, no page views' : !views ? ': no page views' : ''}.`
+    : ` On the ${later.length === 1 ? 'page load' : `${later.length} page loads`} after, accepted never turned true.`;
+  return check('consent.accept', LABEL, 'differs', `${what}, but DY was never told: ${stayed}, ${notCalled}.${evidence}`, FIX);
 }

@@ -78,7 +78,7 @@ const HIGH = new Set([
   // Numbers sent as text, a Purchase without its ID or fired twice, an identify event without a CUID.
   'purchase.once', 'event.twice', 'event.value', 'event.quantity', 'event.itemPrice', 'event.uniqueTransactionId', 'event.cuid',
   'identity.present', 'identity.match', 'identity.server', 'identity.expiry', 'identity.scope', 'identity.secure', 'identity.opt-out',
-  'consent.value', 'consent.timing',
+  'consent.value', 'consent.timing', 'consent.accept',
   'api.ids-sent', 'api.first-cookies', 'api.first-alone', 'api.one-device', 'api.ids-match', 'api.engagement-ids', 'api.clicks', 'api.decisions', 'api.failed',
   'errors.console', 'errors.failed',
 ]);
