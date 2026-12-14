@@ -194,6 +194,19 @@ export function contextSummary(log: LogEntry[], now = Infinity): ContextSummary 
       : { label: 'URL changes', status: 'ok', text: `The context followed ${routes.length === 1 ? 'the one' : `all ${routes.length}`}` });
   }
 
+  // Language: any lng works if it matches the product feed, so this is a note, never a verdict.
+  // A change between pages is worth a look (a second feed, or a page sending the wrong one).
+  const withCtx = done.filter((p) => p.ctx);
+  const lngs = withCtx.map((p) => p.ctx?.lng).filter((x): x is string => typeof x === 'string' && !!x.trim());
+  if (lngs.length) {
+    const counts = new Map<string, number>();
+    for (const l of lngs) counts.set(l, (counts.get(l) ?? 0) + 1);
+    const ranked = [...counts].sort((a, b) => b[1] - a[1]);
+    facts.push(ranked.length > 1
+      ? { label: 'Language', status: 'unknown', text: `lng changed between pages: ${ranked.slice(0, 4).map(([l, n]) => `${l} on ${plural(n, 'page')}`).join(', ')}${ranked.length > 4 ? ` and ${ranked.length - 4} more` : ''}. Check each matches its product feed` }
+      : { label: 'Language', status: 'na', text: `lng ${ranked[0][0]} on ${lngs.length === withCtx.length ? (lngs.length === 1 ? 'the one page' : 'every page') : `${lngs.length} of ${withCtx.length} pages`}` });
+  }
+
   return {
     status: !done.length ? 'none' : issues.some((i) => i.status === 'differs') ? 'differs' : good === seen.length && seen.length ? 'ok' : 'unknown',
     headline,
