@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { consentStory, cookieEvents, currentCookies, identityReport, type IdentityReport } from '../src/checks/identity.ts';
+import { consentStory, cookieEvents, currentCookies, identityReport, noDyidText, visitorDyidAt, type IdentityReport } from '../src/checks/identity.ts';
 import { groupByPage, type LogEntry } from '../src/shared/log.ts';
 import { DYID, DYN, SITE, STAT, T0, YEAR_S, cookie, cookieChange, load, note, scriptWrites, serverSets, snapshot } from './fixtures.ts';
 
@@ -411,4 +411,44 @@ test('a cookie read that came back empty while the site had DY cookies is left o
   assert.equal(none.dyidServer, null);
   // A read that sees them again ends it.
   assert.equal(identityReport([...log, snapshot(LOAD2 + 4600, [cookie('_dyid', DYID), cookie('_dyid_server', DYID)])]).cookiesUnread, false);
+});
+
+// ---- The visitor's _dyid for DY's API logs (Oscar, 2026-12-14) --------------------------------
+
+test('the dyid to filter DY’s logs by is the _dyid cookie, even when no API call sent one', () => {
+  const v = visitorDyidAt(journey(), LOAD2 + 5 * S);
+  assert.equal(v.dyid, DYID);
+  assert.equal(v.unread, false);
+});
+
+test('a _dyid set after the click is still the one to filter by', () => {
+  const log: LogEntry[] = [...load({ consentValue: { accepted: false } }), snapshot(T0 + 1, []), cookieChange(T0 + 9 * S, '_dyid', 'later', YEAR_S)];
+  assert.equal(visitorDyidAt(log, T0 + 2 * S).dyid, 'later');
+});
+
+test('a read from another cookie store doesn’t give an old visit’s _dyid', () => {
+  const log: LogEntry[] = [...load(), cookieChange(T0 + 50, '_dyid', 'new', YEAR_S), snapshot(T0 + 2 * S, [cookie('_dyid', 'old')])];
+  assert.equal(visitorDyidAt(log, T0 + 3 * S).dyid, 'new');
+});
+
+test('no _dyid is expected only with Active Cookie Consent on and no consent', () => {
+  const noCookies = (consent: boolean | null, acc: boolean | null): LogEntry[] => [
+    ...load({ consentValue: consent === null ? undefined : { accepted: consent }, consentAt: consent === null ? null : undefined }),
+    snapshot(T0 + 1, [cookie('_dy_soct', 'x')]),
+    ...(acc === null ? [] : [note(T0 + 600, 'objects', { hasDY: true, hasDYO: true, dyKeys: [], globals: [], activeConsent: acc })]),
+  ];
+  const at = (consent: boolean | null, acc: boolean | null) => noDyidText(visitorDyidAt(noCookies(consent, acc), T0 + S)).status;
+  assert.equal(at(false, true), 'na');
+  assert.equal(at(null, true), 'na');
+  assert.equal(at(true, true), 'differs');
+  assert.equal(at(false, false), 'differs');
+  assert.equal(at(null, null), 'differs');
+  assert.equal(at(false, null), 'unknown');
+  assert.match(noDyidText(visitorDyidAt(noCookies(true, true), T0 + S)).text, /though the visitor consented/);
+});
+
+test('no cookie read at all says so rather than flagging the site', () => {
+  const v = visitorDyidAt(load(), T0 + S);
+  assert.equal(v.dyid, null);
+  assert.equal(noDyidText(v).status, 'unknown');
 });

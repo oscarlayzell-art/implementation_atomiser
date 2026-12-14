@@ -766,7 +766,7 @@ The `dsi-` CSS classes come from the design system, named before the tool was.
 
 ### The atomise animation
 
-From 0.7.13 the logo moves while the panel waits. `src/panel/atomise.ts` draws it on one canvas
+From 0.7.17 the logo moves while the panel waits. `src/panel/atomise.ts` draws it on one canvas
 with its own projection (no library, no image), from the logo's own measurements and the panel's
 colours, and `Atomise` in `parts.tsx` runs it. There are three loops:
 
