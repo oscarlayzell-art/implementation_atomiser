@@ -7,6 +7,7 @@
 import { createContext } from 'preact';
 import { useContext, useMemo, useState } from 'preact/hooks';
 import { apiPages, apiReport, campaignKind, CLICK_WINDOW_MS, idTail, returnedText, SESSION_BY_SCRIPT, type ApiCall, type ApiLoad, type ApiPageView, type ApiReport, type CookieRow, type DyClick, type IdRow, type ServerChoice } from '../checks/api.ts';
+import { noDyidText, visitorDyidAt, type VisitorDyid } from '../checks/identity.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
 import type { Choice } from '../shared/api.ts';
 import { apiLogsUrl } from '../shared/dy.ts';
@@ -45,13 +46,15 @@ interface Live {
   site: string;
   /** The visitor's dyid as the calls sent it at a moment, in full (Copy gives it whole, even when masked). */
   dyidAt: (t: number) => string | null;
+  /** The visitor's _dyid cookie at a moment, for filtering DY's API logs. */
+  visitorAt: (t: number) => VisitorDyid;
   marks: Record<string, LogMark>;
   setMark: (key: string, v: LogMark | null) => void;
   /** The campaign a click landed on, by its name. */
   campaignOf: (c: DyClick) => string | null;
 }
 
-const LiveContext = createContext<Live>({ tabId: null, now: 0, placed: [], site: '', dyidAt: () => null, marks: {}, setMark: () => undefined, campaignOf: () => null });
+const LiveContext = createContext<Live>({ tabId: null, now: 0, placed: [], site: '', dyidAt: () => null, visitorAt: () => ({ dyid: null, activeConsent: null, accepted: null, unread: true }), marks: {}, setMark: () => undefined, campaignOf: () => null });
 
 /** A click's mark is kept by site, the visitor's dyid and the click's time. */
 const markKey = (live: Live, c: DyClick) => logMarkKey(live.site, live.dyidAt(c.t), c.t);
@@ -92,6 +95,7 @@ export function ApiPage({ log, report, onNavigate, tabId, now }: { log: LogEntry
     site: host ? siteOf(host) : '',
     // The dyid of the last call before that moment, else of the first after it.
     dyidAt: (t) => dyidAt(r.calls, t),
+    visitorAt: (t) => visitorDyidAt(log, t),
     marks,
     setMark,
     campaignOf: (c) => {
@@ -961,13 +965,25 @@ function PlacedLine({ call, choice, many }: { call: ApiCall; choice: Choice; man
   );
 }
 
+function NoDyid({ v }: { v: VisitorDyid }) {
+  const { status, text } = noDyidText(v);
+  return (
+    <span class={`api-nodyid api-nodyid--${status}`}>
+      <StatusIcon status={status} size={11} /> {text}
+    </span>
+  );
+}
+
 /** A click no Engagement call reported from the browser: how to check DY's API logs, then mark it. */
 function CheckInDy({ click: c }: { click: DyClick }) {
   const live = useContext(LiveContext);
   const base = useContext(NoteBase);
   const campaign = live.campaignOf(c);
   const mask = useMask();
-  const dyid = live.dyidAt(c.t);
+  // The dyid to filter by is the visitor's _dyid cookie (Oscar, 2026-12-14), not what API calls sent:
+  // a site that calls Choose from its server sends none from the browser.
+  const visitor = live.visitorAt(c.t);
+  const dyid = visitor.dyid;
   // Shown short (masked when the panel masks IDs); Copy always gives the whole dyid, for DY's filter.
   const short = dyid ? (mask.on ? mask.id(dyid) : dyid.length > 14 ? `${dyid.slice(0, 7)}…${dyid.slice(-5)}` : dyid) : null;
   const key = markKey(live, c);
@@ -985,14 +1001,14 @@ function CheckInDy({ click: c }: { click: DyClick }) {
           )}
         </li>
         <li>
-          <span>Filter by this visitor’s dyid </span>
           {short ? (
             <>
-              <span class="dsi-mono api-dyid">{short}</span>
-              <CopyButton text={() => dyid ?? ''} label="Copy" title="Copy the full dyid" class="copy-btn api-copy-dyid" />
+              <span>Filter by this visitor’s _dyid </span>
+              <span class="dsi-mono api-dyid" title="The _dyid cookie in this tab">{short}</span>
+              <CopyButton text={() => dyid ?? ''} label="Copy" title="Copy the full _dyid" class="copy-btn api-copy-dyid" />
             </>
           ) : (
-            <span class="muted-2">(no dyid sent yet)</span>
+            <NoDyid v={visitor} />
           )}
         </li>
         <li>

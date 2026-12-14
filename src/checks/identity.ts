@@ -809,3 +809,59 @@ function pathOf(url: string): string {
     return url;
   }
 }
+
+/** The visitor's _dyid at a moment, for filtering DY's logs, and what explains it missing. */
+export interface VisitorDyid {
+  /** The _dyid cookie's value from the tab's own cookie store: at that moment, else the first set after it. */
+  dyid: string | null;
+  /** The section has Active Cookie Consent on (DYO.sectionFeatures.ACTIVE_CONSENT); null when not read. */
+  activeConsent: boolean | null;
+  /** DY.userActiveConsent's accepted at that moment; null when the page hadn't set it. */
+  accepted: boolean | null;
+  /** The tool has no read of the site's cookies it can trust: none at all, or Chrome's newest came back empty. */
+  unread: boolean;
+}
+
+/**
+ * The visitor's _dyid at a moment, from the cookies (Oscar, 2026-12-14: the dyid to filter DY's logs
+ * by is the _dyid cookie, not what API calls sent). The cookies are the tab's own store, so an
+ * incognito tab reads its own; a read from another store is left out (blindCookieReads). No _dyid is
+ * expected only when Active Cookie Consent is on and the visitor hasn't consented.
+ */
+export function visitorDyidAt(log: LogEntry[], t: number): VisitorDyid {
+  const before = log.filter((e) => e.t <= t);
+  let dyid = pick(currentCookies(before), '_dyid')?.value ?? null;
+  if (!dyid) {
+    // Set after the moment (consent given later, say): the first value it took.
+    const blind = blindCookieReads(log);
+    const later = [...log]
+      .filter((e) => e.t > t)
+      .sort((a, b) => a.t - b.t)
+      .find((e) => (e.k === 'cookie-change' && !e.removed && e.cookie.name === '_dyid') || (e.k === 'cookies' && !blind.has(e.t) && e.cookies.some((c) => c.name === '_dyid')));
+    dyid = later?.k === 'cookie-change' ? later.cookie.value : later?.k === 'cookies' ? pick(later.cookies, '_dyid')?.value ?? null : null;
+  }
+  const flags = log
+    .filter((e): e is NoteEntry => e.k === 'note' && (e.kind === 'objects' || e.kind === 'load'))
+    .map((n) => dataOf(n.data).activeConsent)
+    .filter((x): x is boolean => typeof x === 'boolean');
+  const consent = before.filter(isConsentNote).sort((a, b) => a.t - b.t).at(-1);
+  const read = log.some((e) => e.k === 'cookies' || e.k === 'cookie-change');
+  return {
+    dyid: dyid || null,
+    // A section setting: any page that read it on says it's on.
+    activeConsent: flags.length ? flags.includes(true) : null,
+    accepted: consent ? accepted(dataOf(consent.data).value) : null,
+    unread: !read || cookiesUnread(log),
+  };
+}
+
+/** Why the visitor has no _dyid to filter by. Expected only with Active Cookie Consent on and no consent. */
+export function noDyidText(v: VisitorDyid): { status: 'unknown' | 'na' | 'differs'; text: string } {
+  if (v.unread) return { status: 'unknown', text: 'The tool couldn’t read this site’s cookies, so it has no _dyid to filter by. Reload the page, then look again.' };
+  if (v.accepted !== true && v.activeConsent === true)
+    return { status: 'na', text: 'No _dyid: expected, as Active Cookie Consent is on and the visitor hasn’t consented. Look by the time instead.' };
+  if (v.accepted === false && v.activeConsent === null)
+    return { status: 'unknown', text: 'No _dyid. The visitor hasn’t consented, which explains it only if Active Cookie Consent is on (DYO.sectionFeatures.ACTIVE_CONSENT wasn’t read).' };
+  const why = v.activeConsent === false ? 'Active Cookie Consent is off' : v.accepted === true ? 'the visitor consented' : 'nothing says the visitor withheld consent';
+  return { status: 'differs', text: `No _dyid cookie, though ${why}: DY’s script sets _dyid on the first page view, so DY can’t tie this visitor’s calls together. Check DY’s script ran and nothing removes the cookie.` };
+}

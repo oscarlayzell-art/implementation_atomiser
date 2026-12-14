@@ -895,6 +895,9 @@ a.fact-link:hover { border-color: var(--accent); }
 .api-steps .dsi-mono { color: var(--ink); font-size: 11px; }
 .api-dyid { margin-right: 6px; }
 .api-copy-dyid { vertical-align: middle; padding: 1px 7px; }
+.api-nodyid { color: var(--ink-3); }
+.api-nodyid svg { vertical-align: -1px; }
+.api-nodyid--differs { color: #ffc27a; }
 .api-mark { display: flex; flex-wrap: wrap; gap: 6px; }
 .api-mark .btn { min-height: 30px; flex: 1 1 130px; }
 .api-mark-found { color: var(--ok); border-color: rgba(91, 214, 138, 0.35); }

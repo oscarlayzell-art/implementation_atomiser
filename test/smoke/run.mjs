@@ -721,8 +721,9 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(/Waiting for a CLICK or SLOT_CLICK · \d+ s of 10/.test(waitingText) || waitingText.includes('no engagement'), `API calls: the click waits for its engagement (${waitingText.replace(/\s+/g, ' ').slice(0, 160)})`);
   await panel.locator('.api-card--check').first().waitFor({ timeout: 15000 });
   const clicksCard = await clickCard.innerText();
-  check(clicksCard.includes('No CLICK or SLOT_CLICK left the browser: the customer\u2019s server may report it') && /Check it in DY[\s\S]*DY\u2019s API logs for section 8765432[\s\S]*Filter by this visitor\u2019s dyid[\s\S]*Look for a CLICK or SLOT_CLICK at about \d\d:\d\d:\d\d/i.test(clicksCard),
+  check(clicksCard.includes('No CLICK or SLOT_CLICK left the browser: the customer\u2019s server may report it') && /Check it in DY[\s\S]*DY\u2019s API logs for section 8765432[\s\S]*Filter by this visitor\u2019s _dyid \S+[\s\S]*Look for a CLICK or SLOT_CLICK at about \d\d:\d\d:\d\d/i.test(clicksCard),
     `API calls: the click on a recommendation, with no Engagement from the browser, and how to check DY's logs (${clicksCard.replace(/\s+/g, ' ').slice(0, 300)})`);
+  check((await clickCard.locator('.api-copy-dyid').count()) === 1 && !(await clickCard.locator('.api-nodyid').count()), 'API calls: the steps give the _dyid cookie with a Copy button');
   check((await panel.locator('.api-visit .site-title').innerText()) === '1 click to check in DY\u2019s API logs', `API calls: the visit card asks for the check (${await panel.locator('.api-visit .site-title').innerText()})`);
   await shots('api-noeng');
   await clickCard.locator('.api-mark-missing').click();
