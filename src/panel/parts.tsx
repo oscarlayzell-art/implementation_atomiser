@@ -9,6 +9,7 @@ import { ticketMarkdown } from '../checks/share.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
 import type { FileSummary } from '../shared/har.ts';
 import type { VisitMeta } from '../shared/visits.ts';
+import type { ReportPack } from '../checks/report-pack.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
 
@@ -52,6 +53,8 @@ export interface OpenedFile {
   log: LogEntry[];
   /** An earlier visit the Atomiser kept, opened from Home, rather than a file. */
   visit?: VisitMeta;
+  /** A report pack ("Spot something wrong", 0.8): its log is the file, and this is what was reported. */
+  report?: ReportPack;
 }
 
 /** The file open in the panel, or null while it follows the tab. */
@@ -296,14 +299,39 @@ export function Capsule({ kind, children }: { kind: LedKind; children: Component
   );
 }
 
+/**
+ * What a row is, for "Spot something wrong" (0.8): in pick mode, clicking an element with these
+ * attributes reports it. Raw text, as the report's log is unmasked anyway; nothing here is drawn.
+ */
+export function reportAttrs(t: {
+  kind: 'check' | 'step' | 'fix' | 'tile';
+  id: string;
+  label: string;
+  status?: string | null;
+  detail?: string | null;
+  fix?: string | null;
+  load?: { url: string; t: number } | null;
+}): Record<string, string> {
+  const a: Record<string, string> = { 'data-report-id': t.id, 'data-report-kind': t.kind, 'data-report-label': t.label };
+  if (t.status) a['data-report-status'] = t.status;
+  if (t.detail) a['data-report-detail'] = t.detail;
+  if (t.fix) a['data-report-fix'] = t.fix;
+  if (t.load) {
+    a['data-report-url'] = t.load.url;
+    a['data-report-t'] = String(t.load.t);
+  }
+  return a;
+}
+
 /** Findings worth a note for the customer: what differs, and what can't be confirmed from the browser. */
 const copyable = (c: Check) => c.status === 'differs' || c.status === 'unknown';
 
 /** One check: its label with an icon; the detail, next step and Copy note open beneath. Differs opens by itself. */
 export function CheckRow({ c, label, evidence }: { c: Check; label?: ComponentChildren; evidence?: Evidence | null }) {
   const mask = useMask();
+  const base = useContext(NoteBase);
   return (
-    <li class={`check check--${c.status}`}>
+    <li class={`check check--${c.status}`} {...reportAttrs({ kind: 'check', id: c.id, label: c.label, status: c.status, detail: c.detail, fix: c.fix, load: evidence ?? base.evidence ?? base.page })}>
       <details open={c.status === 'differs'}>
         <summary>
           <StatusIcon status={c.status} />
@@ -329,8 +357,9 @@ export function CheckRow({ c, label, evidence }: { c: Check; label?: ComponentCh
 /** The result cell of a check table: icon and detail, with the next step and Copy note under it. */
 export function CheckResult({ c, evidence }: { c: Check; evidence?: Evidence | null }) {
   const mask = useMask();
+  const base = useContext(NoteBase);
   return (
-    <div class={`result result--${c.status}`}>
+    <div class={`result result--${c.status}`} {...reportAttrs({ kind: 'check', id: c.id, label: c.label, status: c.status, detail: c.detail, fix: c.fix, load: evidence ?? base.evidence ?? base.page })}>
       <span class="result-line">
         <StatusIcon status={c.status} />
         <span>{mask.text(c.detail)}</span>

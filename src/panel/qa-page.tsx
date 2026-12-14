@@ -14,7 +14,7 @@ import {
 } from '../checks/qa-runs.ts';
 import { loginKey, type TestLogin } from '../shared/recheck.ts';
 import type { LoginResult, ToBridge } from '../shared/messages.ts';
-import { Capsule, CheckRow, CopyButton, PageHeader, ReplayIcon, ShareContext, StatusIcon, useFile, useMask, useStored } from './parts.tsx';
+import { Capsule, CheckRow, CopyButton, PageHeader, ReplayIcon, reportAttrs, ShareContext, StatusIcon, useFile, useMask, useStored } from './parts.tsx';
 import { stepTitle, type PlanStep } from '../checks/recording.ts';
 import { pathText, type StepKind } from '../shared/recheck.ts';
 import type { RunControl } from '../shared/messages.ts';
@@ -132,7 +132,7 @@ function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaSta
   // The test login stays in view on the Login step until the step passes.
   const login = s.id === 'login' && !!site && s.status !== 'ok' && s.status !== 'na';
   return (
-    <li class={`qa-step qa-step--${s.status}`}>
+    <li class={`qa-step qa-step--${s.status}`} {...reportAttrs({ kind: 'step', id: `qa.${s.id}`, label: s.title, status: s.status, detail: s.text, load: s.page })}>
       <button type="button" class="qa-step-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <StepIcon status={s.status} />
         <span class="qa-step-body">
@@ -176,7 +176,7 @@ function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaSta
 function SavedStep({ s, was }: { s: QaRunStep; was?: QaStatus }) {
   const mask = useMask();
   return (
-    <li class={`qa-step qa-step--${s.status}`}>
+    <li class={`qa-step qa-step--${s.status}`} {...reportAttrs({ kind: 'step', id: `qa.${s.id}`, label: s.title, status: s.status, detail: s.text })}>
       <div class="qa-step-head qa-step-head--still">
         <StepIcon status={s.status} />
         <span class="qa-step-body">
@@ -214,10 +214,11 @@ function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: stri
   const set = (e: TriageEntry) => onTriage?.(row.key, e);
   const who = f.business.who.replace(/^Fixed by your /, '');
   const meta = [PAGE_WORD[f.page] ?? f.page, who.charAt(0).toUpperCase() + who.slice(1), row.retest === 'untested' ? null : f.business.seen].filter(Boolean).join(' · ');
+  const report = reportAttrs({ kind: 'fix', id: `fix.${row.key}`, label: f.business.title, status: `fix-${row.state}`, detail: [meta, row.how].filter(Boolean).join('. ') });
   if (row.state === 'done') {
     const retest = row.done?.by === 'retest' || row.retest === 'fixed';
     return (
-      <li class="fix-row fix-row--done">
+      <li class="fix-row fix-row--done" {...report}>
         <div class="fix-row-head">
           <StatusIcon status="ok" size={14} />
           <span class="fix-row-body">
@@ -237,7 +238,7 @@ function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: stri
   }
   if (row.state === 'excluded') {
     return (
-      <li class="fix-row fix-row--out">
+      <li class="fix-row fix-row--out" {...report}>
         <div class="fix-row-head">
           <span class="fix-row-n" aria-hidden="true">–</span>
           <span class="fix-row-body">
@@ -257,7 +258,7 @@ function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: stri
     );
   }
   return (
-    <li class="fix-row">
+    <li class="fix-row" {...report}>
       <div class="fix-row-head">
         <span class="fix-row-n" aria-hidden="true">{n}</span>
         <span class="fix-row-body">

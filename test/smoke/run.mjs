@@ -5,7 +5,7 @@
 // PLAYWRIGHT_DIR: folder holding the playwright package (default: global npm folder).
 // CHROME_PATH: the Chrome binary (default /usr/bin/google-chrome).
 
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -307,8 +307,8 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
 
   // Watching: the rail, and the panel opens on the dashboard of the page in view.
   const rail = await panel.locator('nav.rail').innerText().catch(() => '');
-  check(/Home[\s\S]*QA[\s\S]*Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Errors[\s\S]*Log[\s\S]*Open\s*$/.test(rail) && !rail.includes('Re-check') && (await panel.locator('.live-dot').count()) === 1,
-    'rail shows Home, QA, Setup, Context, Events, API, Experiences, Identity, Errors, Log and Open (no Re-check since 0.7.8), with the live dot');
+  check(/Home[\s\S]*QA[\s\S]*Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Errors[\s\S]*Log[\s\S]*Open\s*Wrong\?\s*$/.test(rail) && !rail.includes('Re-check') && (await panel.locator('.live-dot').count()) === 1,
+    'rail shows Home, QA, Setup, Context, Events, API, Experiences, Identity, Errors, Log, Open and Wrong? (no Re-check since 0.7.8), with the live dot');
   let text = await panel.locator('main').innerText();
   const head = (await panel.locator('.dash-head').innerText()).replace(/\s+/g, ' ');
   check((await panel.locator('main h1').innerText()) === 'localhost' && head.includes('/product/socks') && head.includes('section 8765432') && head.includes('data centre US') && head.includes('setup script + API · script first'),
@@ -866,6 +866,41 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(noForm.startsWith('No sign-in form showing on this page') && typed[0] === 'qa-tester@example.com' && typed[1] === 'Smoke-Pass-77' && !typed[2] && filled === 'Filled. Now click the site\u2019s own sign-in button.',
     `QA Login: Fill types the test login into the page's form and leaves the sending to you (${noForm} | ${typed.join(', ')} | ${filled})`);
   await shots('qa-login');
+  // Spot something wrong, live, with the test login on screen: the pack never carries it. The
+  // whole flow is in test/smoke/report.mjs; this checks what only a live panel has.
+  await loginStep.getByRole('button', { name: 'Show' }).click();
+  check((await loginStep.innerText()).includes('Smoke-Pass-77'), 'QA Login: Show puts the password on screen');
+  await panel.locator('nav.rail .rail-wrong').click();
+  await panel.locator('.pick-bar').waitFor({ timeout: 15000 });
+  await loginStep.locator('.qa-step-head').click();
+  await panel.locator('section.report[aria-label="Spot something wrong"]').waitFor({ timeout: 5000 });
+  const liveForm = (await panel.locator('section.report').innerText()).replace(/\s+/g, ' ');
+  const siteTick = panel.locator('section.report label', { hasText: 'Picture of the site’s page' }).locator('input');
+  const qaTick = panel.locator('section.report label', { hasText: 'Go-live QA run' }).locator('input');
+  check(liveForm.includes('Login or signup') && (await qaTick.count()) === 1 && (await qaTick.isChecked()) && (await siteTick.count()) === 1 && !(await siteTick.isChecked()),
+    `Wrong? live: the QA step picked, the QA run in the pack, the site picture offered but off (${liveForm.slice(0, 80)})`);
+  await panel.locator('section.report textarea').fill('Smoke: the login step should pass');
+  await panel.locator('section.report label', { hasText: 'Picture of the site’s page' }).click();
+  check(await siteTick.isChecked(), 'Wrong? live: the site picture ticks on');
+  const liveDownload = panel.waitForEvent('download');
+  await panel.getByRole('button', { name: 'Download pack' }).click();
+  const livePack = join(out, 'report-live.zip');
+  await (await liveDownload).saveAs(livePack);
+  await panel.locator('section.report[aria-label="Pack saved"]').waitFor({ timeout: 10000 });
+  const liveDone = (await panel.locator('section.report').innerText()).replace(/\s+/g, ' ');
+  const zipText = (code) => execFileSync('python3', ['-I', '-c', `import sys,zipfile,json\nz=zipfile.ZipFile(sys.argv[1])\n${code}`, livePack]).toString();
+  const liveNames = JSON.parse(zipText('print(json.dumps(z.namelist()))'));
+  const leaks = JSON.parse(zipText('print(json.dumps([n for n in z.namelist() if any(w in z.read(n) for w in (b"Smoke-Pass-77", b"qa-tester@example.com"))]))'));
+  const liveChecks = JSON.parse(zipText('sys.stdout.write(z.read("checks.json").decode())'));
+  const siteSaved = liveNames.includes('site.png');
+  check(siteSaved || liveDone.includes('Chrome didn’t allow a picture of the site’s page'), `Wrong? live: the site picture saved, or the done card says Chrome refused it (${liveNames.join(', ')})`);
+  check(leaks.length === 0, `Wrong? live: the test login is in none of the pack’s files${leaks.length ? ` (found in ${leaks.join(', ')})` : ''}`);
+  check(liveChecks.where.source.kind === 'tab' && liveChecks.where.panelPage === 'qa' && liveChecks.target.kind === 'step' && liveChecks.qa?.steps?.length > 0 && liveChecks.where.url?.startsWith('http://localhost'),
+    `Wrong? live: from the tab, on QA, with the QA run (${liveChecks.target.id}, ${liveChecks.qa?.steps?.length} steps)`);
+  await panel.getByRole('button', { name: 'Back to Go-live QA' }).click();
+  await wait(200);
+  check((await loginStep.innerText()).includes('Smoke-Pass-77') && (await panel.locator('section.report').count()) === 0, 'Wrong? live: back on QA as it was');
+  await loginStep.getByRole('button', { name: 'Hide' }).click();
   await shop.evaluate(() => document.querySelector('#smoke-login')?.remove());
   await loginStep.locator('.qa-step-head').click();
   await loginStep.getByRole('button', { name: 'Skip: doesn\u2019t apply to this site' }).click();
@@ -1104,7 +1139,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.locator('input[type=file]').setInputFiles(savedLog);
   await panel.locator('.file-banner').waitFor({ timeout: 10000 });
   const fileRail = await panel.locator('nav.rail').innerText();
-  check(/Log\s+Open\s*$/.test(fileRail) && (await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0 && (await panel.locator('.file-pill').innerText()).trim() === 'Log',
+  check(/Log\s+Open\s+Wrong\?\s*$/.test(fileRail) && (await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0 && (await panel.locator('.file-pill').innerText()).trim() === 'Log',
     'Open: a saved log replaces the live view, marked Log');
   check((await panel.locator('.file-banner').innerText()).includes('saved-log.json'), 'Open: the banner names the file');
   await panel.locator('.file-banner').getByRole('button', { name: 'Close' }).click();

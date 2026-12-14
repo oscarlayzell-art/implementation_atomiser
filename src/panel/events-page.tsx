@@ -4,7 +4,8 @@
 import { useMemo, useState } from 'preact/hooks';
 import { eventsReport, isCustom, shows, type EventFilter, type EventGroup, type EventRow, type EventsReport, type EventStatus, type PropRow } from '../checks/events.ts';
 import type { LogEntry } from '../shared/log.ts';
-import { CheckRow, CopyNote, PageHeader, StatusIcon, useFile, useMask, useRemembered } from './parts.tsx';
+import { CheckRow, CopyNote, PageHeader, reportAttrs, StatusIcon, useFile, useMask, useRemembered } from './parts.tsx';
+import { eventPropCheck, eventRowCheck } from '../checks/report-pack.ts';
 import { clock, detailText } from './view.ts';
 
 const FILTERS: Array<{ id: EventFilter; label: string }> = [
@@ -132,7 +133,7 @@ function Group({ g, rows, open, onToggle }: { g: EventGroup; rows: EventRow[]; o
       )}
       <ul class="ev-rows">
         {rows.map((row) => (
-          <Row key={row.id} row={row} open={open.has(row.id)} onToggle={() => onToggle(row.id)} />
+          <Row key={row.id} row={row} page={g.url} open={open.has(row.id)} onToggle={() => onToggle(row.id)} />
         ))}
       </ul>
     </section>
@@ -141,10 +142,13 @@ function Group({ g, rows, open, onToggle }: { g: EventGroup; rows: EventRow[]; o
 
 const STATUS_TEXT: Record<EventStatus, string> = { ok: 'as expected', differs: 'differs', custom: 'custom', unknown: 'not checked' };
 
-function Row({ row, open, onToggle }: { row: EventRow; open: boolean; onToggle: () => void }) {
+function Row({ row, page, open, onToggle }: { row: EventRow; page: string; open: boolean; onToggle: () => void }) {
   const mask = useMask();
+  const r = eventRowCheck({ name: row.label ?? row.name, status: row.status, summary: row.summary });
+  // The properties' labels, so an opened report pack can unfold this row to show the one reported.
+  const holds = row.props.flatMap((p) => (p.status ? [eventPropCheck(r.label, { key: p.key, sent: p.sent, check: p.check, status: p.status }).label] : [])).join('\n');
   return (
-    <li class="ev-row-wrap">
+    <li class="ev-row-wrap" data-report-holds={holds || undefined} {...reportAttrs({ kind: 'check', id: r.id, label: r.label, status: row.status, detail: r.detail, load: { url: page, t: row.t } })}>
       <button type="button" class="ev-row" aria-expanded={open} onClick={onToggle}>
         <time class="ev-time dsi-mono">{clock(row.t)}</time>
         <span class={`dsi-tag dsi-tag--${row.source}`}>{row.source}</span>
@@ -160,12 +164,12 @@ function Row({ row, open, onToggle }: { row: EventRow; open: boolean; onToggle: 
           <span class="ev-status-word">{STATUS_TEXT[row.status]}</span>
         </span>
       </button>
-      {open && <Detail row={row} />}
+      {open && <Detail row={row} page={page} />}
     </li>
   );
 }
 
-function Detail({ row }: { row: EventRow }) {
+function Detail({ row, page }: { row: EventRow; page: string }) {
   const [raw, setRaw] = useState(false);
   const mask = useMask();
   const evidence = { t: row.t, url: row.entry.url, what: `${row.label ?? row.name} (${row.source})` };
@@ -206,7 +210,7 @@ function Detail({ row }: { row: EventRow }) {
           </thead>
           <tbody>
             {row.props.map((p, i) => (
-              <Prop key={`${p.key}:${i}`} p={p} />
+              <Prop key={`${p.key}:${i}`} p={p} event={row.label ?? row.name} load={{ url: page, t: row.t }} />
             ))}
           </tbody>
         </table>
@@ -246,10 +250,11 @@ function Detail({ row }: { row: EventRow }) {
   );
 }
 
-function Prop({ p }: { p: PropRow }) {
+function Prop({ p, event, load }: { p: PropRow; event: string; load: { url: string; t: number } }) {
   const mask = useMask();
+  const r = p.status ? eventPropCheck(event, { key: p.key, sent: p.sent, check: p.check, status: p.status, fix: p.fix }) : null;
   return (
-    <tr class={p.sub ? 'prop--sub' : undefined}>
+    <tr class={p.sub ? 'prop--sub' : undefined} {...(r ? reportAttrs({ kind: 'check', id: r.id, label: r.label, status: r.status, detail: r.detail, fix: r.fix, load }) : {})}>
       <th scope="row" class="dsi-mono">
         {p.key}
       </th>

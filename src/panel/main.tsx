@@ -36,6 +36,9 @@ import { logMarkOf, readLogMarks } from './log-marks.ts';
 import { NewVisitor } from './new-visitor.tsx';
 import { originsOf, runner, type RunState } from './runner.ts';
 import { clearPageStorage, clearSite, siteOrigins, storeOfTab } from './reset.ts';
+import { checksOf, readPack } from '../checks/report-pack.ts';
+import { isZip, unzip } from '../shared/zip.ts';
+import { changedChecks, mainClass, nowStatus, pageLabelOf, ReportBanner, ReportLayer, useReportedMark, useReportFlow, WrongIcon, type ReportContext } from './report.tsx';
 import { SetupPage } from './setup-page.tsx';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
 import { SavedData } from './saved-data.tsx';
@@ -700,6 +703,9 @@ function Rail(props: {
   onOpen: () => void;
   masked: boolean;
   onMask: (on: boolean) => void;
+  /** Spot something wrong (0.8): pressed while a report is being made. */
+  reporting: boolean;
+  onReport: () => void;
 }) {
   const { page, unseen, qa, file } = props;
   const watching = `Watching ${props.site ?? 'this tab'}`;
@@ -754,6 +760,19 @@ function Rail(props: {
             <OpenIcon />
           </span>
           Open
+        </button>
+        <button
+          type="button"
+          class="dsi-rail-item rail-wrong"
+          aria-pressed={props.reporting}
+          title={props.reporting ? 'Stop the report' : 'Spot something wrong? Make a report pack for the Atomiser team'}
+          aria-label={props.reporting ? 'Stop the report' : 'Spot something wrong? Make a report pack'}
+          onClick={props.onReport}
+        >
+          <span class="rail-icon">
+            <WrongIcon size={18} />
+          </span>
+          Wrong?
         </button>
         <MaskButton on={props.masked} onToggle={props.onMask} class="icon-btn mask-btn rail-mask" />
       </div>
@@ -1024,12 +1043,19 @@ function useFileDrop(onFiles: (files: File[]) => void): boolean {
   return over;
 }
 
+/** A report pack opens on the page it was made on; any other file on Home. */
+function openingPage(file: OpenedFile): PageId {
+  const p = file.report?.where.panelPage as PageId | undefined;
+  return p && (PAGES.some((x) => x.id === p) || p === 'log') ? p : 'home';
+}
+
 /** Every page, read from an opened HAR or saved log instead of the tab, under a banner with Close. */
 function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => void; notice: ComponentChildren }) {
   const { file } = props;
   // A saved log was exported as stored, so its notes are aligned like the tab's. A HAR's are already on one clock.
   const log = useMemo(() => alignNotes(file.log), [file]);
-  const [page, setPage] = useState<PageId>('home');
+  // A report pack opens on the page it was made on.
+  const [page, setPage] = useState<PageId>(() => openingPage(file));
   const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
@@ -1061,7 +1087,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   );
   // The whole file is the journey, so the QA steps read it from its first entry (a visit's QA run, from its start).
   const first = useMemo(() => log.reduce((m, e) => Math.min(m, e.t), Infinity), [log]);
-  const qaSince = file.visit?.qa?.since ?? (Number.isFinite(first) ? first : 0);
+  const qaSince = file.report?.qa?.since ?? file.visit?.qa?.since ?? (Number.isFinite(first) ? first : 0);
   // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
   const logMarks = useMemo(readLogMarks, [page]);
   const qaRun = useMemo(() => qaReport(log, qaSince, skipped, logMarkOf(reports.api, logMarks)), [log, qaSince, skipped, reports, logMarks]);
@@ -1076,6 +1102,32 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   const qaShare = useCallback((): FixList => reviewOf(qaFixes(), { triage }), [qaFixes, triage]);
   // "How long ago" reads from the end of the file, not from today.
   const now = file.summary.last ?? Date.now();
+
+  // Spot something wrong (0.8), on a file too; and a report pack opened: its item outlined, then and now.
+  const flow = useReportFlow(page);
+  const reportCtx = (): ReportContext => ({
+    page,
+    pageLabel: pageLabelOf(page),
+    site,
+    url: current?.page?.url ?? groups.find((g) => g.page)?.page?.url ?? null,
+    version: VERSION,
+    logText: exported,
+    entries: file.log.length,
+    loads: groups.length,
+    reports,
+    dash,
+    qa: qaRun,
+    qaSaved: null,
+    source: { kind: file.visit ? 'visit' : file.summary.kind === 'har' ? 'har' : 'log', name: file.name, savedBy: file.summary.savedBy, incognito: file.visit ? !!file.visit.incognito : null },
+    tabId: null,
+    windowId: null,
+    triage,
+  });
+  const [markTick, setMarkTick] = useState(0);
+  useReportedMark(file.report, page, markTick);
+  const nowChecks = useMemo(() => (file.report ? checksOf(reports) : []), [file.report, reports]);
+  const changed = useMemo(() => (file.report ? changedChecks(file.report.checks, nowChecks) : []), [file.report, nowChecks]);
+  const nowReported = useMemo(() => (file.report ? nowStatus(file.report, nowChecks, qaRun) : null), [file.report, nowChecks, qaRun]);
 
   useEffect(() => {
     if (!isFindingPage(page)) return;
@@ -1136,10 +1188,27 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         onOpen={props.onOpen}
         masked={masked}
         onMask={setMasked}
+        reporting={!!flow.stage}
+        onReport={() => (flow.stage ? flow.cancel() : void flow.start())}
       />
-      <main class="main">
+      <main class={mainClass(flow)}>
+        <ReportLayer flow={flow} ctx={reportCtx} page={page} />
         {props.notice}
-        <FileBanner file={file} onClose={props.onClose} />
+        {file.report ? (
+          <ReportBanner
+            pack={file.report}
+            version={VERSION}
+            now={nowReported}
+            changed={changed}
+            onClose={props.onClose}
+            onShow={() => {
+              setPage(openingPage(file));
+              setMarkTick((n) => n + 1);
+            }}
+          />
+        ) : (
+          <FileBanner file={file} onClose={props.onClose} />
+        )}
         {page === 'home' && (
           <DashboardPage d={dash} site={site} now={now} masked={masked} onMask={setMasked} onNavigate={setPage} qa={{ done: qaRun.done, total: qaRun.total }} share={share} />
         )}
@@ -1333,6 +1402,27 @@ function App() {
     return kept ? (): ValidationTicket => kept : null;
   }, [qaLog, qaRun, savedRun]);
 
+  // Spot something wrong (0.8): Wrong? in the rail, then the pick, the form and the pack.
+  const flow = useReportFlow(page);
+  const reportCtx = (): ReportContext => ({
+    page,
+    pageLabel: pageLabelOf(page),
+    site,
+    url: tab?.url ?? null,
+    version: VERSION,
+    logText: () => exportText(VERSION, tab?.url ?? null, raw),
+    entries: raw.length,
+    loads: groups.length,
+    reports,
+    dash,
+    qa: qaRun,
+    qaSaved: page === 'qa' && !qa ? savedRun : null,
+    source: { kind: 'tab', incognito: null },
+    tabId: tab?.tabId ?? null,
+    windowId,
+    triage,
+  });
+
   /** End the journey: the run is kept for the site, and stays on screen. */
   async function endRun(): Promise<void> {
     if (!qa || !qaRun || !qaLog || !site) {
@@ -1435,9 +1525,26 @@ function App() {
     }
     setReading({ name: f.name, bytes: f.size });
     try {
-      const text = await f.text();
+      const bytes = new Uint8Array(await f.arrayBuffer());
       // Let the reading card show before the file is parsed, which holds the panel up for a moment.
       await new Promise((r) => setTimeout(r, 30));
+      // A report pack (0.8): its log opens, with what was reported.
+      if (isZip(bytes)) {
+        const files = await unzip(bytes).catch(() => null);
+        const dec = new TextDecoder();
+        const checks = files?.get('checks.json');
+        const logFile = files?.get('log.json');
+        const pack = checks ? readPack(dec.decode(checks)) : null;
+        if (!pack || !logFile) {
+          setProblem({ name: f.name, text: 'It’s a zip, but not a report pack from the Atomiser. Open the HAR or log inside it instead.' });
+          return;
+        }
+        const result = openFile(dec.decode(logFile));
+        if (result.ok) setFile({ name: f.name, bytes: f.size, summary: result.summary, log: result.log, report: pack });
+        else setProblem({ name: f.name, text: `Its log couldn’t be read: ${result.error}` });
+        return;
+      }
+      const text = new TextDecoder().decode(bytes);
       const result = openFile(text);
       if (result.ok) setFile({ name: f.name, bytes: f.size, summary: result.summary, log: result.log });
       else setProblem({ name: f.name, text: result.error });
@@ -1537,7 +1644,7 @@ function App() {
       <input
         ref={picker}
         type="file"
-        accept=".har,.json,application/json"
+        accept=".har,.json,.zip,application/json,application/zip"
         hidden
         onChange={(e) => {
           const input = e.currentTarget;
@@ -1588,8 +1695,11 @@ function App() {
           onOpen={chooseFile}
           masked={masked}
           onMask={setMasked}
+          reporting={!!flow.stage}
+          onReport={() => (flow.stage ? flow.cancel() : void flow.start())}
         />
-        <main class="main">
+        <main class={mainClass(flow)}>
+          <ReportLayer flow={flow} ctx={reportCtx} page={page} />
           {notice}
           {missed && !missed.starting && missed.group.page && (
             <MissedNotice path={pathOf(missed.group.page.url)} shown={current?.page ? pathOf(current.page.url) : null} onReload={() => void reload()} />

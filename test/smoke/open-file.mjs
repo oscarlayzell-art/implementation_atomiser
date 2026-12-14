@@ -94,7 +94,7 @@ try {
   // innerText follows the stylesheet, which sets small headings in capitals.
   check(text.includes('Open a customer site') && text.includes('Or open a HAR or a saved log') && /Recording a HAR/i.test(text) && text.includes('Allow to generate HAR with sensitive data'),
     'no site: the card to open a HAR or a saved log, with how to record a HAR');
-  check((await panel.getByRole('button', { name: 'Choose a file' }).count()) === 1 && (await input.getAttribute('accept')) === '.har,.json,application/json', 'no site: Choose a file, for .har and .json');
+  check((await panel.getByRole('button', { name: 'Choose a file' }).count()) === 1 && (await input.getAttribute('accept')) === '.har,.json,.zip,application/json,application/zip', 'no site: Choose a file, for .har, .json and report packs');
   await shots('file-open');
 
   // The developers' guide, shipped in the extension.
@@ -132,7 +132,7 @@ try {
     `banner: the file's name, who saved it, when, page loads and DY requests (${banner})`);
   check((await panel.locator('.file-warn').count()) === 0, 'banner: no warning for a HAR saved with cookies and content');
   const rail = await flat('nav.rail');
-  check(/^Home (QA|\d+\/\d+) Setup Context Events API Experiences Identity Errors Log Open$/.test(rail) && !rail.includes('Re-check'), `rail: the pages, Log and Open, without Re-check (${rail})`);
+  check(/^Home (QA|\d+\/\d+) Setup Context Events API Experiences Identity Errors Log Open Wrong\?$/.test(rail) && !rail.includes('Re-check'), `rail: the pages, Log, Open and Wrong?, without Re-check (${rail})`);
   check((await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0, 'rail: the logo carries the file badge, not the live dot');
   check((await panel.locator('main h1').first().innerText()) === 'localhost' && (await flat('.file-pill')) === 'HAR', 'Home: the site from the HAR, marked HAR');
   const answers = async () => (await panel.locator('.answers .answer').evaluateAll((els) => els.map((el) => `${el.querySelector('.answer-q')?.textContent}: ${el.querySelector('.dsi-card__answer')?.textContent} (${el.className.replace(/.*answer--/, '')})`)));

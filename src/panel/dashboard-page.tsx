@@ -9,7 +9,7 @@ import { adminUrl } from '../shared/dy.ts';
 import { formatMs } from '../shared/text.ts';
 import { stampOf } from '../checks/notes.ts';
 import type { FixList } from '../checks/fixes.ts';
-import { ExternalIcon, FileIcon, Led, MaskButton, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
+import { ExternalIcon, FileIcon, Led, MaskButton, reportAttrs, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
 import { ShareMenu } from './share-menu.tsx';
 import { pathOf } from './view.ts';
 
@@ -32,7 +32,7 @@ function Chevron() {
 
 function AnswerCard({ a, onOpen }: { a: Answer; onOpen: () => void }) {
   return (
-    <button type="button" class={`dsi-card answer answer--${a.status}`} onClick={onOpen}>
+    <button type="button" class={`dsi-card answer answer--${a.status}`} onClick={onOpen} {...reportAttrs({ kind: 'tile', id: `home.${a.id}`, label: a.question, status: a.status, detail: `${a.answer}. ${a.sub}` })}>
       <Led kind={LED[a.status]} />
       <span class="dsi-card__body">
         <span class="answer-q">{a.question}</span>
@@ -55,7 +55,7 @@ function BodyTable({ body }: { body: Body }) {
       <table class="dsi-table kv dash-table">
         <tbody>
           {body.rows.map((row) => (
-            <tr key={row.label}>
+            <tr key={row.label} {...(row.check ? reportAttrs({ kind: 'tile', id: `home.${body.title}.${row.label}`, label: `${body.title}: ${row.label}`, status: row.check.status, detail: `${row.value}. ${row.check.text}` }) : {})}>
               <th scope="row">{row.label}</th>
               <td>
                 <span class="stack">

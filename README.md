@@ -557,6 +557,30 @@ expire, the cart SKU sent as a number) print only when the log shows them. The w
 pilot fixes (the snippet, the Add to Cart value, `_dyid_server`, and the question about server
 calls) is in `src/checks/fixes-catalogue.ts`; other checks use their own detail and next step.
 
+## Spot something wrong
+
+When a check reaches a verdict you know is wrong, press **Wrong?** at the foot of the rail. The
+panel takes a picture of the page as you see it, then asks you to **click what looks wrong**: a
+check, a Go-live QA step, a fix, an answer on Home or an event's property lights up under the
+pointer (or **report the whole page**). Escape or Cancel ends it, and nothing on the page opens or
+closes while you pick. Then say what's wrong, what it should say and how you know (DevTools, DY's
+API logs, DY admin, the customer), and **Download pack** saves one zip to send to the Atomiser
+team, with a message to paste beside it:
+
+- `report.html`: the note, the item, the picture and where it was seen, readable in any browser.
+- `atomiser.png`: the panel as it was (the test login is left out of it).
+- `log.json`: the same file **Download log** saves.
+- `checks.json`: what every check said (status, detail, fix), your marks on the API page and the
+  Fixes tab, the Go-live QA run when ticked, the build, Chrome, the OS, language, time zone and
+  panel width. Format `implementation-atomiser-report/1` (`src/checks/report-pack.ts`).
+- `site.png`: only when you tick it (off by default: the page can show a shopper's details), and
+  only if Chrome allows a picture of the tab.
+
+The test login is never in a pack. DY's IDs are as they are, so they can be found in DY's API
+logs. A pack dropped on the panel (or opened with Choose a file) opens its log with a banner: the
+note, then **Then** (what the pack's build said) against **Now** (what this build says on the same
+log), and any other checks that changed. The reported item is outlined on its page.
+
 ## What it reads, and where that goes
 
 - **Requests to DY's hosts:** URL, query, body, status, timing and any `Set-Cookie`, from Chrome's
@@ -681,6 +705,7 @@ npm run smoke      # the build in Chrome against a stand-in shop (see below)
 npm run smoke:replay   # a QA run replayed end to end on another stand-in shop
 npm run smoke:file     # opening a HAR and a saved log in the panel
 npm run smoke:visits   # earlier visits: kept, ended, opened, restarted and deleted
+npm run smoke:report   # Wrong?: picking, the pack, and the pack opened again
 npm run guide          # render guides/record-a-har.html to static/guides/ (PDF and PNG)
 ```
 
