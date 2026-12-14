@@ -38,6 +38,7 @@ import { originsOf, runner, type RunState } from './runner.ts';
 import { clearPageStorage, clearSite, siteOrigins, storeOfTab } from './reset.ts';
 import { SetupPage } from './setup-page.tsx';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
+import { SavedData } from './saved-data.tsx';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
   CLICK_WAIT_MS,
@@ -1606,6 +1607,7 @@ function App() {
               visitor={site && <NewVisitor site={site} tabId={tab.tabId} log={log} resetAt={resetAt} busy={replaying || !!resetting} onNewVisitor={() => newVisitor(tabOrigins())} />}
             >
               {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={(v) => void showVisit(v)} />}
+              <SavedData />
             </DashboardPage>
           )}
           {page === 'qa' && (
@@ -1678,6 +1680,7 @@ function App() {
             text={`Go to the site you want to inspect and click the ${NAME} icon in the toolbar. The panel follows the tab you're on.`}
           />
           <OpenCard onChoose={chooseFile} />
+          <SavedData compact />
         </>
       )}
 

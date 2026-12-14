@@ -87,7 +87,7 @@ try {
     await panel.setViewportSize({ width: 440, height: 1100 });
   };
   const flat = async (sel) => (await panel.locator(sel).first().innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-  const input = panel.locator('input[type=file]');
+  const input = panel.locator('input[type=file][accept^=".har"]');
 
   // ---- 1. No site open: the open card.
   let text = await flat('body');
