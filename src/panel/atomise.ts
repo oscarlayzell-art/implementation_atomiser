@@ -35,6 +35,20 @@ export type AtomiseKind = 'spin' | 'layers' | 'lattice';
 export const TILE_SHARE: Record<AtomiseKind, number> = { spin: 0.8, layers: 0.6, lattice: 0.6 };
 /** One loop, in milliseconds: the lengths picked for layers and lattice, and one full turn for spin. */
 export const LOOP_MS: Record<AtomiseKind, number> = { spin: 2400, layers: 4800, lattice: 6400 };
+/** How the flat logo is drawn, in tile widths, so the animation can start and end exactly on a logo already on screen. */
+export interface LogoLook {
+  /** The tile's width in pixels. Without it the tile takes its loop's share of the canvas. */
+  tile?: number;
+  rim: number;
+  dotR: number;
+  dotPitch: number;
+  /** The colour of the four dots that aren't violet. */
+  dotOff: string;
+}
+/** The toolbar icon's proportions: what every loop draws unless told otherwise. */
+export const ICON_LOGO: LogoLook = { rim: RIM, dotR: DOT_R, dotPitch: DOT_PITCH, dotOff: DOT_OFF };
+/** The panel's own small logo, top left: 32 px with a 1 px border, 4 px dots 7 px apart, darker idle dots. */
+export const PANEL_LOGO: LogoLook = { tile: 32, rim: 1 / 32, dotR: 2 / 32, dotPitch: 7 / 32, dotOff: '#3a3f3a' };
 /** How long spin takes to tip up from the flat logo when it starts, in milliseconds. */
 export const SPIN_ENTER_MS = 320;
 
@@ -143,13 +157,19 @@ export interface DrawOptions {
   pulse?: number;
   /** Spin only: 0 to 1 as it tips up from the flat logo. 1 once it is up. */
   enter?: number;
+  /** Which logo to draw. The toolbar icon's unless told otherwise. */
+  look?: LogoLook;
 }
 
 /** Draws the frame at time t (0 to 1) on a square canvas `size` CSS pixels wide. */
 export function drawAtomise(ctx: CanvasRenderingContext2D, size: number, t: number, o: DrawOptions = {}): void {
   const kind = o.kind ?? 'lattice';
   const p = poseAt(t, kind, o.angle, o.enter);
-  const S = size * TILE_SHARE[kind] * p.zoom;
+  const look = o.look ?? ICON_LOGO;
+  const RIM = look.rim;
+  const DOT_R = look.dotR;
+  const DOT_PITCH = look.dotPitch;
+  const S = (look.tile ?? size * TILE_SHARE[kind]) * p.zoom;
   const ox = size / 2;
   const oy = size / 2;
   const cosYaw = Math.cos(p.yaw);
@@ -239,7 +259,7 @@ export function drawAtomise(ctx: CanvasRenderingContext2D, size: number, t: numb
       ctx.shadowBlur = S * 0.09 * lit;
     }
     if (on && o.pulse != null) ctx.globalAlpha = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(TAU * (o.pulse - n * 0.055)));
-    disc(x, y, z + bob + lift, on ? ACCENT : DOT_OFF);
+    disc(x, y, z + bob + lift, on ? ACCENT : look.dotOff);
     ctx.globalAlpha = 1;
     ctx.shadowBlur = 0;
     ctx.shadowColor = 'transparent';

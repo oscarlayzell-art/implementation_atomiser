@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { drawAtomise, LOOP_MS, poseAt, roundedRect, TILE_SHARE, type AtomiseKind } from '../src/panel/atomise.ts';
+import { drawAtomise, LOOP_MS, PANEL_LOGO, poseAt, roundedRect, TILE_SHARE, type AtomiseKind } from '../src/panel/atomise.ts';
 
 /** A canvas that only counts what was drawn. */
 function fakeCanvas() {
-  const calls = { ellipse: 0, fill: 0, glow: 0, alpha: [] as number[] };
+  const calls = { ellipse: 0, fill: 0, glow: 0, alpha: [] as number[], dots: [] as number[][], xs: [] as number[] };
   const ctx = {
     lineJoin: '', lineWidth: 0, fillStyle: '', strokeStyle: '', shadowColor: '', shadowBlur: 0,
     set globalAlpha(v: number) { if (v !== 1) calls.alpha.push(v); },
-    clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, stroke() {}, save() {}, restore() {},
+    clearRect() {}, beginPath() {}, moveTo(x: number) { calls.xs.push(x); }, lineTo(x: number) { calls.xs.push(x); }, closePath() {}, stroke() {}, save() {}, restore() {},
     translate() {}, scale() {}, fillRect() { calls.glow++; },
     fill() { calls.fill++; },
-    ellipse() { calls.ellipse++; },
+    ellipse(x: number, y: number, rx: number, ry: number) { calls.ellipse++; calls.dots.push([x, y, rx, ry]); },
     createRadialGradient: () => ({ addColorStop() {} }),
   };
   return { ctx: ctx as unknown as CanvasRenderingContext2D, calls };
@@ -171,4 +171,18 @@ test('reduced motion fades the five violet dots and moves nothing', () => {
   assert.equal(calls.alpha.length, 5);
   assert.ok(calls.alpha.every((a) => a >= 0.4 && a <= 1));
   assert.equal(calls.fill, 2 + 9);
+});
+
+test("drawn as the panel's own logo, it rests exactly on it: a 32 px tile in the middle, 4 px dots 7 px apart", () => {
+  for (const t of [0, 0.03, 0.97]) {
+    const { ctx, calls } = fakeCanvas();
+    drawAtomise(ctx, 54, t, { kind: 'layers', glow: false, look: PANEL_LOGO });
+    const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+    assert.equal(calls.dots.length, 9);
+    const key = (x: number, y: number) => `${Math.round(x * 1e6) / 1e6},${Math.round(y * 1e6) / 1e6}`;
+    const want = Array.from({ length: 9 }, (_, i) => key(27 + ((i % 3) - 1) * 7, 27 + (Math.floor(i / 3) - 1) * 7));
+    assert.deepEqual(calls.dots.map(([x, y]) => key(x!, y!)).sort(), want.sort());
+    assert.ok(calls.dots.every(([, , rx, ry]) => near(rx!, 2) && near(ry!, 2)), 'each dot is 4 px wide');
+    assert.ok(near(Math.min(...calls.xs), 11) && near(Math.max(...calls.xs), 43), 'the tile spans 11 to 43');
+  }
 });

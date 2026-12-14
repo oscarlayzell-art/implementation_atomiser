@@ -34,6 +34,7 @@ import { IdentityPage } from './identity-page.tsx';
 import { Atomise, FileContext, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
+import { PANEL_LOGO } from './atomise.ts';
 import { logMarkOf, readLogMarks } from './log-marks.ts';
 import { NewVisitor } from './new-visitor.tsx';
 import { originsOf, runner, type RunState } from './runner.ts';
@@ -348,13 +349,20 @@ function downloadText(text: string, fileName: string): void {
 
 // ---- Pieces ----------------------------------------------------------------------------------
 
+/** The logo, top left. A click plays the layers loop once in its place, then the still logo is back. */
 function Logo() {
+  const [playing, setPlaying] = useState(false);
+  const done = useCallback(() => setPlaying(false), []);
   return (
-    <div class="logo" aria-hidden="true">
-      {Array.from({ length: 9 }, (_, i) => (
-        <i key={i} />
-      ))}
-    </div>
+    <button type="button" class="logo-btn" aria-label="Play the logo animation" title="Play the logo animation" onClick={() => setPlaying(true)}>
+      <span class={playing ? 'logo logo--playing' : 'logo'} aria-hidden="true">
+        {Array.from({ length: 9 }, (_, i) => (
+          <i key={i} />
+        ))}
+      </span>
+      {/* 54 px leaves the 32 px tile room to turn and open; it is drawn as this logo, so nothing jumps at either end. */}
+      {playing && <Atomise kind="layers" size={54} glow={false} once onDone={done} look={PANEL_LOGO} />}
+    </button>
   );
 }
 

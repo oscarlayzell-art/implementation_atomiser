@@ -110,6 +110,23 @@ try {
   const frameB = await painted();
   check(frameA && frameA.n > 500 && frameA.box === 160, 'no site: the atomise animation is drawn, 160 px wide');
   check(frameB && frameB.sum !== frameA?.sum && frameB.box === 160, 'no site: it moves, and its box stays the same size');
+  // A click on the logo plays the layers loop once over it, then the still logo is back.
+  const logo = panel.locator('.logo-btn:not(.tab-view--kept *)');
+  const logoBox = await logo.boundingBox();
+  await logo.click();
+  await wait(1500);
+  const playing = await logo.evaluate((b) => {
+    const c = b.querySelector('canvas.atomise');
+    const r = c?.getBoundingClientRect();
+    const l = b.getBoundingClientRect();
+    return { canvas: !!c, hidden: getComputedStyle(b.querySelector('.logo')).visibility === 'hidden', centred: !!r && Math.abs(r.left + r.width / 2 - (l.left + l.width / 2)) < 0.01 && Math.abs(r.top + r.height / 2 - (l.top + l.height / 2)) < 0.01 && r.width === 54 };
+  });
+  check(playing.canvas && playing.hidden && playing.centred, 'logo: a click plays the animation over it, centred, 54 px');
+  await shots('logo-playing');
+  await wait(4200);
+  const after = await logo.evaluate((b) => ({ canvas: !!b.querySelector('canvas'), shown: getComputedStyle(b.querySelector('.logo')).visibility === 'visible' }));
+  const boxAfter = await logo.boundingBox();
+  check(!after.canvas && after.shown && boxAfter.x === logoBox.x && boxAfter.y === logoBox.y && boxAfter.width === 32, 'logo: after one loop the still logo is back, where it was');
   await shots('file-open');
 
   // The developers' guide, shipped in the extension.
