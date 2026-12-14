@@ -4,11 +4,12 @@
 
 import { checksSeen, fixList, qaSeen } from '../checks/fixes.ts';
 import { reportsOf } from '../checks/findings.ts';
-import { qaReport, type QaReport, type QaStepId } from '../checks/qa.ts';
+import { optionsOf, qaReport, type QaReport, type QaStepId } from '../checks/qa.ts';
 import { validationTicket } from '../checks/validation-ticket.ts';
-import { addRun, compareRuns, coverageOf, deletedRunsKey, deleteRunFrom, MAX_RUNS, previousRun, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type ReplayInfo, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
+import { addRun, attachToRun, compareRuns, coverageOf, deletedRunsKey, deleteRunFrom, MAX_RUNS, previousRun, qaRunsKey, snapshotRun, triageAfter, triageKey, type QaRun, type ReplayInfo, type RunEnd, type Triage, type TriageEntry } from '../checks/qa-runs.ts';
 import { journeyOf, type PlanStep } from '../checks/recording.ts';
 import type { LogEntry } from '../shared/log.ts';
+import { browserName } from './view.ts';
 import { visitLogKey, visitsKey, type SiteVisits } from '../shared/visits.ts';
 
 async function read<T>(key: string, fallback: T): Promise<T> {
@@ -33,6 +34,18 @@ export async function deleteRun(site: string, id: string): Promise<void> {
   await chrome.storage.local.set({ [key]: next.runs, [dk]: next.deleted });
 }
 
+/** A developer's file fills a step of a saved run (attachToRun): the run is kept again with it. */
+export async function attachRun(site: string, id: string, a: Parameters<typeof attachToRun>[1]): Promise<boolean> {
+  const key = qaRunsKey(site);
+  const runs = await read<QaRun[]>(key, []);
+  const run = runs.find((r) => r.id === id);
+  if (!run) return false;
+  const next = attachToRun(run, a);
+  if (next === run) return false;
+  await chrome.storage.local.set({ [key]: runs.map((r) => (r.id === id ? next : r)) });
+  return true;
+}
+
 /**
  * Keep a run that has ended: its steps, its fixes and every check it saw. Against the run before
  * it, what it confirmed is marked done and a done fix it saw again opens again.
@@ -54,7 +67,7 @@ export async function saveRun(o: {
 }): Promise<QaRun> {
   const r = reportsOf(o.log);
   // What the steps caught is shared with the run's fixes, and each step counts for a re-test.
-  const fixes = fixList(o.log, { version: o.version, reports: r, qa: o.report, ...(o.logMark ? { logMark: o.logMark } : {}) });
+  const fixes = fixList(o.log, { version: o.version, reports: r, qa: o.report, browser: browserName(), ...(o.logMark ? { logMark: o.logMark } : {}) });
   const coverage = coverageOf([...checksSeen(o.log, r), ...qaSeen(o.report)]);
   const until = Math.max(o.report.since, ...o.log.map((e) => e.t).filter((t) => Number.isFinite(t)));
   // The validation ticket is kept with the run, as the log isn't.
@@ -103,7 +116,7 @@ async function savePending(site: string, version: string): Promise<number> {
     const log = (await read<LogEntry[]>(visitLogKey(v.id), [])).filter((e) => e.t >= v.qa!.since);
     if (!log.length) continue;
     const skipped = (v.qa.skipped ?? []) as QaStepId[];
-    await saveRun({ site, log, report: qaReport(log, v.qa.since, skipped), skipped, endedBy: v.endedBy, version, before: previousRun(runs, v.qa.since), visitId: v.id });
+    await saveRun({ site, log, report: qaReport(log, v.qa.since, optionsOf(v.qa)), skipped, endedBy: v.endedBy, version, before: previousRun(runs, v.qa.since), visitId: v.id });
     saved++;
   }
   return saved;

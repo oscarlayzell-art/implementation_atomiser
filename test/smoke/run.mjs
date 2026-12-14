@@ -86,7 +86,7 @@ const dataRecs = `<script id="page-data" type="application/json">${JSON.stringif
 <script>function openRec() {
   const { slotId } = JSON.parse(document.getElementById('page-data').textContent).recs[0];
   fetch('https://direct-collect.dy-api.com/v2/collect/user/engagement', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ user: { dyid: '${DYID}', dyid_server: '${DYID}' }, session: { dy: '${JSESSION}' }, engagements: [{ type: 'SLOT_CLICK', slotId }] }) })
+    body: JSON.stringify({ user: { dyid: '${DYID}', dyid_server: '${DYID}', active_consent_accepted: true }, session: { dy: '${JSESSION}' }, engagements: [{ type: 'SLOT_CLICK', slotId }] }) })
     .finally(() => { location.href = '/product/scarf'; });
 }</script>`;
 const serverRecs = `<div id="recs"><h2>Picked for you</h2>${['SKU-31', 'SKU-32'].map((sku, i) => `<div class="tile" data-dy-slot="${slotIdFor(sku, serverDecision, i + 1)}"><span>${sku}</span><button class="rec-add">Add</button></div>`).join('')}</div>
@@ -140,7 +140,7 @@ const staticJs = `
   if (location.pathname === '/product/socks') {
     try { document.querySelector('#no-such-slot').appendChild(document.createElement('div')); } catch (e) { console.error(e); }
   }
-  const ids = { user: { dyid: '${DYID}', dyid_server: '${DYID}' }, session: { dy: '${JSESSION}' } };
+  const ids = { user: { dyid: '${DYID}', dyid_server: '${DYID}', active_consent_accepted: true }, session: { dy: '${JSESSION}' } };
   fetch('https://direct.dy-api.com/v2/serve/user/choose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
     ...ids, selector: { names: ['PDP Hero', 'PDP Recs', 'Free delivery bar'] },
     context: { page: { type: DY.recommendationContext.type, data: DY.recommendationContext.data, location: location.href } } }) })
@@ -668,14 +668,19 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
 
   // The go-live QA journey counts only what happens after it starts: here, from the hat page on.
   await openPage('QA');
-  const preview = await panel.locator('.qa-steps--preview .qa-step-title').evaluateAll((els) => els.map((el) => el.firstChild?.textContent));
-  check(preview.join(' | ') === 'Home | Category | Product | Cart | Confirmation | Login or signup | Identity | API engagement | Consent', `QA: the journey's steps before it starts (${preview.join(' | ')})`);
+  const preview = await panel.locator('.qa-steps--preview .qa-step-name').evaluateAll((els) => els.map((el) => el.firstChild?.textContent));
+  check(preview.join(' | ') === 'Setup | Home | Category | Product | Cart | Confirmation | Login or signup | Identity | API engagement | Consent | Errors' && (await panel.locator('.qa-steps--preview .qa-auto').count()) === 2,
+    `QA: the journey's steps before it starts, Setup and Errors automatic (${preview.join(' | ')})`);
   await panel.getByRole('button', { name: 'Start as I am' }).click();
   await wait(400);
   const qaMark = async () => (await panel.locator('nav.rail .rail-qa').innerText().catch(() => '')).trim();
   const qaStarted = await qaMark();
-  // The API engagement step is optional: it counts once it's tried.
-  check(qaStarted === '0/8' && (await panel.locator('.qa-steps .qa-step--todo').count()) === 9, `QA: started, nothing seen yet (${qaStarted})`);
+  // The API engagement step is optional: it counts once it's tried. The run opens at the Test stage, with what to do next.
+  const stageStart = (await panel.locator('.stage--now').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  const nextStart = (await panel.locator('.qa-next').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  check(qaStarted === '0/10' && (await panel.locator('.qa-steps .qa-step--todo').count()) === 11 && stageStart === '1 Test' && /^NEXT \d+ steps to go /i.test(nextStart)
+    && (await panel.getByRole('button', { name: 'End and review' }).count()) === 1,
+    `QA: started at the Test stage, nothing seen yet (${qaStarted} | ${stageStart} | ${nextStart.slice(0, 120)})`);
 
   // Leave the page: its last beacon lands after the next page starts, but belongs to the first.
   await shop.click('#next');
@@ -827,30 +832,73 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const blocks = await panel.locator('main section.block').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
   check(purchase.includes('Value 199.96') && purchase.includes('GBP') && purchase.includes('Cart 3 lines') && purchase.includes('ORDER-1001') && blocks[blocks.indexOf('At a glance') + 1] === 'Purchase on this page',
     `Home on the confirmation page: the Purchase leads (${purchase.slice(0, 260)})`);
-  check((await panel.locator('.qa-strip').innerText().catch(() => '')).replace(/\s+/g, ' ').includes('3 of 9 steps seen pass'), 'Home: the QA journey\u2019s progress');
+  const strip = (await panel.locator('.qa-strip').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  check(/^Go-live QA \d+ seen pass · .*\d+ to go/i.test(strip) && !/ of \d+ steps/.test(strip), `Home: the QA journey’s progress in words (${strip})`);
 
   // The QA journey: the product, cart and order steps ticked; Identity differs on http (no Secure).
   await openPage('QA');
-  const qaSteps = async () => panel.locator('.qa-steps .qa-step').evaluateAll((els) => els.map((el) => [el.querySelector('.qa-step-title')?.firstChild?.textContent, el.className.replace(/.*qa-step--/, '')]));
+  // A click that can't be made is a failed check, and the rest of the run still reports.
+  const tap = (loc) => loc.click({ timeout: 5000 }).then(() => true, (e) => { check(false, `click: ${String(e).split('\n').slice(0, 3).join(' ').slice(0, 300)}`); return false; });
+  const flat1 = (t) => t.replace(/\s+/g, ' ').trim();
+  const qaSteps = async () => panel.locator('.qa-steps .qa-step').evaluateAll((els) => els.map((el) => [el.querySelector('.qa-step-name')?.firstChild?.textContent, /qa-step--(\w+)/.exec(el.className)?.[1]]));
+  // A step by its title: other steps name it in their text ("Blocked by Consent").
+  const qaStep = (title) => panel.locator('.qa-steps .qa-step').filter({ has: panel.locator('.qa-step-name', { hasText: new RegExp(`^${title}`) }) });
   const steps1 = await qaSteps();
   const stepState = (steps, title) => steps.find(([t]) => t === title)?.[1];
-  if (stepState(steps1, 'Consent') !== 'todo' && process.env.SMOKE_DUMP) writeFileSync(process.env.SMOKE_DUMP, JSON.stringify(await readLog()));
-  check(stepState(steps1, 'Product') === 'ok' && stepState(steps1, 'Cart') === 'ok' && stepState(steps1, 'Confirmation') === 'ok' && stepState(steps1, 'Identity') === 'differs'
-    && stepState(steps1, 'Home') === 'todo' && stepState(steps1, 'Category') === 'todo' && stepState(steps1, 'Consent') === 'todo' && (await qaMark()) === '3/9'
+  if (process.env.SMOKE_DUMP) writeFileSync(process.env.SMOKE_DUMP, JSON.stringify(await readLog()));
+  const mark1 = await qaMark();
+  const outcome1 = flat1(await panel.locator('.qa-outcome').innerText().catch(() => ''));
+  // The shop's Leaving beacon is refused here (DY's hosts answer only what the test serves), and a step
+  // never passes while its page shows a differing check: Product and Cart differ on it, and so does Errors.
+  const productText = flat1(await qaStep('Product').locator('.qa-step-text').innerText().catch(() => ''));
+  check(stepState(steps1, 'Product') === 'differs' && /^Leaving: Reached DY: Not delivered.* Otherwise: Add to Cart: productId SKU-888/.test(productText) && stepState(steps1, 'Cart') === 'differs'
+    && stepState(steps1, 'Confirmation') === 'ok' && stepState(steps1, 'Identity') === 'differs'
+    && stepState(steps1, 'Home') === 'todo' && stepState(steps1, 'Category') === 'todo' && stepState(steps1, 'Consent') === 'todo'
+    // Setup and Errors tick on their own, and the browser's Choose brings an API calls step.
+    && stepState(steps1, 'Setup') === 'ok' && stepState(steps1, 'Errors') === 'differs' && stepState(steps1, 'API calls') === 'ok'
     // The click on the tile the server's Choose picked sent no CLICK or SLOT_CLICK: the optional step was tried, so it counts.
-    && stepState(steps1, 'API engagement') === 'missed',
-    `QA: the steps this journey covered (${steps1.map((x) => x.join('=')).join(', ')})${stepState(steps1, 'Consent') === 'todo' ? '' : ` Consent: ${(await panel.locator('.qa-steps .qa-step', { hasText: 'Consent' }).innerText()).replace(/\s+/g, ' ').slice(0, 400)}`}`);
-  const identityStep = (await panel.locator('.qa-step', { hasText: 'Identity' }).innerText()).replace(/\s+/g, ' ');
-  check(identityStep.includes('Secure') && identityStep.includes('clear this site\u2019s cookies before Home'), `QA: Identity names what differs, and that the journey began with DY's cookies set (${identityStep.slice(0, 240)})`);
+    && stepState(steps1, 'API engagement') === 'missed' && mark1 === '3/12' && /^✓ 3 seen pass ≠ 4 differ ! 1 tried, DY saw nothing 4 to go$/.test(outcome1),
+    `QA: the steps this journey covered (${steps1.map((x) => x.join('=')).join(', ')} | ${mark1} | ${outcome1})`);
+  const identityStep = flat1(await qaStep('Identity').innerText());
+  const identityChips = await qaStep('Identity').locator('.qa-step-chips .chip').allInnerTexts();
+  check(identityStep.includes('Secure') && identityStep.includes('clear this site’s cookies before Home') && identityChips.some((c) => /^Fix \d+$/.test(c.trim())),
+    `QA: Identity names what differs, its fix, and that the journey began with DY's cookies set (${identityChips.join(', ')} | ${identityStep.slice(0, 240)})`);
+  // Show on <Page>: a step opens its page on the load and the row it was judged on, with a way back and its fix.
+  await tap(qaStep('Identity').getByRole('button', { name: /Show on Identity/ }));
+  await wait(600);
+  const showBar = flat1(await panel.locator('.show-bar').innerText().catch(() => ''));
+  const shownPage = flat1(await panel.locator('.page-header h1').first().innerText().catch(() => ''));
+  const focusRows = await panel.locator('.show-focus').evaluateAll((els) => els.map((el) => el.getAttribute('data-report-label') ?? el.className));
+  await shots('qa-show-on-page');
+  await tap(panel.locator('.show-bar .chip--fix'));
+  await wait(400);
+  const fixFromBar = flat1(await panel.locator('.fix-row--open .fix-row-title').innerText().catch(() => ''));
+  check(/^← Go-live QA ≠ Identity step · Differs Fix \d+$/.test(showBar) && shownPage === 'Identity' && focusRows.length === 1 && fixFromBar.length > 0 && (await panel.locator('.show-bar').count()) === 0,
+    `QA: Show on Identity opens the page under a bar naming the step, and its Fix chip opens the fix (${showBar} | marked: ${focusRows.join(', ')} | ${fixFromBar})`);
+  await tap(panel.getByRole('tab', { name: /^Steps/ }));
+  await wait(200);
+  // The Product step lays its Add to Cart out as the Events page does, and opens Events on that event.
+  if (!(await qaStep('Product').locator('.qa-step-chevron--open').count())) await tap(qaStep('Product').locator('.qa-step-head'));
+  await wait(200);
+  const evidence = flat1(await qaStep('Product').locator('.qa-evidence').innerText().catch(() => ''));
+  await tap(qaStep('Product').getByRole('button', { name: /Show on Events/ }));
+  await wait(700);
+  const evFocus = await panel.locator('li[data-show].show-focus').count();
+  const evBar = flat1(await panel.locator('.show-bar').innerText().catch(() => ''));
+  await tap(panel.locator('.show-back'));
+  await wait(400);
+  const backOpen = await qaStep('Product').locator('.qa-step-chevron--open').count();
+  check(/^Evidence, as the Events page shows it .* Property Sent Rule .*productId/i.test(evidence) && evFocus === 1 && /^← Go-live QA ≠ Product step · Differs Fix \d+$/.test(evBar) && backOpen === 1 && (await panel.locator('.show-bar').count()) === 0,
+    `QA: the Product step shows its event as Events does, opens it there, and Back returns to the step (${evidence.slice(0, 200)} | ${evBar} | ${evFocus} marked)`);
   // The Login step keeps the site's test login in view (panel only), and fills it into the sign-in form on the page.
-  const loginStep = panel.locator('.qa-step', { hasText: 'Login or signup' });
+  const loginStep = qaStep('Login or signup');
   const loginForm = (await loginStep.locator('.qa-login').innerText().catch(() => '')).replace(/\s+/g, ' ');
   check(/^test login for localhost/i.test(loginForm), `QA Login: asks for the site's test login once (${loginForm.slice(0, 120)})`);
   await loginStep.getByLabel('Test user or email').fill('qa-tester@example.com');
   await loginStep.getByLabel('Test password').fill('Smoke-Pass-77');
-  await loginStep.getByRole('button', { name: 'Save test login' }).click();
+  await tap(loginStep.getByRole('button', { name: 'Save test login' }));
   await wait(300);
-  await loginStep.getByRole('button', { name: 'Fill the sign-in form' }).click();
+  await tap(loginStep.getByRole('button', { name: 'Fill the sign-in form' }));
   await wait(300);
   const noForm = (await loginStep.locator('.qa-login-said').innerText().catch(() => '')).trim();
   // A sign-in form on the page: Fill types the login, and the site's own button is left to the TAM.
@@ -864,7 +912,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     });
     document.body.prepend(f);
   });
-  await loginStep.getByRole('button', { name: 'Fill the sign-in form' }).click();
+  await tap(loginStep.getByRole('button', { name: 'Fill the sign-in form' }));
   await wait(400);
   const typed = await shop.evaluate(() => [document.querySelector('#smoke-login [name=email]').value, document.querySelector('#smoke-login [name=password]').value, !!window.smokeSent]);
   const filled = (await loginStep.locator('.qa-login-said').innerText().catch(() => '')).trim();
@@ -873,11 +921,11 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await shots('qa-login');
   // Spot something wrong, live, with the test login on screen: the pack never carries it. The
   // whole flow is in test/smoke/report.mjs; this checks what only a live panel has.
-  await loginStep.getByRole('button', { name: 'Show' }).click();
+  await tap(loginStep.getByRole('button', { name: 'Show' }));
   check((await loginStep.innerText()).includes('Smoke-Pass-77'), 'QA Login: Show puts the password on screen');
-  await panel.locator('nav.rail .rail-wrong').click();
+  await tap(panel.locator('nav.rail .rail-wrong'));
   await panel.locator('.pick-bar').waitFor({ timeout: 15000 });
-  await loginStep.locator('.qa-step-head').click();
+  await tap(loginStep.locator('.qa-step-head'));
   await panel.locator('section.report[aria-label="Spot something wrong"]').waitFor({ timeout: 5000 });
   const liveForm = (await panel.locator('section.report').innerText()).replace(/\s+/g, ' ');
   const siteTick = panel.locator('section.report label', { hasText: 'Picture of the site’s page' }).locator('input');
@@ -885,10 +933,10 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(liveForm.includes('Login or signup') && (await qaTick.count()) === 1 && (await qaTick.isChecked()) && (await siteTick.count()) === 1 && !(await siteTick.isChecked()),
     `Wrong? live: the QA step picked, the QA run in the pack, the site picture offered but off (${liveForm.slice(0, 80)})`);
   await panel.locator('section.report textarea').fill('Smoke: the login step should pass');
-  await panel.locator('section.report label', { hasText: 'Picture of the site’s page' }).click();
+  await tap(panel.locator('section.report label', { hasText: 'Picture of the site’s page' }));
   check(await siteTick.isChecked(), 'Wrong? live: the site picture ticks on');
   const liveDownload = panel.waitForEvent('download');
-  await panel.getByRole('button', { name: 'Download pack' }).click();
+  await tap(panel.getByRole('button', { name: 'Download pack' }));
   const livePack = join(out, 'report-live.zip');
   await (await liveDownload).saveAs(livePack);
   await panel.locator('section.report[aria-label="Pack saved"]').waitFor({ timeout: 10000 });
@@ -902,118 +950,80 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(leaks.length === 0, `Wrong? live: the test login is in none of the pack’s files${leaks.length ? ` (found in ${leaks.join(', ')})` : ''}`);
   check(liveChecks.where.source.kind === 'tab' && liveChecks.where.panelPage === 'qa' && liveChecks.target.kind === 'step' && liveChecks.qa?.steps?.length > 0 && liveChecks.where.url?.startsWith('http://localhost'),
     `Wrong? live: from the tab, on QA, with the QA run (${liveChecks.target.id}, ${liveChecks.qa?.steps?.length} steps)`);
-  await panel.getByRole('button', { name: 'Back to Go-live QA' }).click();
+  await tap(panel.getByRole('button', { name: 'Back to Go-live QA' }));
   await wait(200);
   check((await loginStep.innerText()).includes('Smoke-Pass-77') && (await panel.locator('section.report').count()) === 0, 'Wrong? live: back on QA as it was');
-  await loginStep.getByRole('button', { name: 'Hide' }).click();
+  await tap(loginStep.getByRole('button', { name: 'Hide' }));
   await shop.evaluate(() => document.querySelector('#smoke-login')?.remove());
-  await loginStep.locator('.qa-step-head').click();
-  await loginStep.getByRole('button', { name: 'Skip: doesn\u2019t apply to this site' }).click();
+  await tap(loginStep.locator('.qa-step-head'));
+  await tap(loginStep.getByRole('button', { name: 'Skip: doesn\u2019t apply to this site' }));
   await wait(300);
   const steps2 = await qaSteps();
-  const engagementStep = (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  const engagementStep = flat1(await qaStep('API engagement').locator('.qa-step-text').innerText().catch(() => ''));
   check(/^No CLICK or SLOT_CLICK left the browser within 10 s of your click on .+ check DY’s API logs for this visitor’s dyid, then mark it on the API page\.$/.test(engagementStep), `QA: the optional engagement step says what to check (${engagementStep})`);
-  check(stepState(steps2, 'Login or signup') === 'na' && (await qaMark()) === '3/8' && (await panel.locator('.page-header .capsule').first().innerText().catch(() => '')).includes('3 of 8'),
-    `QA: a skipped step leaves the count (${await qaMark()})`);
+  const outcome2 = flat1(await panel.locator('.qa-outcome').innerText().catch(() => ''));
+  check(stepState(steps2, 'Login or signup') === 'na' && (await qaMark()) === '3/11' && /3 to go$/.test(outcome2) && (await panel.locator('.page-header .capsule').count()) === 0,
+    `QA: a skipped step leaves the count, and the outcome line stands in for "n of m" (${await qaMark()} | ${outcome2})`);
   // The click marked on the API page: found in DY's API logs ticks the step, not there makes it differ.
   const markClick = async (cls) => {
     await openPage('API');
     const card = panel.locator('.api-card[aria-label="Your click on content Choose picked"]').first();
     // The click was on an earlier page: open it from the list.
     if (!(await card.count())) {
-      await panel.locator('.api-line', { hasText: 'not reported' }).first().click();
+      await tap(panel.locator('.api-line', { hasText: 'not reported' }).first());
       await wait(150);
     }
     if (cls) await card.locator(cls).click();
     else await card.locator('.api-undo').click();
     await wait(150);
     await openPage('QA');
-    return [stepState(await qaSteps(), 'API engagement'), (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' '), await qaMark()];
+    await tap(panel.getByRole('tab', { name: /^Steps/ }));
+    await wait(150);
+    return [stepState(await qaSteps(), 'API engagement'), flat1(await qaStep('API engagement').locator('.qa-step-text').innerText().catch(() => '')), await qaMark()];
   };
   const [foundState, foundText, foundMark] = await markClick('.api-mark-found');
-  check(foundState === 'ok' && /^(Your click on .+ reached DY from outside the browser: you found it|1 of 2 clicks was followed by SLOT_CLICK naming it; you found the other one) in DY’s API logs\.$/.test(foundText) && foundMark === '4/8', `QA: a click found in DY's API logs ticks the engagement step (${foundState}, ${foundMark}: ${foundText})`);
+  check(foundState === 'ok' && /^(Your click on .+ reached DY from outside the browser: you found it|1 of 2 clicks was followed by SLOT_CLICK naming it; you found the other one) in DY’s API logs\.$/.test(foundText) && foundMark === '4/11', `QA: a click found in DY's API logs ticks the engagement step (${foundState}, ${foundMark}: ${foundText})`);
   await markClick(null);
   const [goneState, goneText] = await markClick('.api-mark-missing');
   check(goneState === 'differs' && goneText.includes('as not in DY’s API logs: DY never heard about it'), `QA: a click not in DY's API logs makes the step differ (${goneState}: ${goneText})`);
-  // Shared, a click not in DY's API logs is a fix of its own.
-  await panel.locator('main .share-btn').first().click();
-  await panel.locator('.share-menu').getByRole('menuitem', { name: /^Copy fixes as tickets/ }).click();
+  // A click not in DY's API logs is a fix of its own: the step names it, and it opens to the developer's ticket.
+  const clickChip = qaStep('API engagement').locator('.qa-step-chips .chip--fix').first();
+  const clickChipText = flat1(await clickChip.innerText().catch(() => ''));
+  await tap(clickChip);
+  await wait(400);
+  await tap(panel.locator('.fix-row--open .fix-open').getByRole('tab', { name: 'Developer ticket' }));
+  await wait(200);
+  const clickPaper = flat1(await panel.locator('.fix-row--open .paper--ticket').innerText().catch(() => ''));
+  await tap(panel.locator('.fix-row--open .fix-open').getByRole('button', { name: 'Copy ticket' }));
   await wait(300);
-  const clickTickets = await lastCopied();
-  check(clickTickets.includes('\n## [DY] Report clicks on API campaigns with SLOT_CLICK or CLICK\n') && clickTickets.includes('/v2/collect/user/engagement'), `Share: a click not in DY's API logs is a fix (${clickTickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
+  const clickTicket = await lastCopied();
+  check(/^Fix \d+$/.test(clickChipText) && clickTicket.startsWith('## [DY] Report clicks on API campaigns with SLOT_CLICK or CLICK\n') && clickTicket.includes('/v2/collect/user/engagement')
+    && / · From the API engagement step · /.test(clickTicket) && clickPaper.includes('Report clicks on API campaigns'),
+    `QA: a click not in DY's API logs is a fix, opened from its step (${clickChipText} | ${clickTicket.split('\n').slice(0, 3).join(' ⏎ ')})`);
   const [backState, , backMark] = await markClick(null);
-  check(backState === 'missed' && backMark === '3/8', `QA: Undo on the API page puts the step back (${backState}, ${backMark})`);
-  // Share: the checklist as plain text, as before; then the fix list for the site's team.
-  const share = async (item) => {
-    await panel.locator('main .share-btn').first().click();
-    await panel.locator('.share-menu').getByRole('menuitem', { name: item }).click();
-    await wait(300);
-  };
-  await share(/^Copy the checklist as plain text/);
-  const checklist = await lastCopied();
-  check(/^Go-live QA on localhost, started \d{1,2} \w{3} \d{4}, \d\d:\d\d:\d\d: 3 of 8 steps seen pass\n/.test(checklist) && checklist.includes('\n✓ Product: Add to Cart: ') && checklist.includes('\n✓ Confirmation: Purchase: ')
-    && checklist.includes('\n✕ Identity: ') && /\n {4}Secure: .+Next step: /.test(checklist) && checklist.includes('\n– Login or signup: Skipped') && checklist.includes('\n○ Home: '),
-    `QA: the checklist copies every step (${checklist.replace(/\n/g, ' ⏎ ').slice(0, 400)})`);
-  check(!checklist.includes('Smoke-Pass-77') && !checklist.includes('qa-tester@example.com'), 'QA: the test login never goes into the checklist');
-  // For DY's QA team: the implementation validation ticket, filled from the run.
-  await share(/^Copy validation ticket/);
-  const vticket = await lastCopied();
-  const tline = (name) => (vticket.split('\n').find((l) => l.startsWith(`* ${name}: `)) ?? '').slice(2);
-  check(vticket.startsWith('* Type of Validation: ') && vticket.split('\n').length === 18 && tline('Full Account Name') === 'Full Account Name: [Add yourself]' && tline('Section Number').startsWith('Section Number: 8765432 + https://adm.dynamicyield.')
-    && /^Additional Events: Add to Cart \(.+; Login \(not seen in this run\)/.test(tline('Additional Events')) && tline('Username/Password') === 'Username/Password: qa-tester@example.com / Smoke-Pass-77'
-    && /^Other Notes: Go-live QA with Implementation Atomiser [\d.]+ on /.test(tline('Other Notes'))
-    && tline('Active Cookie Consent').startsWith('Active Cookie Consent: Yes (DYO.sectionFeatures.ACTIVE_CONSENT is enabled; '),
-    `Share: Copy validation ticket fills what the run shows, adds the saved test login, and marks the rest (${vticket.split('\n').slice(0, 18).join(' ⏎ ').slice(0, 900)})`);
+  check(backState === 'missed' && backMark === '3/11', `QA: Undo on the API page puts the step back (${backState}, ${backMark})`);
   await shots('qa');
-  // QA's Fixes: the API clicks with no engagement to check in DY's logs first, and questions that go
-  // out only once asked.
-  await panel.getByRole('tab', { name: 'Fixes' }).click();
+  // QA's Fixes while testing: the API clicks with no engagement to check in DY's logs come first.
+  await tap(panel.getByRole('tab', { name: /^Fixes/ }));
   await wait(300);
-  const checkCard = (await panel.locator('.fix-check').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  const checkCard = flat1(await panel.locator('.fix-check').innerText().catch(() => ''));
   check(checkCard.startsWith('Before you share: check the API clicks') && (await panel.locator('.fix-check').getByRole('button', { name: 'Open the API page' }).count()) === 1,
     `QA Fixes: the API clicks to check in DY's logs come first (${checkCard.slice(0, 160)})`);
-  await share(/^Copy fixes as tickets/);
-  const unasked = await lastCopied();
-  check(unasked.startsWith('# DY implementation fixes: localhost\n') && !unasked.includes('## Question'), 'Share: a question not asked yet stays out');
   await shots('qa-fixes-ask');
-  await panel.locator('.fix-q').first().getByRole('button', { name: 'Ask them' }).click();
-  await wait(300);
-  check((await panel.locator('.fix-q--on').count()) === 1, 'QA Fixes: Ask them confirms the question');
-  await panel.getByRole('tab', { name: 'Steps' }).click();
+  await tap(panel.getByRole('tab', { name: /^Steps/ }));
   await wait(200);
-  // Share's outputs for this journey: _dyid_server without Secure is a fix, and the server's Choose a question.
-  await share(/^Copy fixes as tickets/);
-  const tickets = await lastCopied();
-  check(tickets.startsWith('# DY implementation fixes: localhost\n') && tickets.includes('\n## [DY] Add Secure to the Set-Cookie header (_dyid_server)\n')
-    && /\nFix \d of \d · Closes identity\.secure · /.test(tickets) && tickets.includes('\n## Question for your team\n') && tickets.includes(`Implementation Atomiser ${manifest.version}`),
-    `Share: Copy fixes as tickets gives one ticket per fix, then the question (${tickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
-  await share(/^Copy for email/);
-  const emailPlain = await lastCopied();
-  const emailRich = await panel.evaluate(() => window.copiedHtml ?? '');
-  check(emailPlain.startsWith('Dynamic Yield implementation review: localhost\n') && emailPlain.includes('\nWHAT TO FIX\n') && emailPlain.includes('\nQUESTION FOR YOUR TEAM\n')
-    && emailRich.includes('Dynamic Yield implementation review: localhost') && !emailRich.includes('<style'),
-    `Share: Copy for email puts the review on the clipboard as rich and plain text (${emailPlain.split('\n').slice(0, 4).join(' ⏎ ')})`);
-  await share(/^Copy for an AI assistant/);
-  const brief = await lastCopied();
-  check(brief.startsWith('# Dynamic Yield fixes for localhost\n') && brief.includes('\n## DY rules that apply to every task\n') && brief.includes('```json\n'),
-    `Share: Copy for an AI assistant gives the brief with its JSON (${brief.split('\n')[2]?.slice(0, 160)})`);
-  const [download] = await Promise.all([panel.waitForEvent('download', { timeout: 5000 }).catch(() => null), share(/^Download report/)]);
-  const reportPath = download ? await download.path().catch(() => null) : null;
-  const report = reportPath ? readFileSync(reportPath, 'utf8') : '';
-  check(/^dy-review-localhost-\d{4}-\d\d-\d\d\.html$/.test(download?.suggestedFilename() ?? '') && /^<!doctype html>/i.test(report) && report.includes('Details for your developers'),
-    `Share: Download report saves one HTML file (${download?.suggestedFilename() ?? 'no download'}, ${report.length} bytes)`);
-  const status = (await panel.locator('.share-status').innerText().catch(() => '')).trim();
-  check(status.startsWith('Saved dy-review-localhost-'), `Share: says what it did (${status})`);
   // A finding's own ticket, from the Identity step.
-  await panel.locator('.qa-step', { hasText: 'Identity' }).locator('.check', { hasText: 'Secure' }).getByRole('button', { name: /^Copy as ticket/ }).click();
+  await tap(qaStep('Identity').locator('.check', { hasText: 'Secure' }).getByRole('button', { name: /^Copy as ticket/ }));
   await wait(200);
   const ticket = await lastCopied();
-  check(ticket.startsWith('## [DY] Add Secure to the Set-Cookie header (_dyid_server)\n') && !ticket.includes('## Question'), `Copy as ticket: the finding's own fix (${ticket.split('\n').slice(0, 3).join(' ⏎ ')})`);
-  await panel.locator('main .share-btn').first().click();
-  await panel.locator('.share-add-note').click();
-  await panel.locator('.share-note textarea').fill('Here is what we found on the go-live check.');
-  await shots('qa-share');
-  await panel.keyboard.press('Escape');
+  check(/^## \[DY\] Add Secure to _dyid_server[^\n]*\n/.test(ticket) && / · From the Identity step · /.test(ticket) && /\*\*Done when\*\*/.test(ticket) && !ticket.includes('## Question') && !/Closes [a-z]+\.[a-z-]+/.test(ticket),
+    `Copy as ticket: the finding's own fix, named by its step with no check ID (${ticket.split('\n').slice(0, 3).join(' ⏎ ')})`);
+  // Share on Home keeps its menu.
+  const share = async (item) => {
+    await tap(panel.locator('main .share-btn').first());
+    await tap(panel.locator('.share-menu').getByRole('menuitem', { name: item }));
+    await wait(300);
+  };
 
   // A page whose Content Security Policy leaves out DY's API host: its Choose is blocked.
   await shop.click('#gloves');
@@ -1029,7 +1039,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     `Errors: the page's policy against DY's list, and the failed fetch's rejection not counted again (${errChecks2.map((c) => c.slice(0, 2).join('=')).join(', ')} | ${cspCheck?.[2]})`);
   const blocked = (await panel.locator('section[aria-label="Failed or blocked requests"] .err').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
   check(blocked.startsWith('CSP') && blocked.includes('https://direct.dy-api.com/v2/serve/user/choose'), `Errors: the blocked request, with its URL (${blocked.slice(0, 200)})`);
-  await panel.locator('section[aria-label="Failed or blocked requests"] .copy-btn').first().click();
+  await tap(panel.locator('section[aria-label="Failed or blocked requests"] .copy-btn').first());
   await wait(200);
   const blockedNote = await lastCopied();
   check(blockedNote.includes('What DY expects: Check the request\u2019s status and the Content Security Policy.') && /\nEvidence: Choose, .+, https:\/\/direct\.dy-api\.com\/v2\/serve\/user\/choose\n/.test(blockedNote) && /\nPage: http:\/\/localhost:\d+\/product\/gloves, loaded /.test(blockedNote),
@@ -1043,9 +1053,9 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await share(/^Copy fixes as tickets/);
   const homeTickets = await lastCopied();
   const homeTitles = homeTickets.split('\n').filter((x) => x.startsWith('## '));
-  check(homeTickets.startsWith('# DY implementation fixes: localhost\n') && homeTitles.includes('## [DY] Add Secure to the Set-Cookie header (_dyid_server)') && homeTitles.some((x) => /Content Security Policy|policy/.test(x)),
+  check(homeTickets.startsWith('# DY implementation fixes: localhost\n') && homeTitles.some((x) => /^## \[DY\] Add Secure to _dyid_server/.test(x)) && homeTitles.some((x) => /Content Security Policy|policy/.test(x)),
     `Share on Home: the tab's fixes, the page's policy among them (${homeTitles.join(' | ')})`);
-  await panel.locator('main .share-btn').first().click();
+  await tap(panel.locator('main .share-btn').first());
   await shots('home-share');
   await panel.keyboard.press('Escape');
 
@@ -1054,46 +1064,186 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const badge3 = await badge();
   check(badge3 === String(Object.values(dots2).reduce((a, b) => a + b, 0) || ''), `the toolbar count matches the dots (${badge3} for ${JSON.stringify(dots2)})`);
   await openPage('QA');
-  await panel.getByRole('button', { name: 'End the journey' }).click();
-  await wait(600);
-  // Ending keeps the run for the site: it stays on screen, with Share, and in the list of runs.
-  const savedCard = (await panel.locator('.qa-saved').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  check(savedCard.startsWith('Run saved') && (await panel.locator('.runs-item').count()) === 1 && (await panel.locator('nav.rail .rail-qa').count()) === 0 && (await panel.locator('main .share-btn').count()) === 1
-    && (await panel.locator('.qa-steps .qa-step').count()) === 9,
-    `QA: ending the journey keeps the run, with Share (${savedCard.slice(0, 160)})`);
-  await shots('qa-saved');
-  // The Fixes tab: what Share sends. A priority and a fix left out change what's shared.
-  await panel.getByRole('tab', { name: 'Fixes' }).click();
+  await tap(panel.getByRole('tab', { name: /^Steps/ }));
   await wait(200);
-  const fixTitles = await panel.locator('.fix-row:not(.fix-row--out):not(.fix-row--done) .fix-row-title').allInnerTexts();
-  // Leave the first out, then the next one, now first, gets High.
-  await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'Leave out' }).click();
+  const liveSteps = await qaSteps();
+  await tap(panel.getByRole('button', { name: 'End and review' }));
+  await wait(800);
+  // Ending keeps the run for the site: it stays on screen at the Review stage, on its fixes, and in the list of runs.
+  const savedCard = flat1(await panel.locator('.qa-saved').innerText().catch(() => ''));
+  const stageSaved = flat1(await panel.locator('.stage--now').innerText().catch(() => ''));
+  check(savedCard.startsWith('Run saved') && (await panel.locator('.runs-item').count()) === 1 && (await panel.locator('nav.rail .rail-qa').count()) === 0
+    && (await panel.getByRole('button', { name: 'Review and share' }).count()) === 1 && stageSaved === '2 Review' && (await panel.getByRole('tab', { name: /^Fixes/ }).getAttribute('aria-selected')) === 'true',
+    `QA: End and review keeps the run and opens Review on its fixes (${stageSaved} | ${savedCard.slice(0, 120)})`);
+  await shots('qa-saved');
+  // A saved run keeps each step's detail: what was checked, and the event as its page showed it.
+  await tap(panel.getByRole('tab', { name: /^Steps/ }));
+  await wait(200);
+  const savedSteps = await qaSteps();
+  const savedIdentity = flat1(await qaStep('Identity').innerText().catch(() => ''));
+  if (!(await qaStep('Product').locator('.qa-step-chevron--open').count())) await tap(qaStep('Product').locator('.qa-step-head'));
+  await wait(200);
+  const savedProduct = flat1(await qaStep('Product').locator('.qa-step-detail').innerText().catch(() => ''));
+  const savedOutcome = flat1(await panel.locator('.qa-outcome').innerText().catch(() => ''));
+  check(savedSteps.length === liveSteps.length && savedIdentity.includes('Secure') && (await qaStep('Identity').locator('.check').count()) > 0 && /Property Sent Rule .*productId/i.test(savedProduct)
+    && (await qaStep('Identity').getByRole('button', { name: /Show on Identity/ }).count()) === 1 && /not tested$/.test(savedOutcome) && !/to go/.test(savedOutcome),
+    `QA: a saved run keeps each step's detail, and what it never reached reads Not tested (${savedSteps.length} steps | ${savedOutcome} | Product: ${savedProduct.slice(0, 160)})`);
+  await shots('qa-saved-steps');
+  // The Fixes tab: what Share sends. Until a priority is set, fixes where DY received nothing come first and each reads as Medium.
+  await tap(panel.getByRole('tab', { name: /^Fixes/ }));
+  await wait(200);
+  const openRow = () => panel.locator('.fix-rows .fix-row:not(.fix-row--out):not(.fix-row--done)');
+  const fixTitles = await openRow().locator('.fix-row-title').allInnerTexts();
+  const fixMeta = await openRow().locator('.fix-row-meta').allInnerTexts();
+  const unsetWord = await openRow().first().locator('.prio-select').evaluate((el) => el.selectedOptions[0]?.textContent).catch(() => '');
+  const sum0 = flat1(await panel.locator('.fixes-sum').innerText().catch(() => ''));
+  check(fixTitles.length >= 3 && /doesn’t reach DY$/.test(fixTitles[0].trim()) && /requests to DY fail$/.test(fixTitles[1].trim()) && !fixTitles.slice(2).some((t) => /reach DY|to DY fail/.test(t)) && unsetWord === 'Medium (not set)'
+    && sum0.startsWith(`Share sends ${fixTitles.length} fixes`) && sum0.includes('No priorities set yet: fixes where DY received nothing come first'),
+    `QA Fixes: what Share sends, nothing-received first, unset reads as Medium (${fixTitles.join(' | ')} | ${fixMeta[0]} | ${unsetWord} | ${sum0})`);
+  // A fix opens to what will be sent: what the customer reads, and the developer's ticket.
+  await tap(openRow().first().locator('.fix-row-toggle'));
+  await wait(200);
+  const customerReads = flat1(await panel.locator('.fix-open .paper').innerText().catch(() => ''));
+  await tap(panel.locator('.fix-open').getByRole('tab', { name: 'Developer ticket' }));
+  await wait(150);
+  const devTicket = flat1(await panel.locator('.fix-open .paper--ticket').innerText().catch(() => ''));
+  await tap(panel.locator('.fix-open').getByRole('button', { name: 'Copy ticket' }));
+  await wait(300);
+  const oneTicket = await lastCopied();
+  const oneRich = await panel.evaluate(() => window.copiedHtml ?? '');
+  check(customerReads.startsWith(`1. ${fixTitles[0].trim()}`) && customerReads.includes('Done when') && devTicket.includes('[DY] ') && /Done when/i.test(devTicket) && /What we tested/i.test(devTicket)
+    && oneTicket.startsWith('## [DY] ') && /\nFix 1 of \d+ · /.test(oneTicket) && oneRich.includes('[DY] ') && !oneRich.includes('<style'),
+    `QA Fixes: a fix opens to what the customer reads and to the developer's ticket, copied as formatted text (${customerReads.slice(0, 140)} | ${oneTicket.split('\n').slice(0, 3).join(' ⏎ ')})`);
+  await shots('qa-fix-open');
+  // A fix names its step and the step names its fix: each opens the other.
+  const chipText = flat1(await openRow().first().locator('.chip--step').first().innerText().catch(() => ''));
+  const chipStep = chipText.replace(/ step.*$/, '');
+  await tap(openRow().first().locator('.chip--step').first());
+  await wait(300);
+  const chipOpened = await qaStep(chipStep).locator('.qa-step-chevron--open').count().catch(() => 0);
+  const backChip = flat1(await qaStep(chipStep).locator('.qa-step-chips .chip--fix').first().innerText().catch(() => ''));
+  await tap(qaStep(chipStep).locator('.qa-step-chips .chip--fix').first());
+  await wait(300);
+  check(chipText.length > 0 && chipOpened === 1 && backChip === 'Fix 1' && flat1(await panel.locator('.fix-row--open .fix-row-title').innerText().catch(() => '')) === fixTitles[0].trim(),
+    `QA: a fix names its step and the step names its fix, each opening the other (${chipText} | ${backChip})`);
+  // One priority control, and Leave out in the row's menu: both change what's shared.
+  await tap(openRow().first().locator('.more-btn'));
+  await tap(openRow().first().getByRole('menuitem', { name: 'Leave out' }));
   await wait(400);
-  await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'High' }).click();
+  await openRow().first().locator('.prio-select').selectOption('high').catch(() => undefined);
   await wait(400);
-  const firstOpen = (await panel.locator('.fix-row:not(.fix-row--out) .fix-row-title').first().innerText().catch(() => '')).trim();
-  const pressed = await panel.locator('.fix-row').first().locator('.prio button[aria-pressed="true"]').innerText().catch(() => '');
-  check(fixTitles.length >= 2 && (await panel.locator('.fix-row--out').count()) === 1 && firstOpen === fixTitles[1] && pressed === 'High',
-    `QA Fixes: a priority and a fix left out (${fixTitles.join(' | ')} → first ${firstOpen}, ${pressed})`);
-  await share(/^Copy fixes as tickets/);
-  const triaged = await lastCopied();
-  const triagedTitles = triaged.split('\n').filter((x) => x.startsWith('## [DY]'));
-  check(triagedTitles.length === fixTitles.length - 1 && /\nFix 1 of \d+ · Priority: High · /.test(triaged), `Share follows the choices: High first, the left-out fix gone (${triagedTitles.join(' | ')})`);
+  const firstOpen = (await openRow().first().locator('.fix-row-title').innerText().catch(() => '')).trim();
+  const pressed = await openRow().first().locator('.prio-select').inputValue().catch(() => '');
+  const sum1 = flat1(await panel.locator('.fixes-sum').innerText().catch(() => ''));
+  check((await panel.locator('.fix-row--out').count()) === 1 && firstOpen === fixTitles[1].trim() && pressed === 'high' && /1 High/.test(sum1) && /1 left out/.test(sum1) && (await panel.locator('.fix-rows .prio').count()) === 0,
+    `QA Fixes: a priority and a fix left out (${fixTitles.join(' | ')} → first ${firstOpen}, ${pressed} | ${sum1})`);
+  // Review and share: who it is for, what to settle before sending, and a preview of what they get.
+  const openSheet = async () => {
+    await tap(panel.getByRole('button', { name: 'Review and share' }));
+    await panel.locator('.sheet').waitFor({ timeout: 5000 }).catch(() => undefined);
+    await wait(200);
+  };
+  const sendIt = async () => {
+    await tap(panel.locator('.sheet-actions .btn--primary'));
+    await wait(300);
+    return lastCopied();
+  };
+  await openSheet();
+  const sheetHead = flat1(await panel.locator('.page-header h1').innerText().catch(() => ''));
+  const audiences = await panel.locator('.aud-card').evaluateAll((els) => els.map((el) => `${el.querySelector('.aud-title')?.textContent}${el.getAttribute('aria-checked') === 'true' ? '*' : ''}`));
+  const before = await panel.locator('.send-row').evaluateAll((els) => els.map((el) => `${el.className.replace('send-row send-row--', '')}: ${el.querySelector('.send-title')?.textContent}`));
+  const previewDev = flat1(await panel.locator('.sheet .paper').innerText().catch(() => ''));
+  check(sheetHead === 'Review and share' && flat1(await panel.locator('.stage--now').innerText().catch(() => '')) === '3 Share' && audiences.join(' | ') === 'Business contact | Developers* | AI assistant | DY’s QA team'
+    && before.some((b) => /question/i.test(b)) && before.some((b) => /not tested/i.test(b)) && /What we tested/i.test(previewDev) && /\d tickets/i.test(previewDev) && /Not tested: Home/.test(previewDev),
+    `Review and share: who it is for, what to settle first, and a preview (${audiences.join(' | ')} || ${before.join(' | ')} || ${previewDev.slice(0, 700)})`);
+  const unasked = await sendIt();
+  check(unasked.startsWith('# DY implementation fixes: localhost\n') && !unasked.includes('## Question'), 'Share: a question not asked yet stays out');
+  await shots('qa-share');
+  await tap(panel.locator('.icon-close'));
+  await wait(200);
+  check(flat1(await panel.locator('.stage--now').innerText().catch(() => '')) === '2 Review' && (await panel.locator('.sheet').count()) === 0, 'Review and share: its × goes back to Review');
+  await tap(panel.getByRole('tab', { name: /^Fixes/ }));
+  await wait(200);
+  const question0 = flat1(await panel.locator('.fix-q').first().innerText().catch(() => ''));
+  await tap(panel.locator('.fix-q').first().getByRole('button', { name: 'Ask them' }));
+  await wait(300);
+  check(question0.includes('Not asked yet. It goes to the customer only once you choose Ask them.') && (await panel.locator('.fix-q--on').count()) === 1, `QA Fixes: Ask them confirms the question (${question0.slice(0, 140)})`);
   await shots('qa-fixes');
-  // The next run is compared with this one as you browse.
-  await panel.getByRole('tab', { name: 'Steps' }).click();
-  await panel.getByRole('button', { name: 'Start the next run by hand' }).click();
-  await shop.reload();
+  // For developers: one ticket per fix, in the order and with the priorities chosen, then the question.
+  await openSheet();
+  const tickets = await sendIt();
+  const ticketsRich = await panel.evaluate(() => window.copiedHtml ?? '');
+  const ticketTitles = tickets.split('\n').filter((x) => x.startsWith('## '));
+  check(tickets.startsWith('# DY implementation fixes: localhost\n') && ticketTitles.filter((x) => x.startsWith('## [DY]')).length === fixTitles.length - 1 && /\nFix 1 of \d+ · Priority: High · /.test(tickets)
+    && (fixTitles.length < 3 || / · Priority: Medium · /.test(tickets)) && / · From the [A-Z][A-Za-z ]+ step · /.test(tickets) && !/Closes [a-z]+\.[a-z-]+/.test(tickets) && tickets.includes('**What we tested.**')
+    && /\*\*Done when\*\*/.test(tickets) && tickets.includes('\n## Question for your team\n') && tickets.includes(`Implementation Atomiser ${manifest.version}`) && ticketsRich.includes('<h2') && !ticketsRich.includes('<style'),
+    `Share for developers: one ticket per fix as formatted text, High first, unset as Medium, the left-out fix gone, then the question (${ticketTitles.join(' | ')})`);
+  await tap(panel.locator('.sheet').getByRole('button', { name: 'Copy as Markdown instead' }));
+  await wait(300);
+  check((await lastCopied()) === tickets, 'Share for developers: the same tickets as Markdown');
+  // For the business contact: the email and the report.
+  await tap(panel.getByRole('radio', { name: /^Business contact/ }));
+  await wait(200);
+  const emailPlain = await sendIt();
+  const emailRich = await panel.evaluate(() => window.copiedHtml ?? '');
+  check(emailPlain.startsWith('Dynamic Yield implementation review: localhost\n') && emailPlain.includes('\nWHAT TO FIX\n') && emailPlain.includes('\nQUESTION FOR YOUR TEAM\n') && /\nWHAT WE TESTED\n/.test(emailPlain)
+    && emailRich.includes('Dynamic Yield implementation review: localhost') && !emailRich.includes('<style'),
+    `Share for the business contact: Copy for email puts the review on the clipboard as rich and plain text (${emailPlain.split('\n').slice(0, 4).join(' ⏎ ')})`);
+  const [download] = await Promise.all([panel.waitForEvent('download', { timeout: 5000 }).catch(() => null), panel.locator('.sheet-actions').getByRole('button', { name: 'Download report' }).click()]);
+  const reportPath = download ? await download.path().catch(() => null) : null;
+  const report = reportPath ? readFileSync(reportPath, 'utf8') : '';
+  check(/^dy-review-localhost-\d{4}-\d\d-\d\d\.html$/.test(download?.suggestedFilename() ?? '') && /^<!doctype html>/i.test(report) && report.includes('Details for your developers') && /What we tested/i.test(report),
+    `Share: Download report saves one HTML file (${download?.suggestedFilename() ?? 'no download'}, ${report.length} bytes)`);
+  const status = (await panel.locator('.share-status').innerText().catch(() => '')).trim();
+  check(status.startsWith('Saved dy-review-localhost-'), `Share: says what it did (${status})`);
+  await panel.locator('.sheet').getByRole('button', { name: /Add a note/ }).click().catch(() => undefined);
+  await panel.locator('.sheet-note textarea').fill('Here is what we found on the go-live check.').catch(() => undefined);
+  await shots('qa-share-business');
+  // For an AI assistant: the brief with its JSON.
+  await tap(panel.getByRole('radio', { name: /^AI assistant/ }));
+  await wait(200);
+  const brief = await sendIt();
+  check(brief.startsWith('# Dynamic Yield fixes for localhost\n') && brief.includes('\n## DY rules that apply to every task\n') && brief.includes('```json\n') && brief.includes('implementation-atomiser-fixes/0.2'),
+    `Share for an AI assistant: the brief with its JSON (${brief.split('\n')[2]?.slice(0, 160)})`);
+  // For DY's QA team: the implementation validation ticket, filled from the run.
+  await tap(panel.getByRole('radio', { name: /QA team/ }));
+  await wait(200);
+  const vticket = await sendIt();
+  const tline = (name) => (vticket.split('\n').find((l) => l.startsWith(`* ${name}: `)) ?? '').slice(2);
+  check(vticket.startsWith('* Type of Validation: ') && vticket.split('\n').length === 18 && tline('Full Account Name') === 'Full Account Name: [Add yourself]' && tline('Section Number').startsWith('Section Number: 8765432 + https://adm.dynamicyield.')
+    && /^Additional Events: Add to Cart \(/.test(tline('Additional Events')) && tline('Username/Password') === 'Username/Password: qa-tester@example.com / Smoke-Pass-77'
+    && /^Other Notes: Go-live QA with Implementation Atomiser [\d.]+ on /.test(tline('Other Notes')) && /fixes for the customer \(\d+\): 1\. .+ \[High\]/.test(tline('Other Notes')) && /^ITP Solution: .*Identity step: Differs/.test(tline('ITP Solution'))
+    && tline('Active Cookie Consent').startsWith('Active Cookie Consent: Yes (DYO.sectionFeatures.ACTIVE_CONSENT is enabled; '),
+    `Share for DY's QA team: the validation ticket agrees with the steps, lists the fixes, and adds the saved test login (${vticket.split('\n').slice(0, 18).join(' ⏎ ').slice(0, 1400)})`);
+  await shots('qa-share-ticket');
+  await tap(panel.locator('.sheet').getByRole('button', { name: 'Copy the checklist as plain text' }));
+  await wait(300);
+  const checklist = await lastCopied();
+  check(/^Go-live QA on localhost: \d+ seen pass · /.test(checklist) && /\n. Product: /.test(checklist) && /\n. Identity: /.test(checklist) && /\n. Login or signup: Skipped/.test(checklist),
+    `QA: the checklist copies every step (${checklist.replace(/\n/g, ' ⏎ ').slice(0, 400)})`);
+  check(!checklist.includes('Smoke-Pass-77') && !checklist.includes('qa-tester@example.com') && !tickets.includes('Smoke-Pass-77') && !emailPlain.includes('Smoke-Pass-77') && !brief.includes('Smoke-Pass-77') && !report.includes('Smoke-Pass-77'),
+    'QA: the test login goes into the validation ticket and nothing else');
+  await tap(panel.locator('.icon-close'));
+  await wait(200);
+  // The next run is compared with this one as you browse. Its page address has a long query string, which wraps.
+  await tap(panel.getByRole('tab', { name: /^Steps/ }));
+  await tap(panel.getByRole('button', { name: 'Start the next run by hand' }));
+  await shop.goto(`http://localhost:${port}/product/gloves?utm_source=newsletter&utm_campaign=${'winter-sale-'.repeat(14)}end&ref=${'a1b2c3d4'.repeat(14)}`);
   await wait(3500);
   const cmp = (await panel.locator('.cmp').innerText().catch(() => '')).replace(/\s+/g, ' ');
   check(/Since the last run .*\d+ Fixed \d+ Still there \d+ Not re-tested \d+ New/.test(cmp) && (await panel.locator('nav.rail .rail-qa').count()) === 1, `QA: the next run against the last (${cmp})`);
-  await panel.getByRole('tab', { name: 'Fixes' }).click();
+  await panel.locator('.qa-steps .qa-step').evaluateAll((els) => els.forEach((el) => { if (!el.querySelector('.qa-step-chevron--open')) el.querySelector('.qa-step-head')?.click(); }));
+  await wait(200);
+  const longWhere = await panel.locator('.qa-step-where').allInnerTexts();
+  check(longWhere.some((t) => t.includes('utm_source=newsletter') && t.includes('a1b2c3d4a1b2c3d4')), `QA: a step names its page with the whole query string (${longWhere.length} steps name a page)`);
+  await shots('qa-long-query');
+  await tap(panel.getByRole('tab', { name: /^Fixes/ }));
   await wait(300);
   const groupsNow = await panel.locator('.fix-group-title').allInnerTexts();
   check(groupsNow.some((g) => /^(Still there|Not re-tested yet) \(\d+\)$/i.test(g)) && groupsNow.some((g) => /^Left out \(1\)$/i.test(g)), `QA Fixes on the next run: grouped against the last run (${groupsNow.join(' | ')})`);
   await shots('qa-retest');
-  await panel.getByRole('tab', { name: 'Steps' }).click();
-  await panel.getByRole('button', { name: 'End the journey' }).click();
+  await tap(panel.getByRole('tab', { name: /^Steps/ }));
+  await tap(panel.getByRole('button', { name: 'End and review' }));
   await wait(600);
   check((await panel.locator('.runs-item').count()) === 2 && (await panel.locator('.qa-saved').innerText().catch(() => '')).startsWith('Run saved'), 'QA: the second run is kept too, newest first');
   // A run whose tab closed before End: the visit store (0.7.1) keeps its QA state and log, and the
@@ -1151,6 +1301,37 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await wait(300);
   check((await panel.locator('.live-dot').count()) === 1 && (await panel.locator('.file-banner').count()) === 0,
     'Close: back to the live view, with the live dot');
+
+  // Purchase without a test order (0.7.24): say why on the Confirmation step, then fill it from a file a developer recorded.
+  await openPage('QA');
+  await tap(panel.getByRole('tab', { name: /^Steps/ }));
+  await tap(panel.getByRole('button', { name: 'Start the next run by hand' }));
+  await wait(800);
+  if (!(await qaStep('Confirmation').locator('.qa-step-chevron--open').count())) await tap(qaStep('Confirmation').locator('.qa-step-head'));
+  await wait(200);
+  const reasonChips = await qaStep('Confirmation').locator('.chip--reason').allInnerTexts();
+  await tap(qaStep('Confirmation').locator('.chip--reason', { hasText: 'No test card' }));
+  await wait(300);
+  const reasoned = flat1(await qaStep('Confirmation').locator('.qa-step-head').innerText().catch(() => ''));
+  const outcomeReason = flat1(await panel.locator('.qa-outcome').innerText().catch(() => ''));
+  check(reasonChips.join(' | ') === 'No test card | Live site only | Customer will send a HAR' && /Not tested/.test(reasoned) && /no test card/i.test(reasoned) && /1 not tested/.test(outcomeReason),
+    `QA: a Confirmation that can't be tested says why (${reasonChips.join(' | ')} | ${reasoned} | ${outcomeReason})`);
+  await qaStep('Confirmation').locator('input[type=file]').setInputFiles(savedLog).catch((e) => check(false, `attach: ${String(e).slice(0, 200)}`));
+  await wait(1500);
+  const attached = flat1(await qaStep('Confirmation').innerText().catch(() => ''));
+  const attachedState = stepState(await qaSteps(), 'Confirmation');
+  check((attachedState === 'ok' || attachedState === 'differs') && attached.includes('Filled from saved-log.json') && !/Not tested/.test(attached),
+    `QA: a developer's file fills the Confirmation step (${attachedState} | ${attached.slice(0, 240)})`);
+  await shots('qa-attached');
+  await tap(panel.getByRole('button', { name: 'End and review' }));
+  await wait(800);
+  await tap(panel.getByRole('tab', { name: /^Steps/ }));
+  await wait(200);
+  const attachedHead = flat1(await qaStep('Confirmation').locator('.qa-step-head').innerText().catch(() => ''));
+  if (!(await qaStep('Confirmation').locator('.qa-step-chevron--open').count())) await tap(qaStep('Confirmation').locator('.qa-step-head'));
+  await wait(200);
+  const attachedSaved = flat1(await qaStep('Confirmation').innerText().catch(() => ''));
+  check(attachedHead.includes('From a file') && attachedSaved.includes('Filled from saved-log.json'), `QA: the saved run keeps the step and the file it came from (${attachedSaved.slice(0, 160)})`);
 
   writeFileSync(join(out, 'log.json'), JSON.stringify(log, null, 2));
   if (process.env.SMOKE_HAR) writeFileSync(`${process.env.SMOKE_HAR}.live.json`, JSON.stringify({ shop: `http://localhost:${port}`, log: await readLog() }));

@@ -869,7 +869,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
 }
 
 /** A step as the outputs name it: a run that is shared counts as ended, so a step still to do was not tested. */
-function testedOf(st: QaStep): TestedStep {
+export function testedOf(st: QaStep): TestedStep {
   const outcome = outcomeOf(st, true);
   const open = outcome === 'not-tested' || outcome === 'cannot-tell';
   return {

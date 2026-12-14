@@ -459,7 +459,10 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   const r = judgeIdentity(log);
   const at = r.removedAt;
   if (at === undefined) return r;
-  const before = judgeIdentity(log.filter((e) => e.t < at));
+  // The browser's own record of the removal may be stamped a moment before the page's note of the
+  // write that made it: it is the removal too, not the cookie as it was before.
+  const removal = (e: LogEntry) => e.k === 'cookie-change' && e.removed && e.cookie.name === '_dyid_server' && at - e.t <= MATCH_WINDOW_MS;
+  const before = judgeIdentity(log.filter((e) => e.t < at && !removal(e)));
   if (!before.dyidServer) return r;
   // One row per check: the cookie as it was before the opt-out, then what the opt-out did. The
   // cookie written again after it (with _dyid gone) mustn't add a second set of the same rows.

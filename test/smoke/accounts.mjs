@@ -120,12 +120,12 @@ try {
   await wait(500);
   await shop.goto(url('www.shop-one.test', '/product/1'));
   await wait(1500);
-  await panel.getByRole('button', { name: 'End the journey' }).click();
+  await panel.getByRole('button', { name: 'End and review' }).click();
   await wait(800);
   await panel.getByRole('tab', { name: /^Fixes/ }).click();
   await wait(300);
   const fixCount = await panel.locator('.fix-row').count();
-  await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'High' }).click();
+  await panel.locator('.fix-row').nth(0).locator('.prio-select').selectOption('high');
   await wait(500);
   check(fixCount >= 2, `a QA run saved on shop-one.test with fixes (${fixCount})`);
 

@@ -154,6 +154,10 @@ export function qaKey(tabId: number): string {
 export interface QaState {
   since: number;
   skipped: string[];
+  /** Steps the account manager said can't be tested in this run, with why (from 0.7.24). */
+  notTested?: Record<string, string>;
+  /** Steps filled from a file a developer recorded: { id, file, step } as src/checks/qa.ts reads them (from 0.7.24). */
+  attached?: Array<{ id: string; file: string; step: unknown }>;
 }
 
 /** Append entries, keeping the newest MAX_ENTRIES. */

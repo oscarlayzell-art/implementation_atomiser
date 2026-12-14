@@ -180,7 +180,7 @@ try {
     return flat('main');
   };
   text = await openPage('QA');
-  check(text.includes(`${harName} ·`) && text.includes('The journey in this file, step by step.') && (await panel.getByRole('button', { name: 'End the journey' }).count()) === 0, 'QA: the journey in the file, with no End button');
+  check(text.includes(`${harName} ·`) && text.includes('The journey in this file, step by step.') && (await panel.getByRole('button', { name: 'End and review' }).count()) === 0, 'QA: the journey in the file, with no End button');
   check(text.includes('A HAR can’t show DY.userActiveConsent'), 'QA: the consent step needs the live site');
   check(/^\d+\/\d+$/.test(await flat('nav.rail .rail-qa')), `QA: the rail shows the steps passed (${await flat('nav.rail .rail-qa')})`);
   await shots('file-qa');

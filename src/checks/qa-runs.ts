@@ -4,9 +4,9 @@
 // only when the new run saw the same check pass; one the new run didn't get to is "not re-tested".
 // The tool never sets a priority itself. Pure, so it's tested in Node.
 
-import { closesOf, type CheckSeen, type FixItem, type FixList, type FixQuestion, type FixReview } from './fixes.ts';
+import { closesOf, testedOf, type CheckSeen, type FixItem, type FixList, type FixQuestion, type FixReview } from './fixes.ts';
 import { summaryText } from './fixes-catalogue.ts';
-import { QA_STEPS, qaCounts, type QaCounts, type QaEvidence, type QaReport, type QaShow, type QaStatus, type QaStep, type QaStepId } from './qa.ts';
+import { QA_STEPS, qaCounts, stepWord, type QaCounts, type QaEvidence, type QaReport, type QaShow, type QaStatus, type QaStep, type QaStepId } from './qa.ts';
 import type { PlanStep } from './recording.ts';
 import type { Check } from './types.ts';
 import type { ValidationTicket } from './validation-ticket.ts';
@@ -245,6 +245,48 @@ export function snapshotRun(o: {
     ...(o.ticket ? { ticket: o.ticket } : {}),
     ...(o.journey?.length ? { journey: o.journey } : {}),
     ...(o.replay ? { replay: o.replay } : {}),
+  };
+}
+
+/** A saved run's fix list with how each step stood. A run saved before 0.7.24 kept its steps but not `tested`. */
+export function runFixes(r: Pick<QaRun, 'fixes' | 'steps'>): FixList {
+  return r.fixes.tested ? r.fixes : { ...r.fixes, tested: r.steps.map((s) => testedOf(liveStepOf(s))) };
+}
+
+/**
+ * A developer's file fills a step a saved run never reached (a HAR of a test order, sent after the
+ * run ended): the step is replaced and named for the file, the counts follow, and the fixes the
+ * file gives for that step join the run's. A step the run itself saw pass or differ stays as it was.
+ */
+export function attachToRun(run: QaRun, a: { id: QaStepId; file: string; step: QaStep; fixes: FixItem[] }): QaRun {
+  const at = run.steps.findIndex((s) => s.id === a.id);
+  if (at < 0 || run.steps[at].status === 'ok' || run.steps[at].status === 'differs' || a.step.status === 'todo') return run;
+  const live: QaStep = { ...a.step, from: a.file };
+  const steps = run.steps.map((s, i) => (i === at ? savedStepOf(live) : s));
+  const c = qaCounts(steps, true);
+  const ref = { id: a.id, title: live.title };
+  const have = new Set(run.fixes.fixes.map(fixKey));
+  const added = a.fixes.filter((f) => !have.has(fixKey(f))).map((f) => ({ ...f, steps: [ref] }));
+  const firstSeen = { ...run.firstSeen };
+  for (const f of added) firstSeen[fixKey(f)] ??= run.since;
+  const word = stepWord(live, true);
+  // The ticket was filled from the run's log, which is gone: say what the file added, so it agrees with the steps.
+  const ticket = run.ticket && {
+    ...run.ticket,
+    fields: run.ticket.fields.map((f) => {
+      if (f.name === 'Other Notes') return { ...f, value: `${f.value}; ${live.title} filled later from ${a.file}: ${word.charAt(0).toLowerCase()}${word.slice(1)}` };
+      if (f.name === 'Additional Events' && a.id === 'confirmation') return { ...f, value: f.value.replace(/Purchase \((not seen in this run|not tested: [^)]*|tried, DY saw nothing)\)/, `Purchase (from ${a.file}: ${live.status === 'ok' ? 'OK' : word.toLowerCase()})`) };
+      return f;
+    }),
+  };
+  return {
+    ...run,
+    steps,
+    done: c.ok,
+    total: c.ok + c.differs + c.missed + c.blocked + c.cannotTell + c.togo + c.notTested,
+    fixes: { ...run.fixes, fixes: [...run.fixes.fixes, ...added], tested: runFixes(run).tested!.map((t) => (t.id === a.id ? testedOf(live) : t)) },
+    firstSeen,
+    ...(ticket ? { ticket } : {}),
   };
 }
 

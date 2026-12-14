@@ -310,7 +310,7 @@ export function errorsAcross(r: ErrorsReport): Check[] {
     else if (!failed.length) out.push(check('errors.failed', failedNow.label, 'ok', `None failed or was blocked on ${plural(loads, 'page load')}.`));
     else {
       const first = failed.at(-1)!;
-      const more = failed.length > 1 ? `, and ${plural(failed.length - 1, 'more')}` : '';
+      const more = failed.length > 1 ? `, and ${failed.length - 1} more` : '';
       out.push(check('errors.failed', failedNow.label, 'differs', `${first.what}: ${first.reason.charAt(0).toLowerCase()}${first.reason.slice(1)}${more}, on ${on(failed)} of ${plural(loads, 'page load')}.`, FIX_FAILED_REQUEST));
     }
   }

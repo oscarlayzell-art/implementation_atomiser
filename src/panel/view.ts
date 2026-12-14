@@ -232,3 +232,9 @@ export function missedLoad(groups: PageGroup[], now: number): { group: PageGroup
   if (!groups.some((g) => started(g))) return null;
   return { group: latest, starting: now - latest.page.t < START_WAIT_MS };
 }
+
+/** The browser the panel runs in, for "Chrome, new visitor, consent accepted" in what's shared. */
+export function browserName(): string {
+  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  return /\bEdg\//.test(ua) ? 'Edge' : /\bOPR\//.test(ua) ? 'Opera' : 'Chrome';
+}

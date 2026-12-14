@@ -12,8 +12,8 @@ import { dashboardReport } from '../checks/dashboard.ts';
 import { checksSeen, qaSeen, fixList, type FixList } from '../checks/fixes.ts';
 import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } from '../checks/findings.ts';
 import type { NoteContext } from '../checks/notes.ts';
-import { qaReport, type QaStepId } from '../checks/qa.ts';
-import { compareRuns, coverageOf, previousRun, qaRunsKey, reviewOf, triageKey, type QaRun, type Triage } from '../checks/qa-runs.ts';
+import { optionsOf, outcomeLine, qaCounts, qaReport, type QaStepId } from '../checks/qa.ts';
+import { compareRuns, coverageOf, liveStepOf, previousRun, qaRunsKey, reviewOf, runFixes, runSecrets, savedStepOf, triageKey, type QaRun, type Triage } from '../checks/qa-runs.ts';
 import { validationTicket, type ValidationTicket } from '../checks/validation-ticket.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { MAX_FILE_BYTES, openFile } from '../shared/har.ts';
@@ -32,13 +32,15 @@ import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
 import { Atomise, FileContext, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
-import { QaPage } from './qa-page.tsx';
-import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
+import { QaPage, type ShowRequest } from './qa-page.tsx';
+import { attachRun, deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
+import { ShowBar, useShowMark, type ShowFocus } from './show.tsx';
 import { PANEL_LOGO } from './atomise.ts';
 import { logMarkOf, readLogMarks } from './log-marks.ts';
 import { NewVisitor } from './new-visitor.tsx';
 import { originsOf, runner, type RunState } from './runner.ts';
 import { clearPageStorage, clearSite, siteOrigins, storeOfTab } from './reset.ts';
+import { browserName } from './view.ts';
 import { checksOf, readPack } from '../checks/report-pack.ts';
 import { isZip, unzip } from '../shared/zip.ts';
 import { changedChecks, mainClass, nowStatus, pageLabelOf, ReportBanner, ReportLayer, useReportedMark, useReportFlow, WrongIcon, type ReportContext } from './report.tsx';
@@ -74,6 +76,20 @@ import {
 const NAME = 'Implementation Atomiser';
 const VERSION = chrome.runtime.getManifest().version;
 /** Stable empty values, so memos keyed on them hold until storage answers. */
+/** The page load Setup shows: the one a QA step judged, when a step opened the page; else the current one. */
+function shownLoad(groups: PageGroup[], current: PageGroup | null, focus: ShowFocus | null): PageGroup | null {
+  if (focus?.show.page === 'setup' && focus.show.load !== null) return groups.find((g) => g.page?.t === focus.show.load) ?? current;
+  return current;
+}
+
+/** The reasons steps weren't tested, with one set or taken back. */
+function reasonsWith(all: Record<string, string> | undefined, id: string, reason: string | null): Record<string, string> {
+  const next = { ...(all ?? {}) };
+  if (reason) next[id] = reason;
+  else delete next[id];
+  return next;
+}
+
 const NO_RUNS: QaRun[] = [];
 const NO_TRIAGE: Triage = {};
 const ROW_LIMIT = 400;
@@ -1150,7 +1166,18 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   const qaSince = file.report?.qa?.since ?? file.visit?.qa?.since ?? (Number.isFinite(first) ? first : 0);
   // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
   const logMarks = useMemo(readLogMarks, [page]);
-  const qaRun = useMemo(() => qaReport(log, qaSince, skipped, logMarkOf(reports.api, logMarks)), [log, qaSince, skipped, reports, logMarks]);
+  const qaRun = useMemo(() => qaReport(log, qaSince, optionsOf({ ...(file.visit?.qa ?? {}), skipped }, logMarkOf(reports.api, logMarks))), [log, qaSince, skipped, reports, logMarks, file]);
+  // Show on <Page>: the page a QA step or fix opened, and the row it was judged on.
+  const [focus, setFocus] = useState<ShowFocus | null>(null);
+  const [qaView, setQaView] = useState<{ tab: 'steps' | 'fixes'; n: number; fix?: string; step?: string } | null>(null);
+  useShowMark(focus, page);
+  useEffect(() => {
+    if (focus && page !== focus.show.page) setFocus(null);
+  }, [page]);
+  const showOn = (r: ShowRequest): void => {
+    setFocus({ ...r, n: Date.now() });
+    setPage(r.show.page);
+  };
   // Share: the fix list, built on the click, with the account manager's choices for the site. The
   // whole file is the journey, so QA shares the same list.
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
@@ -1271,7 +1298,20 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
           <FileBanner file={file} onClose={props.onClose} />
         )}
         {page === 'home' && (
-          <DashboardPage d={dash} site={site} now={now} masked={masked} onMask={setMasked} onNavigate={setPage} qa={{ done: qaRun.done, total: qaRun.total }} share={share} />
+          <DashboardPage d={dash} site={site} now={now} masked={masked} onMask={setMasked} onNavigate={setPage} qa={{ done: qaRun.done, total: qaRun.total, line: outcomeLine(qaCounts(qaRun.steps, true)) }} share={share} />
+        )}
+        {focus && page === focus.show.page && (
+          <ShowBar
+            focus={focus}
+            onBack={() => {
+              setQaView({ tab: 'steps', n: Date.now(), ...(focus.step ? { step: focus.step.id } : {}) });
+              setPage('qa');
+            }}
+            onFix={(key) => {
+              setQaView({ tab: 'fixes', n: Date.now(), fix: key });
+              setPage('qa');
+            }}
+          />
         )}
         {page === 'qa' && (
           <QaPage
@@ -1290,9 +1330,11 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             share={qaShare}
             onOpenApi={() => setPage('api')}
             ticket={() => validationTicket(log, { version: VERSION, qa: qaRun, reports })}
+            onShow={showOn}
+            view={qaView}
           />
         )}
-        {page === 'setup' && (current ? <SetupPage group={current} report={reports.setup} /> : empty)}
+        {page === 'setup' && (shownLoad(groups, current, focus) ? <SetupPage group={shownLoad(groups, current, focus)!} report={shownLoad(groups, current, focus) === current ? reports.setup : undefined} /> : empty)}
         {page === 'context' && <ContextPage log={log} report={reports.context} />}
         {page === 'events' && <EventsPage log={log} report={reports.events} onClear={() => undefined} />}
         {page === 'api' && <ApiPage log={log} report={reports.api} onNavigate={setPage} />}
@@ -1466,7 +1508,7 @@ function TabPanel(props: TabPanelProps) {
   const replayLog = useMemo(() => (replaying ? alignNotes(replayRaw).filter((e) => e.t >= replay!.started) : null), [replaying, replayRaw, replay?.started]);
   const qaRun = useMemo(() => {
     if (replaying && replayLog) return qaReport(replayLog, replay!.started, replay!.skipped, logMark);
-    return qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMark) : null;
+    return qa ? qaReport(log, qa.since, optionsOf(qa, logMark)) : null;
   }, [log, qa, logMark, replaying, replayLog, replay?.started, replay?.skipped]);
   // Runs kept for this site, and the account manager's choices on its fixes (src/checks/qa-runs.ts).
   const qaRuns = useStored<QaRun[]>('local', site ? qaRunsKey(site) : null) ?? NO_RUNS;
@@ -1479,7 +1521,17 @@ function TabPanel(props: TabPanelProps) {
   // With no run going, QA shows a saved one: the newest, or the one picked from the list.
   const [shownRun, setShownRun] = useState<string | null>(null);
   // Opened from My accounts: Go-live QA, on the run picked, on its Steps or Fixes.
-  const [qaView, setQaView] = useState<{ tab: 'steps' | 'fixes'; n: number } | null>(null);
+  const [qaView, setQaView] = useState<{ tab: 'steps' | 'fixes'; n: number; fix?: string; step?: string } | null>(null);
+  // Show on <Page>: the page a QA step or fix opened, and the row it was judged on.
+  const [focus, setFocus] = useState<ShowFocus | null>(null);
+  useShowMark(shown ? focus : null, page);
+  useEffect(() => {
+    if (focus && page !== focus.show.page) setFocus(null);
+  }, [page]);
+  const showOn = (r: ShowRequest): void => {
+    setFocus({ ...r, n: Date.now() });
+    setPage(r.show.page);
+  };
   useEffect(() => {
     const intent = props.intent;
     if (!intent) return;
@@ -1496,7 +1548,7 @@ function TabPanel(props: TabPanelProps) {
   const qaNow = useMemo(() => {
     if (!qaLog || !qaRun || page !== 'qa') return null;
     const r = reportsOf(qaLog);
-    return { fixes: fixList(qaLog, { version: VERSION, reports: r, logMark, qa: qaRun }), coverage: coverageOf([...checksSeen(qaLog, r), ...qaSeen(qaRun)]) };
+    return { fixes: fixList(qaLog, { version: VERSION, reports: r, logMark, qa: qaRun, browser: browserName() }), coverage: coverageOf([...checksSeen(qaLog, r), ...qaSeen(qaRun)]) };
   }, [qaLog, qaRun, page, logMark]);
   const comparison = useMemo(() => {
     if (!before) return null;
@@ -1507,8 +1559,8 @@ function TabPanel(props: TabPanelProps) {
   // everything in the tab; QA the run on screen, against the run before it.
   const share = useCallback((): FixList => reviewOf(fixList(log, { version: VERSION, reports, logMark }), { triage }), [log, reports, triage, logMark]);
   const qaFixes = useMemo(() => {
-    if (qaLog) return (): FixList => qaNow?.fixes ?? fixList(qaLog, { version: VERSION, logMark, ...(qaRun ? { qa: qaRun } : {}) });
-    if (savedRun) return (): FixList => savedRun.fixes;
+    if (qaLog) return (): FixList => qaNow?.fixes ?? fixList(qaLog, { version: VERSION, logMark, browser: browserName(), ...(qaRun ? { qa: qaRun } : {}) });
+    if (savedRun) return (): FixList => runFixes(savedRun);
     return null;
   }, [qaLog, qaNow, savedRun, logMark, qaRun]);
   const qaShare = useMemo(() => {
@@ -1546,6 +1598,29 @@ function TabPanel(props: TabPanelProps) {
     windowId,
     triage,
   });
+
+  // A saved run's evidence holds IDs of its own (an order number, a hashed email): masked with the tab's.
+  const qaMask = useMemo(() => (savedRun && masked ? masker(masked, [...secrets, ...runSecrets(savedRun)]) : mask), [savedRun, masked, secrets, mask]);
+  // A saved run's page loads are shown only while they are still in this tab's log.
+  const runInLog = useMemo(() => !!savedRun && log.some((e) => e.k === 'page' && e.t >= savedRun.since && e.t <= savedRun.until), [savedRun, log]);
+
+  /** A developer's file (a HAR of a test order) fills a step: of the run going on, or of the saved run on screen. */
+  async function attachFile(id: QaStepId, f: File): Promise<string | null> {
+    if (f.size > MAX_FILE_BYTES) return `${f.name} is ${sizeOf(f.size)}, and the panel reads up to ${sizeOf(MAX_FILE_BYTES)}.`;
+    const read = openFile(await f.text());
+    if (!read.ok) return read.error;
+    if (site && read.summary.site && read.summary.site !== site) return `${f.name} was recorded on ${read.summary.site}, not on ${site}.`;
+    const step = qaReport(read.log, 0).steps.find((s) => s.id === id);
+    if (!step || step.status === 'todo') return `${f.name} doesn’t show this step. Ask for a HAR recorded with Preserve log on, from the cart to the page after the order.`;
+    if (qa) {
+      setQa({ ...qa, attached: [...(qa.attached ?? []).filter((a) => a.id !== id), { id, file: f.name, step: liveStepOf(savedStepOf(step)) }] });
+      return null;
+    }
+    if (!savedRun || !site) return null;
+    const fixes = fixList(read.log, { version: VERSION, qa: { steps: [step] }, source: f.name }).fixes.filter((x) => x.steps?.some((st) => st.id === id));
+    const ok = await attachRun(site, savedRun.id, { id, file: f.name, step, fixes }).catch(() => false);
+    return ok ? null : 'Couldn’t add the file to this run.';
+  }
 
   /** End the journey: the run is kept for the site, and stays on screen. */
   async function endRun(): Promise<void> {
@@ -1782,7 +1857,7 @@ function TabPanel(props: TabPanelProps) {
               masked={masked}
               onMask={setMasked}
               onNavigate={setPage}
-              qa={qaRun ? { done: qaRun.done, total: qaRun.total } : null}
+              qa={qaRun ? { done: qaRun.done, total: qaRun.total, line: outcomeLine(qaCounts(qaRun.steps)) } : null}
               share={share}
               visitor={site && <NewVisitor site={site} tabId={tab.tabId} log={log} resetAt={resetAt} busy={replaying || !!resetting} onNewVisitor={() => newVisitor(tabOrigins())} />}
             >
@@ -1790,7 +1865,21 @@ function TabPanel(props: TabPanelProps) {
               <SavedData />
             </DashboardPage>
           )}
+          {focus && page === focus.show.page && (
+            <ShowBar
+              focus={focus}
+              onBack={() => {
+                setQaView({ tab: 'steps', n: Date.now(), ...(focus.step ? { step: focus.step.id } : {}) });
+                setPage('qa');
+              }}
+              onFix={(key) => {
+                setQaView({ tab: 'fixes', n: Date.now(), fix: key });
+                setPage('qa');
+              }}
+            />
+          )}
           {page === 'qa' && (
+            <MaskContext.Provider value={qaMask}>
             <QaPage
               report={qaRun}
               saved={savedRun}
@@ -1812,11 +1901,19 @@ function TabPanel(props: TabPanelProps) {
               tabId={qa ? tab.tabId : null}
               onDeleteRun={site ? (id) => void deleteRun(site, id).then(() => setShownRun((s) => (s === id ? null : s))) : null}
               view={qaView}
+              onReason={qa && !replaying ? (id, reason) => setQa({ ...qa, notTested: reasonsWith(qa.notTested, id, reason) }) : null}
+              onAttach={site && !replaying ? attachFile : null}
+              onShow={qa || replaying || runInLog ? showOn : null}
             />
+            </MaskContext.Provider>
           )}
           {page === 'accounts' && <AccountsPage onOpen={props.onOpenSite} />}
           {page === 'setup' &&
-            (current ? <SetupPage group={current} report={reports.setup} /> : <Waiting>Waiting for the page to load…</Waiting>)}
+            (shownLoad(groups, current, focus) ? (
+              <SetupPage group={shownLoad(groups, current, focus)!} report={shownLoad(groups, current, focus) === current ? reports.setup : undefined} />
+            ) : (
+              <Waiting>Waiting for the page to load…</Waiting>
+            ))}
           {page === 'context' && <ContextPage log={log} report={reports.context} now={clockNow} starting={missed?.starting ? missed.group.page?.url ?? null : null} />}
           {page === 'events' && <EventsPage log={log} report={reports.events} onClear={() => void clear()} />}
           {page === 'api' && <ApiPage log={log} report={reports.api} onNavigate={setPage} tabId={tab.tabId} now={now} />}

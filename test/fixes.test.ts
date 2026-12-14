@@ -285,3 +285,55 @@ test('a security policy that misses DY: the directive, its value today and a dif
   const code = fix.developer.fix.find((x) => x.code)?.code;
   assert.equal(code?.text, "- style-src 'self' 'unsafe-inline' https://fonts.example.net\n+ style-src 'self' 'unsafe-inline' https://fonts.example.net https://*.dynamicyield.com");
 });
+
+test('an event that never reached DY, and a failed request: full wording, DY received nothing, no check ID in the title', async () => {
+  const { ticketWords, hasFullWording } = await import('../src/checks/fixes-check-tickets.ts');
+  const facts = (page: 'events' | 'errors', check: { id: string; label: string; status: 'differs'; detail: string }) => ({
+    page,
+    same: [{ check, path: '/product/hat', t: T0 }],
+    region: 'EU' as const,
+    sectionId: '9876543',
+    clock: () => '10:00:00',
+    clockUtc: () => '10:00:00',
+  });
+  assert.ok(hasFullWording('event.sent') && hasFullWording('errors.failed'));
+  const sent = ticketWords(facts('events', { id: 'event.sent', label: 'Leaving: Reached DY', status: 'differs', detail: 'Not delivered: net::ERR_BLOCKED_BY_CLIENT.' }));
+  assert.equal(sent.nothing, true);
+  assert.equal(sent.business?.title, 'The Leaving event doesn’t reach DY');
+  assert.equal(sent.developer?.title, 'Get the Leaving event’s request through to DY');
+  assert.match(sent.developer?.why ?? '', /failed \(`net::ERR_BLOCKED_BY_CLIENT`\), so DY received nothing/);
+  assert.match(sent.developer?.done?.[0] ?? '', /^Trigger Leaving on `\/product\/hat` .* completes with a 2xx status\.$/);
+  const failed = ticketWords(facts('errors', { id: 'errors.failed', label: 'Every DY request went through', status: 'differs', detail: 'Choose: 403, and 2 more, on 2 of 4 page loads.' }));
+  assert.equal(failed.nothing, true);
+  assert.equal(failed.business?.title, 'Some of your pages’ requests to DY fail');
+  assert.match(failed.developer?.done?.[0] ?? '', /no request is red, blocked or failed\.$/);
+});
+
+test('an event whose request failed is not listed among the events DY received', () => {
+  const load = shopLoad(6 * MINUTE, '/de/', { type: 'HOMEPAGE' }, [SYNC([]), [700, 'Wishlist opened', { list: 'main' }], [900, 'Leaving', { at: 'unload' }]]);
+  // The Leaving beacon was refused: its dpx entry carries the browser's error.
+  const failed = load.map((e) => (e.k === 'dy' && /Leaving/.test(JSON.stringify(e)) ? { ...e, error: 'net::ERR_CONNECTION_REFUSED' } : e));
+  assert.ok(failed.some((e) => e.k === 'dy' && 'error' in e && e.error));
+  const log = [...journey(), ...failed];
+  const l = fixList(log, { ...O, qa: qaReport(log, 0), browser: 'Chrome' });
+  assert.deepEqual(l.events?.filter((e) => !e.validated).map((e) => [e.name, e.count]), [['Wishlist opened', 1]]);
+  // It is a fix instead, among those where DY received nothing.
+  const fix = l.fixes.find((f) => f.business.title === 'The Leaving event doesn’t reach DY');
+  assert.ok(fix, l.fixes.map((f) => f.business.title).join(' | '));
+});
+
+test('API calls without the consent the page has: a ticket that names the field', async () => {
+  const { ticketWords } = await import('../src/checks/fixes-check-tickets.ts');
+  const w = ticketWords({
+    page: 'api',
+    same: [{ check: { id: 'api.consent', label: 'Consent sent in API calls matches DY.userActiveConsent', status: 'differs', detail: '4 of 4 calls sent no user.active_consent_accepted while DY.userActiveConsent was accepted: true on the page.' }, path: '/cart' }],
+    region: 'EU',
+    sectionId: '9876543',
+    clock: () => '10:00:00',
+    clockUtc: () => '10:00:00',
+  });
+  assert.equal(w.developer?.title, 'Send user.active_consent_accepted in every Choose and Engagement call');
+  assert.match(w.business?.why ?? '', /don’t say so/);
+  assert.match(w.developer?.done?.[0] ?? '', /on `\/cart`.*`user\.active_consent_accepted: true`/);
+  assert.equal(w.developer?.docs?.url, 'https://dy.dev/docs/cookie-consent-api');
+});

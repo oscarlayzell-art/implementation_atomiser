@@ -295,7 +295,7 @@ try {
   await tam.click('#reject-all');
   await wait(2500);
   check(heard.purchases === 1 && heard.logins === 1, `by hand: one test order and one sign-in (${heard.purchases}, ${heard.logins})`);
-  await panel.getByRole('button', { name: 'End the journey' }).click();
+  await panel.getByRole('button', { name: 'End and review' }).click();
   await wait(1500);
   let runs = (await local(runsKey)) ?? [];
   const r1 = runs[0];
@@ -374,12 +374,18 @@ try {
   check(r2?.replay?.newVisitor === true, 'replay: started as a new visitor (its first page sent no _dyid)');
   check((r2?.journey ?? []).find((s) => s.kind === 'cart')?.action?.target.text === 'Add to basket', 'replay: the journey kept learns the moved button');
   const steps = Object.fromEntries((r2?.steps ?? []).map((x) => [x.id, x.status]));
-  check(steps.home === 'ok' && steps.category === 'ok' && steps.confirmation !== 'todo' && steps.login === 'ok', `replay: QA steps from the replay’s window (${JSON.stringify(steps)})`);
+  check(steps.home === 'ok' && steps.category === 'ok' && steps.confirmation !== 'todo' && steps.login === 'ok', `replay: QA steps from the replay’s window (${JSON.stringify(steps)} | ${(r2?.steps ?? []).filter((x) => x.status === 'differs').map((x) => `${x.id}: ${x.text}`).join(' || ').slice(0, 900)})`);
   check(steps.product === 'differs', `replay: the planted change shows on Product (${steps.product})`);
   text = await main();
   check(text.includes('Replay saved as a new run') && text.includes('It needed you') && text.includes('Replay again'), `replay: the saved card (${/Replay saved[^]*?Replay again/.exec(text)?.[0]?.slice(0, 220)})`);
   const cmp = (await panel.locator('.cmp').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  check(/Since the last run .*\d+ Fixed \d+ Still there \d+ Not re-tested \d+ New/.test(cmp), `replay: compared with the run it replayed (${cmp})`);
+  check(/Since the last run .*\d+ Fixed \d+ Still there \d+ Not re-tested \d+ New/.test(cmp), `replay: compared with the run it replayed (${cmp} | first run: ${(r1?.fixes?.fixes ?? []).map((f) => f.id).join(', ')} | replay: ${(r2?.fixes?.fixes ?? []).map((f) => f.id).join(', ')})`);
+  // The journey ends with the opt-out, which removes _dyid_server: Identity still says how the site
+  // set it, in the replay as in the run by hand.
+  const idThen = (r1?.steps ?? []).find((x) => x.id === 'identity');
+  const idNow = (r2?.steps ?? []).find((x) => x.id === 'identity');
+  check(idThen?.status === 'differs' && idNow?.status === 'differs' && /^Before you opted out/.test(idNow?.text ?? ''), `replay: Identity is judged as before the opt-out, as in the run by hand (${idThen?.status}: ${idThen?.text} | ${idNow?.status}: ${idNow?.text})`);
+  writeFileSync(join(out, 'replay-dump.json'), JSON.stringify({ session: await sw.evaluate(() => chrome.storage.session.get(null)), local: await sw.evaluate(() => chrome.storage.local.get(null)) }));
   check((await panel.locator('.runs-what').first().innerText()).includes('replay of'), 'Runs on this site: marked as a replay');
   await shots('replay-done');
 

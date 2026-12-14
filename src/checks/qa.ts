@@ -816,14 +816,15 @@ function withOwned(s: QaStep, own: Owned[] = []): QaStep {
 export type LogMarkOf = (t: number) => 'found' | 'missing' | undefined;
 const NO_MARKS: LogMarkOf = () => undefined;
 
-/** A step filled from a file a developer recorded (a HAR of a test order), with the fixes that file gave. */
+/**
+ * A step filled from a file a developer recorded (a HAR of a test order). The fix list writes a
+ * ticket for each check of it that differs, as it does for any step.
+ */
 export interface QaAttached {
   id: QaStepId;
   /** The file's name. */
   file: string;
   step: QaStep;
-  /** The fixes the file gives for this step (FixItem[], kept loose: this file doesn't know fixes.ts). */
-  fixes: unknown[];
 }
 
 export interface QaOptions {
@@ -834,6 +835,16 @@ export interface QaOptions {
   /** Steps filled from a developer's file. */
   attached?: QaAttached[];
   logMark?: LogMarkOf;
+}
+
+/** A run's kept state (QaState in src/shared/log.ts) as the options qaReport reads. */
+export function optionsOf(state: { skipped?: string[]; notTested?: Record<string, string>; attached?: Array<{ id: string; file: string; step: unknown }> } | null | undefined, logMark?: LogMarkOf): QaOptions {
+  return {
+    skipped: (state?.skipped ?? []) as QaStepId[],
+    ...(state?.notTested ? { notTested: state.notTested as Partial<Record<QaStepId, string>> } : {}),
+    ...(state?.attached?.length ? { attached: state.attached as QaAttached[] } : {}),
+    ...(logMark ? { logMark } : {}),
+  };
 }
 
 /** Steps that wait on DY collecting data: one cause (DY never told of the consent) keeps them all from being seen. */

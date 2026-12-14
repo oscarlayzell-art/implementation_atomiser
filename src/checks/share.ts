@@ -78,6 +78,8 @@ export interface TestedBlock {
   lines: Array<{ label: string; text: string }>;
   /** One line, for the foot of a ticket. */
   short: string;
+  /** The steps not tested, each with why and what that leaves uncovered. */
+  open: Array<{ title: string; why: string; covers: string | null }>;
 }
 
 const lowerFirst = (t: string): string => (/^[A-Z][a-z]/.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t);
@@ -115,7 +117,7 @@ export function testedBlock(l: FixList): TestedBlock {
   lines.push({ label: 'Outside this check', text: 'the product feed, and calls your server makes to DY.' });
   const conditions = (l.conditions ?? []).join(', ');
   const short = `${capital([...(l.conditions ?? []), loadsText(l.loads)].join(', '))}.${open.length ? ` Not tested: ${list(open.map((st) => `${COVERS[st.id] ?? title(st)} (${why(st)})`))}.` : steps.length ? '' : ' No Go-live QA journey was run.'}`;
-  return { conditions, lines, short };
+  return { conditions, lines, short, open: open.map((st) => ({ title: title(st), why: why(st), covers: COVERS[st.id] ?? null })) };
 }
 
 const blockLabel = (label: string): string => (label === 'Checked' ? 'Checked:' : `${label}:`);
@@ -156,7 +158,7 @@ function retestLine(f: FixItem, timeZone?: string): string | null {
   return null;
 }
 
-function businessMeta(l: FixList, f: FixItem, timeZone?: string, withPriority = true): string {
+export function businessMeta(l: FixList, f: FixItem, timeZone?: string, withPriority = true): string {
   const p = sharedPriority(l, f);
   // A fix carried over from the last check wasn't seen in this one: its line says so instead.
   return [withPriority && p ? `Priority: ${PRIORITY_NAME[p]}` : null, f.retest === 'untested' ? null : f.business.seen, f.business.who, f.business.effort ? `Usual effort: ${f.business.effort}` : null, retestLine(f, timeZone)].filter(Boolean).join(' · ');
@@ -173,7 +175,7 @@ function sinceText(l: FixList, timeZone?: string): string {
 }
 
 /** The summary, led by what a re-test confirmed. */
-function summaryOf(l: FixList, timeZone?: string): string {
+export function summaryOf(l: FixList, timeZone?: string): string {
   return [sinceText(l, timeZone), l.summary].filter(Boolean).join(' ');
 }
 
@@ -213,7 +215,7 @@ export function reviewTitle(l: FixList): string {
   return `Dynamic Yield implementation review: ${l.host ?? 'this site'}`;
 }
 
-function reviewMeta(l: FixList, o: ShareOptions): string {
+export function reviewMeta(l: FixList, o: ShareOptions): string {
   return [`Checked on ${whenText(l, o.timeZone)}`, loadsText(l.loads), testedBlock(l).conditions || null, l.tool, l.source ? `Read from ${l.source}` : null].filter(Boolean).join(' · ');
 }
 
@@ -527,6 +529,34 @@ function developerDetails(l: FixList, f: FixItem, i: number, timeZone?: string):
   if (d.watch.length) out.push(`<p><b>Watch out</b></p><ul>${d.watch.map((w) => `<li>${inline(w)}</li>`).join('')}</ul>`);
   if (d.where) out.push(`<p><b>Where to look.</b> ${inline(d.where)}</p>`);
   out.push(`<p><b>Done when</b></p><ul>${d.done.map((x) => `<li>${inline(x)}</li>`).join('')}</ul>`);
+  return out.join('\n');
+}
+
+/** One fix as a ticket in rich text, for a tracker that keeps headings and code when pasted. Its plain-text twin is ticketMarkdown. */
+export function ticketHtml(l: FixList, fix: FixItem, o: ShareOptions = {}): string {
+  return [
+    `<h2>[DY] ${inline(fix.developer.title)}</h2>`,
+    developerDetails(l, fix, l.fixes.indexOf(fix), o.timeZone),
+    `<hr><p><small>${escapeHtml(footer(l, o))}</small></p>`,
+    `<p><b>What we tested.</b> ${inline(testedBlock(l).short)}</p>`,
+  ].join('\n');
+}
+
+/** Every fix as a ticket in rich text, then the questions: what ticketsMarkdown gives, formatted. */
+export function ticketsHtml(l: FixList, o: ShareOptions = {}): string {
+  const n = l.fixes.length;
+  const out = [
+    `<h1>DY implementation fixes: ${escapeHtml(l.host ?? 'this site')}</h1>`,
+    `<p><small>${escapeHtml([`Checked ${whenText(l, o.timeZone)}`, loadsText(l.loads), testedBlock(l).conditions || null, l.sectionId ? `DY section ${l.sectionId}${l.region ? ` (${l.region} data centre)` : ''}` : null, l.tool].filter(Boolean).join(' · '))}</small></p>`,
+    `<p>${n ? `${capital(count(n))} ${n === 1 ? 'fix' : 'fixes'}, in the order to do them. Each fix is one ticket.` : 'Nothing to fix in this check.'}</p>`,
+    '<p><b>What we tested</b></p>',
+    `<ul>${testedBlock(l).lines.map((x) => `<li><b>${escapeHtml(blockLabel(x.label))}</b> ${inline(x.text)}</li>`).join('')}</ul>`,
+    ...l.fixes.map((f) => ticketHtml(l, f, o)),
+  ];
+  if (l.questions.length) {
+    out.push(`<h2>${l.questions.length === 1 ? 'Question' : 'Questions'} for your team</h2>`);
+    for (const q of l.questions) out.push(`<p><b>${escapeHtml(q.title)}</b></p><ul>${q.developer.map((x) => `<li>${inline(x)}</li>`).join('')}</ul>`);
+  }
   return out.join('\n');
 }
 

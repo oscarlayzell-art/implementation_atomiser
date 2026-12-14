@@ -11,7 +11,7 @@ import { qaReport, type QaStepId } from '../checks/qa.ts';
 import { previousRun, qaRunsKey, type QaRun } from '../checks/qa-runs.ts';
 import { reportsOf } from '../checks/findings.ts';
 import { targetOfClick, type PlanStep } from '../checks/recording.ts';
-import { dpxEvent, isDpx } from '../checks/signals.ts';
+import { BURST_MS, dpxEvent, isDpx } from '../checks/signals.ts';
 import { dataOf } from '../checks/types.ts';
 import { engagementItems } from '../shared/api.ts';
 import { alignNotes, logKey, type LogEntry, type NoteEntry } from '../shared/log.ts';
@@ -110,6 +110,8 @@ export class Runner {
   private flags = { stop: false, skip: false, cont: false };
   private log: LogEntry[] = [];
   private tabGone = false;
+  /** When the last step ended: a page opened by address waits out the page-view burst window after it. */
+  private stepEnded = 0;
   private beat: ReturnType<typeof setInterval> | undefined;
   /** The journey as replayed: buttons learned from the TAM's clicks replace the old ones. */
   private journey: PlanStep[] = [];
@@ -245,6 +247,7 @@ export class Runner {
           r = { status: 'failed', note: String(e instanceof Error ? e.message : e) };
         }
         used.add(pageKey(step.url));
+        this.stepEnded = Date.now();
         if (r.pause) pauses.push(r.pause);
         if (r.status === 'failed' || (r.status === 'skipped' && r.note && step.kind !== 'order')) problems.push(`${step.label}: ${r.note ?? 'failed'}`);
         done++;
@@ -315,6 +318,10 @@ export class Runner {
   /** Open a page and give DY time to finish: its page view, then quiet on DY's hosts. */
   private async page(url: string): Promise<StepResult> {
     const tabId = this.state!.tabId!;
+    // The replay opens the page by its address, with no click. Opened within the burst window of the
+    // last page view, it would read as a page that loaded itself again: wait the window out first.
+    const since = Date.now() - this.stepEnded;
+    if (this.stepEnded && since < BURST_MS + 200) await sleep(BURST_MS + 200 - since);
     const t0 = Date.now();
     this.set({ wait: 'Loading the page' });
     await chrome.tabs.update(tabId, { url });

@@ -3,12 +3,13 @@ import { test } from 'node:test';
 import { checksSeen, fixList, qaSeen } from '../src/checks/fixes.ts';
 import { qaReport } from '../src/checks/qa.ts';
 import {
-  addRun, compareRuns, coverageOf, deleteRunFrom, fixKey, MAX_RUNS, previousRun, reviewOf, snapshotRun, triageAfter, type QaRun, type Triage,
+  addRun, attachToRun, compareRuns, coverageOf, deleteRunFrom, fixKey, liveStepOf, MAX_RUNS, previousRun, reviewOf, runCounts, runFixes, runSecrets, snapshotRun, triageAfter, triageOf, triageRows,
+  type QaRun, type Triage,
 } from '../src/checks/qa-runs.ts';
-import { aiJson, emailText, reportHtml, ticketsMarkdown } from '../src/checks/share.ts';
+import { aiJson, emailText, reportHtml, testedBlock, ticketHtml, ticketsHtml, ticketsMarkdown } from '../src/checks/share.ts';
 import type { LogEntry } from '../src/shared/log.ts';
-import { T0 } from './fixtures.ts';
-import { ADD, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
+import { note, SITE, T0 } from './fixtures.ts';
+import { ADD, journey, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
 
 const GTM = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST1:1:2000';
 const O = { version: '0.7.5', timeZone: 'Europe/London' };
@@ -224,4 +225,87 @@ test('a deleted run leaves the list, and its start is kept so a closed tab can�
   assert.deepEqual(d.deleted, [5, run1.since]);
   // Not there: nothing changes.
   assert.deepEqual(deleteRunFrom(runs, [], 'nope'), { runs, deleted: [] });
+});
+
+test('a saved run keeps each step’s detail, and opens like a live one', () => {
+  const log = visit(0, null);
+  const live = qaReport(log, T0 - 1);
+  const saved = run(log, T0 - 1);
+  const product = saved.steps.find((s) => s.id === 'product')!;
+  const was = live.steps.find((s) => s.id === 'product')!;
+  // The checks behind it (those that differ first), the page load, the event as its page shows it, and where to show it.
+  assert.equal(product.checks?.[0].status, 'differs');
+  assert.deepEqual(product.page, was.page);
+  assert.deepEqual(product.evidence?.rows.find((r) => r.key === 'value'), was.evidence?.rows.find((r) => r.key === 'value'));
+  assert.equal(product.show?.page, 'events');
+  const back = liveStepOf(product);
+  assert.deepEqual([back.id, back.status, back.text, back.wants, back.checks.length], [was.id, was.status, was.text, was.wants, Math.min(was.checks.length, 14)]);
+  // The run has ended: a step it never reached was not tested.
+  assert.deepEqual(runCounts(saved), { ...runCounts(saved), togo: 0 });
+  assert.ok(runCounts(saved).notTested > 0);
+  // A run saved before 0.7.24 has the line it saw and no detail: it still opens, and still says what was tested.
+  const old = { ...saved, steps: saved.steps.map(({ id, title, status, text, optional }) => ({ id, title, status, text, ...(optional ? { optional } : {}) })), fixes: { ...saved.fixes, tested: undefined } };
+  assert.deepEqual(liveStepOf(old.steps[1]).checks, []);
+  assert.ok(testedBlock(runFixes(old)).lines.some((l) => l.label === 'Seen pass' || l.label === 'Not tested'));
+  // IDs in saved evidence are masked on a shared screen.
+  const order = run(journey(), T0 - 1);
+  assert.ok(runSecrets(order).length > 0);
+});
+
+test('with no priority set, fixes where DY received nothing lead; an unset priority reads as Medium', () => {
+  // An Add to Cart without its value, then a login form sent with no Login event.
+  const sent = note(T0 + 5 * MINUTE + 3000, 'user-login', { fields: 2, passwords: 1, password: { selector: '#password' }, user: { selector: '#email' }, submit: { selector: 'button' } }, `${SITE}/account/login`);
+  const log = [
+    ...shopLoad(0, '/', { type: 'HOMEPAGE' }, [SYNC([])]),
+    ...shopLoad(MINUTE, '/p/100245', { type: 'PRODUCT', data: ['100245'] }, [SYNC([]), [1500, 'Add to Cart', { ...ADD('100245', cart), value: null }]]),
+    ...shopLoad(5 * MINUTE, '/account/login', { type: 'OTHER' }, [SYNC(cart)]),
+    sent,
+    ...shopLoad(5 * MINUTE + 4000, '/account/', { type: 'OTHER' }, [SYNC(cart)]),
+  ];
+  const list = fixList(log, { ...O, qa: qaReport(log, T0 - 1) });
+  assert.deepEqual(list.fixes.map((f) => [f.id, !!f.nothing]), [['add-to-cart-value', false], ['qa.login', true]]);
+  // The one DY saw nothing of goes first, in what's shared and on the Fixes tab.
+  assert.deepEqual(reviewOf(list, { triage: {} }).fixes.map((f) => f.id), ['qa.login', 'add-to-cart-value']);
+  assert.deepEqual(triageRows(list, { triage: {} }).map((r) => r.fix.id), ['qa.login', 'add-to-cart-value']);
+  // With no priority set anywhere, no output names one.
+  assert.ok(!/Priority/.test(ticketsMarkdown(reviewOf(list, { triage: {} }), O)));
+  // A High on the other fix overtakes it; the unset one then goes out as Medium.
+  const shared = reviewOf(list, { triage: { 'add-to-cart-value': { priority: 'high' } } });
+  assert.deepEqual(shared.fixes.map((f) => f.id), ['add-to-cart-value', 'qa.login']);
+  assert.match(ticketsMarkdown(shared, O), /Fix 2 of 2 · Priority: Medium · From the Login or signup step · /);
+  assert.match(emailText(shared, O), /\nMEDIUM PRIORITY\n/);
+  // Choices made on the separate _dyid_server fixes of earlier builds carry to the one cookie ticket.
+  assert.deepEqual(triageOf({ 'identity.secure|Secure': { priority: 'high' } }, { id: 'dyid-server', checks: ['identity.secure'], checkLabel: undefined }), { priority: 'high' });
+});
+
+test('a developer’s HAR fills a step a saved run never reached, and its fixes join the run’s', () => {
+  const noOrder = journey().filter((e) => !(e.k === 'dy' && JSON.stringify(e.body ?? '').includes('purchase-v1')));
+  const qa = qaReport(noOrder, T0 - 1, { notTested: { confirmation: 'Customer will send a HAR' } });
+  const fixes = fixList(noOrder, { ...O, qa });
+  const saved = snapshotRun({ site: 'example.com', report: qa, until: T0 + 6 * MINUTE, endedBy: 'button', skipped: [], version: O.version, fixes, coverage: coverageOf(checksSeen(noOrder)), before: null });
+  assert.equal(saved.steps.find((s) => s.id === 'confirmation')!.reason, 'Customer will send a HAR');
+  // The HAR: the same journey with the order, its Purchase value sent as text.
+  const har = journey().map((e) => (e.k === 'dy' && JSON.stringify(e.body ?? '').includes('purchase-v1') ? JSON.parse(JSON.stringify(e).replace(/\\"value\\":(\d+)/, '\\"value\\":\\"$1\\"')) as LogEntry : e));
+  const step = qaReport(har, 0).steps.find((s) => s.id === 'confirmation')!;
+  const given = fixList(har, { ...O, qa: { steps: [step] } }).fixes.filter((f) => f.steps?.some((x) => x.id === 'confirmation'));
+  assert.deepEqual([step.status, given.map((f) => f.developer.title)], ['differs', ['Send numbers without quotes']]);
+  const after = attachToRun(saved, { id: 'confirmation', file: 'order.har', step, fixes: given });
+  const c = after.steps.find((s) => s.id === 'confirmation')!;
+  assert.deepEqual([c.status, c.from, c.reason], [step.status, 'order.har', undefined]);
+  assert.equal(after.total, saved.total);
+  assert.deepEqual(after.fixes.fixes.map(fixKey), [...saved.fixes.fixes.map(fixKey), ...given.map(fixKey)]);
+  assert.equal(after.fixes.tested!.find((t) => t.id === 'confirmation')!.from, 'order.har');
+  // A step the run itself judged stays as the run saw it.
+  assert.equal(attachToRun(saved, { id: 'home', file: 'order.har', step: qaReport(har, 0).steps.find((s) => s.id === 'home')!, fixes: [] }), saved);
+});
+
+test('tickets as formatted text: the same ticket as the Markdown, for a tracker that keeps headings', () => {
+  const l = reviewOf(run1.fixes, { triage: {} });
+  const one = ticketHtml(l, l.fixes[0], O);
+  assert.ok(one.startsWith('<h2>[DY] '));
+  for (const h of ['<b>Why it matters.</b>', '<b>What DY expects.</b>', '<b>Done when</b>', '<b>What we tested.</b>']) assert.ok(one.includes(h), h);
+  assert.ok(!/<script|onclick=/i.test(one));
+  const all = ticketsHtml(l, O);
+  assert.ok(all.startsWith('<h1>DY implementation fixes: www.example.com</h1>'));
+  assert.equal(all.split('<h2>[DY] ').length - 1, l.fixes.length);
 });

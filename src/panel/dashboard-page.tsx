@@ -80,6 +80,8 @@ function BodyTable({ body }: { body: Body }) {
 export interface QaSummary {
   done: number;
   total: number;
+  /** The run so far in words: "6 seen pass · 2 differ · 1 to go". */
+  line?: string;
 }
 
 export function DashboardPage(props: {
@@ -187,7 +189,7 @@ export function DashboardPage(props: {
         <button type="button" class="qa-strip" onClick={() => props.onNavigate('qa')}>
           <span class="dsi-label">Go-live QA</span>
           <span class="qa-strip-text">
-            {props.qa.done} of {props.qa.total} steps seen pass
+            {props.qa.line ?? `${props.qa.done} of ${props.qa.total} steps seen pass`}
           </span>
           <span class="qa-bar" aria-hidden="true">
             <i style={{ width: `${props.qa.total ? Math.round((props.qa.done / props.qa.total) * 100) : 0}%` }} />

@@ -239,7 +239,7 @@ export async function writeClipboard(text: string): Promise<boolean> {
 }
 
 /** Copies text made on the click, and says so for a moment. */
-export function CopyButton(props: { text: () => string; label?: string; done?: string; class?: string; title?: string }) {
+export function CopyButton(props: { text: () => string; label?: string; done?: string; class?: string; title?: string; /** Copies by itself (rich text), in place of `text`. */ run?: () => Promise<boolean> }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
   useEffect(() => {
     if (state === 'idle') return;
@@ -255,7 +255,7 @@ export function CopyButton(props: { text: () => string; label?: string; done?: s
       onClick={(ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        void writeClipboard(props.text()).then((ok) => setState(ok ? 'copied' : 'failed'));
+        void (props.run ? props.run() : writeClipboard(props.text())).then((ok) => setState(ok ? 'copied' : 'failed'));
       }}
     >
       <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

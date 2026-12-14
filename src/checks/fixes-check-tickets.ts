@@ -366,6 +366,118 @@ const FULL: Record<string, Full> = {
       },
     };
   },
+
+  // Choose and Engagement calls that don't carry the consent the page has.
+  'api.consent': (f, c, path) => {
+    const none = /sent no user\.active_consent_accepted/.test(c.detail);
+    const code: Code = {
+      lang: 'json',
+      text: ['{', '  "user": {', '    "dyid": "<_dyid>",', '    "dyid_server": "<_dyid_server>",', '    "active_consent_accepted": true', '  }', '}'].join('\n'),
+    };
+    return {
+      outcome: 'tell DY the visitor’s cookie choice in every call',
+      business: {
+        title: 'Calls to DY’s API don’t carry the visitor’s cookie choice',
+        fixed: 'Calls to DY’s API now carry the visitor’s cookie choice',
+        why: none
+          ? 'Your pages tell DY that the visitor accepted cookies, but the calls your site makes to DY’s API don’t say so. DY treats those calls as coming from a visitor who hasn’t accepted, so it keeps no ID and collects no data from them.'
+          : 'Your pages and the calls your site makes to DY’s API tell DY two different cookie choices for the same visitor, so DY treats the visitor one way on the page and another way in the calls.',
+        done: 'every call to DY’s API carries the same cookie choice as the page.',
+        effort: 'small',
+      },
+      developer: {
+        title: 'Send user.active_consent_accepted in every Choose and Engagement call',
+        effort: 'small',
+        why: 'With Active Cookie Consent on, DY reads the visitor’s consent from `DY.userActiveConsent` on the page and from `user.active_consent_accepted` in each API call. A call without the field counts as not opted in.',
+        expects: '`user.active_consent_accepted` in every Choose and Engagement call, with the value `DY.userActiveConsent.accepted` has on the page at that moment.',
+        docs: DOC.consentApi,
+        fix: [{ text: 'Read the visitor’s choice from the same place that sets `DY.userActiveConsent`, and send it in the `user` object of every call:', code }],
+        watch: ['Send `false` for a visitor who hasn’t accepted or has withdrawn.', 'Calls your server makes to DY need the same field.'],
+        where: 'The code that calls DY’s API (search for `dy-api`, `serve/user/choose` and `collect/user/engagement`).',
+        done: [`Accept cookies, then load a page${tick(path)}. DevTools › Network, filter on \`dy-api\`: each request body has \`user.active_consent_accepted: true\`.`, 'Withdraw consent and load another page: the calls now send `false`.'],
+      },
+      ai: {
+        title: 'Send user.active_consent_accepted in every Choose and Engagement call',
+        expected: 'every Choose and Engagement request body has `user.active_consent_accepted`, a boolean equal to `DY.userActiveConsent.accepted` on the page.',
+        where: 'the code that builds the `user` object for DY’s API; search for `dy-api`, `dyid_server` and `serve/user/choose`.',
+        change: [{ text: 'Add the field to the shared `user` object, from the consent state the page already has:', code }],
+        donts: ['Hard-code `true`.'],
+        acceptance: ['Every Choose and Engagement request body carries `user.active_consent_accepted`.', 'Its value follows the visitor’s choice, and changes when the choice changes.'],
+      },
+    };
+  },
+
+  // An event's request failed in the browser: DY has no record of it.
+  'event.sent': (f, c, path) => {
+    const event = eventOf(c.label) ?? 'An event';
+    const reason = /^Not delivered: (.+?)\.?$/.exec(c.detail)?.[1] ?? null;
+    return {
+      nothing: true,
+      outcome: 'get every event to DY',
+      business: {
+        title: `The ${event} event doesn’t reach DY`,
+        fixed: `The ${event} event now reaches DY`,
+        why: `Your site sends DY an event called ${event}, but in our check the browser couldn’t deliver it, so DY has no record of it. Reports, audiences and campaigns that use this event miss those visitors.`,
+        done: `the ${event} event reaches DY each time it is sent.`,
+        effort: 'small',
+      },
+      developer: {
+        title: `Get the ${event} event’s request through to DY`,
+        effort: 'small',
+        why: `DY receives each event in a \`dpx\` request from the browser. The request for ${event} failed${reason ? ` (\`${reason}\`)` : ''}, so DY received nothing for it.`,
+        expects: 'Each event’s `dpx` request completes, with a 2xx status.',
+        docs: DOC.events,
+        fix: [
+          { text: 'Find what stops the request, in this order: the page’s Content Security Policy (`connect-src` must allow DY’s hosts), a consent tool, ad blocker or proxy that blocks or rewrites it, then the page leaving before the request is sent.' },
+          { text: 'For an event sent as the visitor leaves the page, send it on the action itself (the click or the submit), not while the page unloads.' },
+        ],
+        watch: ['An ad blocker in the tester’s own browser fails the same way: check in a clean browser profile first.'],
+        where: `The code that sends ${event} (search for \`DY.API('event'\` and the event’s name), and the page’s Content Security Policy.`,
+        done: [`Trigger ${event}${tick(path)} with DevTools › Network open and Preserve log on, filtered on \`dpx\`: the request completes with a 2xx status.`],
+      },
+      ai: {
+        title: `Get the ${event} event’s request through to DY`,
+        expected: `the \`dpx\` request that carries ${event} completes with a 2xx status each time the event is sent.`,
+        where: `the code that sends ${event}; search for \`DY.API('event'\` and the event’s name. Also the Content Security Policy header or meta tag.`,
+        change: [{ text: 'If the event is sent while the page unloads, send it on the action that causes it. If the Content Security Policy blocks it, allow DY’s hosts in `connect-src`.' }],
+        humanSteps: ['Check in a clean browser profile whether a browser extension blocked the request.'],
+      },
+    };
+  },
+
+  // A request to DY failed or was blocked on the page.
+  'errors.failed': (f, c, path) => ({
+    nothing: true,
+    outcome: 'get every request to DY through',
+    business: {
+      title: 'Some of your pages’ requests to DY fail',
+      fixed: 'Your pages’ requests to DY now go through',
+      why: 'DY works through requests the browser makes from your pages: to load its code, record what visitors do, and pick what to show. In our check some of them failed, so on those pages DY missed data or couldn’t personalise.',
+      done: 'no request to DY fails or is blocked on your pages.',
+      effort: 'small to medium',
+    },
+    developer: {
+      title: 'Stop requests to DY failing or being blocked',
+      effort: 'small to medium',
+      why: 'A failed or blocked request to DY means its code, a page view, an event or a campaign choice didn’t arrive for that page.',
+      expects: 'Every request to DY’s hosts (`*.dynamicyield.com`, `*.dy-api.com`) completes with a 2xx status.',
+      docs: DOC.csp,
+      fix: [
+        { text: 'In DevTools › Network, find the failed request and read its status: `(blocked:csp)` is the page’s Content Security Policy, `(blocked:other)` or `ERR_BLOCKED_BY_CLIENT` is a browser extension, a 4xx or 5xx is DY’s answer to what was sent.' },
+        { text: 'For a policy block, allow DY’s hosts in the Content Security Policy. For a 4xx, compare the request with DY’s documentation for that call.' },
+      ],
+      watch: ['An ad blocker in the tester’s own browser fails the same way: check in a clean browser profile first.'],
+      where: 'The page’s Content Security Policy, and anything that blocks or rewrites requests (a proxy, a consent tool, a tag manager).',
+      done: [`Load the page${tick(path)} with DevTools › Network open, filtered on \`dynamicyield\` and then \`dy-api\`: no request is red, blocked or failed.`],
+    },
+    ai: {
+      title: 'Stop requests to DY failing or being blocked',
+      expected: 'every request to `*.dynamicyield.com` and `*.dy-api.com` completes with a 2xx status.',
+      where: 'the Content Security Policy header or meta tag, and any proxy or consent tool configuration.',
+      change: [{ text: 'If the Content Security Policy blocks the request, allow DY’s hosts in the directive that blocked it.' }],
+      humanSteps: ['Read the failed request’s status in DevTools › Network to learn what blocked it.', 'Check in a clean browser profile whether a browser extension blocked it.'],
+    },
+  }),
 };
 
 // ---- The floor under every other ticket ---------------------------------------------------------------

@@ -288,7 +288,7 @@ test('a step that can’t be tested says why, and a developer’s file can fill 
   assert.equal(step(qaReport(journey(), T0 - 1, { notTested: { confirmation: 'no test card' } }), 'confirmation').status, 'ok');
   // The developer's HAR of a test order, judged like any log, fills the step.
   const har = qaReport(journey(), T0 - 1);
-  const filled = qaReport(noOrder, T0 - 1, { notTested: { confirmation: 'no test card' }, attached: [{ id: 'confirmation', file: 'order.har', step: step(har, 'confirmation'), fixes: [] }] });
+  const filled = qaReport(noOrder, T0 - 1, { notTested: { confirmation: 'no test card' }, attached: [{ id: 'confirmation', file: 'order.har', step: step(har, 'confirmation') }] });
   assert.deepEqual([step(filled, 'confirmation').status, step(filled, 'confirmation').from, step(filled, 'confirmation').reason], ['ok', 'order.har', undefined]);
 });
 

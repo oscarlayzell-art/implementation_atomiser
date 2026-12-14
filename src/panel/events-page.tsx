@@ -148,7 +148,7 @@ function Row({ row, page, open, onToggle }: { row: EventRow; page: string; open:
   // The properties' labels, so an opened report pack can unfold this row to show the one reported.
   const holds = row.props.flatMap((p) => (p.status ? [eventPropCheck(r.label, { key: p.key, sent: p.sent, check: p.check, status: p.status }).label] : [])).join('\n');
   return (
-    <li class="ev-row-wrap" data-report-holds={holds || undefined} {...reportAttrs({ kind: 'check', id: r.id, label: r.label, status: row.status, detail: r.detail, load: { url: page, t: row.t } })}>
+    <li class="ev-row-wrap" data-show={`ev:${row.id}`} data-report-holds={holds || undefined} {...reportAttrs({ kind: 'check', id: r.id, label: r.label, status: row.status, detail: r.detail, load: { url: page, t: row.t } })}>
       <button type="button" class="ev-row" aria-expanded={open} onClick={onToggle}>
         <time class="ev-time dsi-mono">{clock(row.t)}</time>
         <span class={`dsi-tag dsi-tag--${row.source}`}>{row.source}</span>

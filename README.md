@@ -535,10 +535,40 @@ A log the Atomiser saved (**Download log**) opens the same way and reads as it d
 from), which is smaller than the HAR and easier to hand to other tools. Files up to 200 MB open;
 the file stays in the panel only, never stored, and closing the panel drops it.
 
+## Go-live QA in three stages (0.7.24)
+
+From 0.7.24 a Go-live QA run moves through **Test**, **Review** and **Share**, with one main button
+at each stage.
+
+- **Test.** A **Next** card names the step to do now, and an outcome line stands in for "2 of 9":
+  how many steps were seen pass, differ, were tried with nothing reaching DY, and are left. Every
+  page has a step: **Setup** and **Errors** tick on their own from the pages you load, and an
+  **API calls** step appears when the browser sends Choose. A step never reads Seen pass while its
+  page shows a differing check for that load. A step that needs work names its fix (**Fix 2**) and
+  opens to the evidence its own page shows, with **Show on Events** (or Context, Identity, API,
+  Setup, Errors) landing on that page load and row under a bar that leads back to the step.
+- **Can't place a test order?** Say why on the Confirmation step (No test card, Live site only,
+  Customer will send a HAR) and every output says Purchase was not tested, or add the developer's
+  HAR to fill the step from it. A step the run never reached reads **Not tested**, with its reason.
+- **Review** (after **End and review**). The Fixes tab is what Share sends, in order. A fix opens
+  to **Customer reads** and **Developer ticket**, exactly as they will be sent, with **Copy
+  ticket**. One control sets the priority; a fix with none reads as **Medium (not set)**, and until
+  any is set, fixes where DY received nothing come first. Done and Leave out are in the row's menu.
+  Each fix names its step, and the step names its fix.
+- **Share** (**Review and share**). Pick who it is for (business contact, developers, an AI
+  assistant, DY's QA team), read what to settle before sending, and see a preview of what they get.
+  Tickets copy as formatted text for a tracker, or as Markdown.
+
+Every output carries a **What we tested** block: the browser and visitor, the steps seen pass, those
+that need a fix, what was not tested and why, the events seen but not validated, and what the check
+can't see (the product feed, calls your server makes to DY). Each ticket ends with a **Done when**
+a developer can check alone, then "DY re-checks, and the step passes". Customer outputs name steps,
+never check IDs. A saved run keeps each step's detail, so an old run opens as it was.
+
 ## Sharing results with the site's team
 
-**Share** (top right of Go-live QA, and beside the site's name on Home) turns what differs into a
-fix list for the site's team. There are no integrations, so everything goes by clipboard or file:
+**Share** (beside the site's name on Home, and as **Review and share** on Go-live QA from 0.7.24)
+turns what differs into a fix list for the site's team. There are no integrations, so everything goes by clipboard or file:
 
 - **Copy for email**: the review for the site's team (summary, what's working, the fixes grouped
   by what they give, questions, next steps), as rich text for Outlook, Gmail or Google Docs, with a

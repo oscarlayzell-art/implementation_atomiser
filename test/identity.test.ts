@@ -168,6 +168,22 @@ test('a load Chrome replaced before the page arrived is not a load', () => {
   assert.equal(detail(r, 'identity.every-load'), '2 of 2 loads');
 });
 
+test('a removal Chrome reports a moment before the page’s own note of it is still judged as before the opt-out', () => {
+  const at = LOAD2 + 5 * S;
+  const r = identityReport(journey({
+    extra: [
+      note(at, 'consent-changed', { value: { accepted: false } }),
+      // The browser's record of the change is stamped first, the page's note of its write after.
+      { ...cookieChange(at + 1, '_dyid_server', DYID, 0), removed: true } as LogEntry,
+      note(at + 2, 'cookie-write', { raw: '_dyid_server=; Max-Age=0; Path=/', by: [`${SITE}/:15:1`] }),
+    ],
+  }));
+  assert.equal(status(r, 'identity.present'), 'na');
+  assert.ok(r.before && r.before.dyidServer, 'the cookie as it was before the opt-out');
+  assert.equal(status(r, 'identity.server'), 'ok');
+  assert.equal(status(r, 'identity.match'), 'ok');
+});
+
 test('opting out: removed passes, still there after a load differs, not yet tested is unknown', () => {
   const optOut = (t: number): LogEntry => note(t, 'consent-changed', { value: { accepted: false } });
   const third = [{}, {}, { consentValue: { accepted: false } }];

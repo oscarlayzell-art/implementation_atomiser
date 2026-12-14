@@ -721,6 +721,8 @@ export function eventsSeen(r: EventsReport): EventSeen[] {
   const out = new Map<string, EventSeen>();
   const rows = r.groups.flatMap((g) => g.rows).filter((x) => x.source === 'dpx').sort((a, b) => a.t - b.t);
   for (const row of rows) {
+    // An event whose request failed never reached DY: it isn't one DY received.
+    if (row.entry.error) continue;
     const name = row.dyType ? EVENT_NAMES[row.dyType] ?? row.label ?? row.dyType : row.name;
     const key = `${row.dyType ?? ''}|${name}`;
     const e = out.get(key) ?? { name, dyType: row.dyType, count: 0, validated: !!row.dyType && !!STANDARD[row.dyType], differs: 0 };
