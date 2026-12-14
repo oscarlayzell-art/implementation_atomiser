@@ -101,7 +101,7 @@ const server = createServer((req, res) => {
   const csp = req.url.includes('gloves') ? { 'content-security-policy': "connect-src 'self' https://*.dynamicyield.com" } : {};
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': `_dyid_server=${DYID}; Max-Age=31536000; Path=/`, ...csp });
   if (req.url.startsWith('/category/')) {
-    return void res.end(shopPage('Socks', { type: 'CATEGORY', data: ['Clothing', 'Socks'] }, `${crumbsLd}<h1>Socks</h1><a id="to-socks" href="/go/socks">Merino socks</a>`));
+    return void res.end(shopPage('Socks', { type: 'CATEGORY', data: ['Clothing', 'Socks'], lng: 'en' }, `${crumbsLd}<h1>Socks</h1><a id="to-socks" href="/go/socks">Merino socks</a>`));
   }
   if (req.url === '/cart') return void res.end(shopPage('Your cart', cartContext, '<h1>Your cart</h1><a id="order" href="/confirmation">Place order</a>'));
   if (req.url === '/confirmation') {
@@ -110,7 +110,7 @@ const server = createServer((req, res) => {
   const hat = req.url.includes('hat');
   if (req.url.includes('scarf')) return void res.end(shopPage('Wool scarf', { type: 'PRODUCT', data: ['SKU-888'] }, productBody('Wool scarf', 'SKU-888')));
   if (req.url.includes('gloves')) return void res.end(shopPage('Wool gloves', { type: 'PRODUCT', data: ['SKU-999'] }, productBody('Wool gloves', 'SKU-999')));
-  res.end(shopPage(hat ? 'Wool hat' : 'Merino socks', { type: 'PRODUCT', data: [hat ? 'SKU-777' : 'SKU-123'] }, productBody(hat ? 'Wool hat' : 'Merino socks', hat ? 'SKU-777' : 'SKU-123', hat ? serverRecs : '')));
+  res.end(shopPage(hat ? 'Wool hat' : 'Merino socks', { type: 'PRODUCT', data: [hat ? 'SKU-777' : 'SKU-123'], ...(hat ? {} : { lng: 'en_GB' }) }, productBody(hat ? 'Wool hat' : 'Merino socks', hat ? 'SKU-777' : 'SKU-123', hat ? serverRecs : '')));
 });
 await new Promise((r) => server.listen(0, r));
 const port = server.address().port;
@@ -391,6 +391,9 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(/^Context on this site 2 page loads/i.test(siteCard) && siteCard.includes('Set well on 1 of 2 page types') && siteCard.includes('PRODUCT: 1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123')
     && siteCard.includes('Set by an inline script, on every page load') && /Timing Before api_dynamic\.js every time, \d+ (to \d+ )?ms ahead/.test(siteCard),
     `Context: the site's summary (${siteCard.slice(0, 400)})`);
+  // Any lng is fine if it matches the product feed: en and en_GB are noted, never flagged.
+  check(siteCard.includes("Language lng changed between pages: en on 1 page, en_GB on 1 page. Check each matches its product feed")
+    && !siteCard.includes('CATEGORY:'), `Context: lng noted on the site summary, not flagged (${siteCard.slice(0, 600)})`);
   const typeTiles = (await panel.locator('.type-grid .type-tile').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
   check(typeTiles.length === 4 && /^HOMEPAGE Not seen yet$/.test(typeTiles[0]) && /^CATEGORY ×1 Clothing › Socks \d\d:\d\d:\d\d · \/category\/socks$/.test(typeTiles[1])
     && /^PRODUCT ×1 1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123 This page · \d\d:\d\d:\d\d$/.test(typeTiles[2]) && /^CART Not seen yet$/.test(typeTiles[3]),
@@ -405,7 +408,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const ctxState = (label) => ctxChecks.find(([l]) => l === label)?.[1];
   check(ctxState('Same SKU as the Add to Cart on this page') === 'differs' && text.includes('1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123.'),
     `Context: the SKU-2 adds differ from the product page's SKU (${ctxChecks.map((c) => c.join('=')).join(', ')})`);
-  check(ctxState('DY received the context the page set') === 'ok' && /Format: type and data as DY expects/.test(text), `Context format and page view as expected (${(/Format:[^\n]*/.exec(text) ?? ['none'])[0]})`);
+  check(ctxState('DY received the context the page set') === 'ok' && /Format: type, data and lng as DY expects/.test(text), `Context format and page view as expected (${(/Format:[^\n]*/.exec(text) ?? ['none'])[0]})`);
   // An ok check keeps its detail folded: read it from the row.
   const orderDetail = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).first().locator('.check-detail').textContent();
   check(ctxState('Reached DY before the next page context') === 'ok' && /DY got (it|each) while PRODUCT · SKU-123 was the latest page context\./.test(orderDetail ?? ''),
@@ -658,7 +661,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   text = await panel.locator('main').innerText();
   check(text.includes('8765432') && /Add to Cart\s*×\s*3/.test(text), 'Log shows the facts with Add to Cart ×3');
   const keys = await panel.locator('.row-key').allInnerTexts();
-  check(keys.some((k) => /^props \{ dyType: "add-to-cart-v1"/.test(k)) && keys.some((k) => /^ctx \{ type: "PRODUCT", data: \["SKU-123"\] \}/.test(k)),
+  check(keys.some((k) => /^props \{ dyType: "add-to-cart-v1"/.test(k)) && keys.some((k) => /^ctx \{ type: "PRODUCT", data: \["SKU-123"\], lng: "en_GB" \}/.test(k)),
     `Log rows lead with props for dpx and ctx for uia (${keys.slice(0, 2).join(' | ')})`);
   check(text.includes('Event Add to Cart') && text.includes('You clicked button "Add"') && !text.includes('_dy_soct'), 'Log opens on Events');
   await panel.screenshot({ path: join(out, 'log-440.png'), fullPage: true });

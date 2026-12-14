@@ -191,7 +191,7 @@ function SiteCard({ s }: { s: ContextSummary }) {
             <div key={f.label} class="site-fact">
               <dt>{f.label}</dt>
               <dd>
-                <i class={`fact-dot fact-dot--${f.status}`} aria-label={f.status === 'ok' ? 'As expected' : f.status === 'differs' ? 'Differs' : 'Not known'} />
+                <i class={`fact-dot fact-dot--${f.status}`} aria-label={f.status === 'ok' ? 'As expected' : f.status === 'differs' ? 'Differs' : f.status === 'na' ? 'Note' : 'Not known'} />
                 <span>{f.text}</span>
               </dd>
             </div>
@@ -298,7 +298,7 @@ function PageChecks({ page, report, checking }: { page: JudgedPage; report: Cont
     ? [{ id: 'context.received', label: 'DY received the context the page set' }]
     : [];
   const timingOk = timing.length > 0 && timing.every((c) => c.status === 'ok' && !wait(c));
-  const formatOk = format.length > 0 && format.every((c) => c.status === 'ok');
+  const formatOk = format.length > 0 && format.every((c) => c.status === 'ok' || c.status === 'na');
   const toggle = report.timeline.length > 0 && (
     <button type="button" class={timeline ? 'btn btn--chip is-on' : 'btn btn--chip'} aria-expanded={timeline} onClick={() => setTimeline(!timeline)}>
       Timeline

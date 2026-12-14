@@ -285,7 +285,10 @@ The checks behind it:
   isn't judged.
 - **Format:** the type is one of DY's page types in capitals; data is an array of strings, with
   one SKU on a product page, the full path on a category page and the cart's SKUs (or `[]`) on a
-  cart page; `lng` looks like `en_GB` when it is sent.
+  cart page; `lng`, when sent, is text. Any value works if it matches the product feed's locale
+  (`en`, `de`, `en_GB`), which the tool can't see; a customer sending `en` or `de` does so on
+  purpose, so it is only shown as information (DY's localisation for Variations needs `en_GB`). The site summary notes the `lng`
+  sent, and when it changes between pages.
 - **Against DY's other signals:** every page view carried a context the page set; each Add
   to Cart on a product page sent the product context's SKU (even where the page switches to a CART
   context as it adds); each Add to Cart reached DY before the next page context did, because DY

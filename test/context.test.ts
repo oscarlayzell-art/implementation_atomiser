@@ -120,7 +120,7 @@ test('a change after the page loaded is a new page view, not a switch', () => {
   assert.equal(r.history[0].note, 'Changed at +9.00 s, after the page loaded, by an inline script (line 80)');
 });
 
-test("DY's format: capitals, an array of strings, one SKU on a product page, lng as en_GB", () => {
+test("DY's format: capitals, an array of strings, one SKU on a product page, lng as text", () => {
   const f = (v: unknown) => formatChecks(ctxOf(v)!).map((c) => [c.id, c.status, c.detail]);
   assert.deepEqual(f({ type: 'product', data: ['SKU-1'] })[0], ['context.type', 'differs', "product isn't in capitals."]);
   assert.deepEqual(f({ type: 'PDP', data: ['SKU-1'] })[0], ['context.type', 'differs', "PDP isn't one of DY's page types: HOMEPAGE, CATEGORY, PRODUCT, CART, OTHER, POST."]);
@@ -131,8 +131,13 @@ test("DY's format: capitals, an array of strings, one SKU on a product page, lng
   assert.deepEqual(f({ type: 'CART', data: [] })[1], ['context.data', 'ok', 'An empty cart.']);
   assert.deepEqual(f({ type: 'HOMEPAGE' })[1], ['context.data', 'ok', "None, which HOMEPAGE doesn't need."]);
   assert.deepEqual(f({ type: 'CATEGORY', data: ['Men', 'Jackets'] })[1], ['context.data', 'ok', '2 levels: Men › Jackets.']);
-  assert.deepEqual(f({ type: 'HOMEPAGE', lng: 'en-GB' })[2], ['context.lng', 'differs', 'lng is "en-GB".']);
-  assert.deepEqual(f({ type: 'HOMEPAGE', lng: 'en_GB' })[2], ['context.lng', 'ok', 'en_GB.']);
+  // Any lng is valid when it matches the product feed's locale (Oscar, 2026-12-14): never differs for en or en-GB.
+  assert.deepEqual(f({ type: 'HOMEPAGE', lng: 'en' })[2], ['context.lng', 'na', "en, as the page set it: fine when it matches the product feed's locale. Only DY's localisation for Variations needs the form en_GB."]);
+  assert.equal(f({ type: 'HOMEPAGE', lng: 'de' })[2][1], 'na');
+  assert.equal(f({ type: 'HOMEPAGE', lng: 'en-GB' })[2][1], 'na');
+  assert.deepEqual(f({ type: 'HOMEPAGE', lng: 'en_GB' })[2], ['context.lng', 'ok', "en_GB, in the form DY's localisation for Variations needs."]);
+  assert.deepEqual(f({ type: 'HOMEPAGE', lng: '' })[2].slice(0, 2), ['context.lng', 'differs']);
+  assert.deepEqual(f({ type: 'HOMEPAGE', lng: 7 })[2].slice(0, 2), ['context.lng', 'differs']);
   assert.equal(f({ type: 'HOMEPAGE' }).length, 2, 'no lng check when lng is not sent');
 });
 
@@ -398,6 +403,7 @@ test('the summary gives the latest settled page of each type, and how the contex
     ['CART', 'differs', 1, 'data holds numbers, not only strings'],
   ]);
   assert.deepEqual(s.more.map((t) => [t.type, t.count, t.latest?.line]), [[null, 1, 'DY ran, the page set nothing']]);
+  assert.ok(!s.facts.some((f) => f.label === 'Language'), 'no Language fact without lng');
 
   // While the last page still loads, its tile keeps the earlier one and the summary waits.
   const loading = contextSummary(log, -Infinity);
@@ -408,4 +414,19 @@ test('the summary gives the latest settled page of each type, and how the contex
   const first = contextSummary([...home, ...cart.map((e) => ({ ...e }))], -Infinity);
   assert.equal(first.tiles[3].latest, null);
   assert.equal(first.tiles[3].checking?.ctx?.type, 'CART');
+});
+
+test('the summary notes the lng sent, and when it changes between pages, without a verdict', async () => {
+  const { contextSummary } = await import('../src/checks/context-summary.ts');
+  const lang = (log: ReturnType<typeof one>) => contextSummary(log).facts.find((f) => f.label === 'Language');
+  const home = one({ ctx: { type: 'HOMEPAGE', lng: 'en' }, url: `${SITE}/` });
+  const cat = one({ ctx: { ...CATEGORY, lng: 'en' }, url: `${SITE}/c/men`, t0: T0 + 10_000 });
+  const de = one({ ctx: { ...CATEGORY, lng: 'de' }, url: `${SITE}/de/c/men`, t0: T0 + 20_000 });
+  const gb = one({ ctx: { type: 'HOMEPAGE', lng: 'en_GB' }, url: `${SITE}/`, t0: T0 + 30_000 });
+  assert.deepEqual(lang([...home, ...cat]), { label: 'Language', status: 'na', text: 'lng en on every page' });
+  assert.deepEqual(lang(gb), { label: 'Language', status: 'na', text: 'lng en_GB on the one page' });
+  const changed = contextSummary([...home, ...cat, ...de]);
+  assert.deepEqual(changed.facts.find((f) => f.label === 'Language'), { label: 'Language', status: 'unknown', text: "lng changed between pages: en on 2 pages, de on 1 page. Check each matches its product feed" });
+  assert.notEqual(changed.status, 'differs', 'a short lng never makes the context differ');
+  assert.equal(changed.headline, 'Set well on all 2 page types so far');
 });

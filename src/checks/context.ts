@@ -41,7 +41,7 @@ const FIX_SKU_EMPTY = 'Send the SKU of the product added as productId';
 const FIX_CART = 'Build the cart context and Sync Cart from the same cart data';
 const FIX_SPA = 'Set the context on every route change, or enable context detection rules for the section';
 const FIX_CLEARED = 'Replace the context with the next one in a single step: never leave DY.recommendationContext empty, even for a moment between routes';
-const FIX_LNG = 'Use a language and a country code, such as en_GB';
+const FIX_LNG = 'Send lng as text: the locale your product feed uses, such as en or en_GB';
 
 /** Without a load event, a change this soon after the start still counts as during the load. */
 const LOADING_MS = 3000;
@@ -233,6 +233,9 @@ function ctxAt(moments: CtxMoment[], t: number): Ctx | null {
   return c;
 }
 
+/** A language and a country, as DY's localisation for Variations needs: en_GB. */
+export const LOCALE = /^[a-z]{2}_[A-Z]{2}$/;
+
 /** Format checks for one context, as DY's Page Context for Web describes it. */
 export function formatChecks(c: Ctx): Check[] {
   const out: Check[] = [];
@@ -278,10 +281,14 @@ export function formatChecks(c: Ctx): Check[] {
   }
 
   if (c.lng !== undefined) {
-    const LNG = 'lng uses the form en_GB';
-    out.push(typeof c.lng === 'string' && /^[a-z]{2}_[A-Z]{2}$/.test(c.lng)
-      ? check('context.lng', LNG, 'ok', `${c.lng}.`)
-      : check('context.lng', LNG, 'differs', `lng is ${JSON.stringify(c.lng)}.`, FIX_LNG));
+    // Oscar (2026-12-14): any lng is valid (en, de, en_GB) as long as it matches the product
+    // feed's locale, which the tool can't see. Only DY's localisation for Variations needs xx_XX.
+    const LNG = "lng is the product feed's locale";
+    out.push(typeof c.lng !== 'string' || !c.lng.trim()
+      ? check('context.lng', LNG, 'differs', `lng is ${JSON.stringify(c.lng)}.`, FIX_LNG)
+      : LOCALE.test(c.lng)
+        ? check('context.lng', LNG, 'ok', `${c.lng}, in the form DY's localisation for Variations needs.`)
+        : check('context.lng', LNG, 'na', `${c.lng}, as the page set it: fine when it matches the product feed's locale. Only DY's localisation for Variations needs the form en_GB.`));
   }
   return out;
 }
