@@ -597,11 +597,27 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   // ---- Shared from Go-live QA: what its steps caught that no fix above covers ---------------------
   // A step tried with nothing reaching DY ("Tried, DY saw nothing") is a fix of its own; a step that
   // differs on a check no fix closes gets that check's fix. API engagement is the clicks above.
+  // Accepting the banner never reached DY: the consent fix of its own, in place of the check's
+  // plain one, whether or not Go-live QA is shared.
+  const acceptAt = fixes.findIndex((f) => f.id === 'consent.accept');
+  const acceptCheck = r.identity.consent.checks.find((c) => c.id === 'consent.accept');
+  if (acceptAt >= 0 && acceptCheck && !acceptCheck.detail.includes('DY was told only')) {
+    const old = fixes[acceptAt];
+    const path = old.paths?.[0] ?? null;
+    const item = { ...missedStepFix({ step: 'consent', title: 'Consent', text: acceptCheck.detail, path, accept: true }), id: 'consent.accept', page: old.page, paths: old.paths ?? [] };
+    // Its code also sets the value above DY's scripts: the value and timing rows close with it.
+    const folded = fixes.filter((f) => f.id === 'consent.value' || f.id === 'consent.timing');
+    item.checks = [...item.checks, ...folded.flatMap((f) => f.checks)];
+    fixes[acceptAt] = item;
+    for (const f of folded) fixes.splice(fixes.indexOf(f), 1);
+  }
   for (const st of opts.qa?.steps ?? []) {
     if (st.skipped || st.id === 'engagement') continue;
     const path = st.page ? pathOfUrl(st.page.url) : null;
+    const accepted = st.id === 'consent' && st.checks.some((c) => c.id === 'consent.accept' && c.status === 'differs');
+    if (st.status === 'missed' && accepted && fixes.some((f) => f.id === 'consent.accept')) continue;
     if (st.status === 'missed') {
-      fixes.push({ ...missedStepFix({ step: st.id, title: st.title, text: st.text, path }), page: stepPage(st), paths: path ? [path] : [] });
+      fixes.push({ ...missedStepFix({ step: st.id, title: st.title, text: st.text, path, accept: accepted }), page: stepPage(st), paths: path ? [path] : [] });
       continue;
     }
     if (st.status !== 'differs') continue;

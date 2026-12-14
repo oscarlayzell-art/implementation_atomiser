@@ -7,6 +7,7 @@
 import { groupByPage, pagesOf, sentFromUrl, type DyRequestEntry, type LogEntry, type PageGroup } from '../shared/log.ts';
 import { formatGap, formatOffset } from '../shared/text.ts';
 import { formatChecks } from './context.ts';
+import { consentSteps, dyNoConsent } from './identity.ts';
 import { clockOf, isFullLoad, isHarLoad, notesOf } from './setup.ts';
 import { BURST_MS, burstsOf, clickedBetween, ctxData, ctxList, FIX_BURST, ctxMoments, ctxShort, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type EventOrder, type PageView } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
@@ -552,12 +553,17 @@ export function eventsReport(log: LogEntry[]): EventsReport {
       ].filter(Boolean);
       const fixes = [reload ? FIX_RELOAD : '', tooMany ? FIX_VIEWS : burst ? FIX_BURST : ''].filter(Boolean);
       // With active cookie consent, DY collects nothing for a visitor who hasn't consented, page views included.
-      const consents = notesOf(group.entries, 'consent').map((n) => (dataOf(n.data).value as { accepted?: unknown } | null)?.accepted);
+      const consents = consentSteps(group).map((x) => x.accepted);
       const declined = consents.length > 0 && consents.includes(false);
+      // DY's own word: its script started this load with noConsent=true (the page's value had no
+      // accepted: true, or none at all), so it sends no page view until it's told otherwise.
+      const noConsent = !declined && !consents.includes(true) && dyNoConsent(group) === true;
       loadChecks.push(!uia.length && har && group === lastHar
         ? check('event.views', VIEWS, 'unknown', 'No uia page view on this page load, but it’s the last in the HAR, which may end before DY sent one.')
         : !uia.length && declined && !consents.includes(true)
         ? check('event.views', VIEWS, 'na', 'No page view, as expected: the page set DY.userActiveConsent to accepted: false, and DY collects nothing until the visitor consents.')
+        : !uia.length && noConsent
+        ? check('event.views', VIEWS, 'na', `No page view: DY’s script started this load with noConsent=true${consents.length ? ', as DY.userActiveConsent had no accepted: true' : ''}, and DY collects nothing until it’s told the visitor consented. If the visitor accepted the cookie banner, Identity says whether that reached DY.`)
         : !uia.length && declined
         ? check('event.views', VIEWS, 'unknown', 'No page view. The visitor consented during this page load, after DY.userActiveConsent was accepted: false; DY may count its first page view on the next load.')
         : !uia.length

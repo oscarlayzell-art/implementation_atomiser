@@ -6,7 +6,7 @@ import { groupByPage, type LogEntry, type NoteEntry, type PageGroup } from '../s
 import { contextReport, formatChecks } from './context.ts';
 import type { EventRow } from './events.ts';
 import { reportsOf, rowFindings, type Reports } from './findings.ts';
-import { consentSteps } from './identity.ts';
+import { clickLabel, clickTargetOf, clickText, CONSENT_UI, consentSteps, seenLoad } from './identity.ts';
 import { isKnownLoad, scriptRanAt } from './setup.ts';
 import { dataOf } from './types.ts';
 import { ctxMoments, ctxText, pageViews, type Ctx } from './signals.ts';
@@ -89,7 +89,6 @@ const ADD_WORDS = /\badd(ed)?\s*(it\s*)?to\s*(cart|basket|bag|trolley)\b|\badd[-
 const CART_PATH = /(^|\/)(cart|basket|bag|trolley|shopping-?cart|shopping-?bag|warenkorb|panier|carrito|cesta|carrello|winkelwagen)(\/|$|\.)/i;
 const CONFIRM_PATH = /(^|\/)(order-?confirmation|order-?received|order-?complete|order-?success|thank-?you|thankyou|confirmation|success|bestellbestaetigung|danke)(\/|$|\.)/i;
 const LOGIN_PATH = /(^|\/)(log-?in|sign-?in|signin|register|registration|sign-?up|signup|create-?account|anmelden|connexion|inloggen)(\/|$|\.)/i;
-const CONSENT_UI = /onetrust|ot-pc|ot-sdk|cookiebot|cybot|didomi|usercentrics|uc-|cookie|consent|cmp|privacy|truste|quantcast|sp_message/i;
 const LOCALE_ROOT = /^\/([a-z]{2}([-_][a-z]{2})?\/?)?$/i;
 
 function pathOfUrl(url: string): string {
@@ -142,22 +141,7 @@ function toldDy(l: Load): string {
 const lowerFirst = (t: string): string => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t);
 const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
-/** A click's element, or a choice's (user-choice notes keep it under target). */
-const targetOf = (n: NoteEntry) => {
-  const d = dataOf(n.data);
-  return d.target ? dataOf(d.target) : d;
-};
-const clickText = (n: NoteEntry): string => {
-  const d = targetOf(n);
-  const attrs = dataOf(d.attrs);
-  return [d.text, attrs['aria-label'], attrs.id, attrs.name, attrs.value, d.selector].filter((x) => typeof x === 'string').join(' ');
-};
-const clickLabel = (n: NoteEntry): string => {
-  const d = targetOf(n);
-  const attrs = dataOf(d.attrs);
-  const label = [d.text, attrs['aria-label'], attrs.id].find((x) => typeof x === 'string' && x.trim());
-  return typeof label === 'string' ? label.trim().slice(0, 40) : 'the button';
-};
+const targetOf = clickTargetOf;
 
 function step(id: QaStepId, status: QaStatus, text: string, checks: Check[] = [], page: QaStep['page'] = null): QaStep {
   const def = QA_STEPS.find((s) => s.id === id)!;
@@ -362,6 +346,12 @@ function consentStep(j: Journey, r: Reports): QaStep {
   const checks = [...consent.checks, ...(opt ? [opt] : [])];
   if (r.identity.har) return step('consent', 'todo', 'A HAR can’t show DY.userActiveConsent, so this step needs the live site.', checks);
   if (!consent.used) return step('consent', 'todo', 'DY.userActiveConsent hasn’t been set on a page in this journey. If the site doesn’t use it, skip this step.', checks);
+  // The visitor accepted the banner and DY was never told: DY saw nothing of the journey after it.
+  const accept = consent.checks.find((c) => c.id === 'consent.accept');
+  if (accept?.status === 'differs' && !accept.detail.includes('DY was told only')) {
+    const first = j.notes.filter((n) => n.kind === 'user-click' && accept.detail.includes(`“${clickLabel(n)}”`)).at(-1);
+    return step('consent', 'missed', accept.detail, checks, pageOf(first ? loadOf(j, first.t)?.group : undefined));
+  }
   if (differing(checks).length) {
     const [first, ...rest] = differing(checks);
     return step('consent', 'differs', `${first.label}: ${lowerFirst(first.detail.replace(/\.$/, ''))}.${rest.length ? ` Also: ${rest.map((c) => c.label).join('; ')}.` : ''}`, checks);
@@ -456,7 +446,8 @@ const NO_MARKS: LogMarkOf = () => undefined;
 export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = [], logMark: LogMarkOf = NO_MARKS): QaReport {
   const journey = log.filter((e) => e.t >= since);
   const groups = groupByPage(journey);
-  const loads: Load[] = groups.filter((g) => g.page).map((group) => ({ group, ctxs: contextsOf(group) }));
+  // Pages Chrome rendered ahead of a click that never came weren't visited: they aren't steps.
+  const loads: Load[] = groups.filter((g) => g.page && seenLoad(g)).map((group) => ({ group, ctxs: contextsOf(group) }));
   const r = reportsOf(journey);
   const notes = journey.filter((e): e is NoteEntry => e.k === 'note').sort((a, b) => a.t - b.t);
   const j: Journey = { loads, notes, now: journey.reduce((m, e) => Math.max(m, e.t), since) };

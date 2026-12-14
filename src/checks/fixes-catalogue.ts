@@ -625,6 +625,8 @@ export interface MissedStepFacts {
   /** What the tool saw, in QA's words. */
   text: string;
   path: string | null;
+  /** Consent: the visitor accepted the banner and DY was never told (not a refusal). */
+  accept?: boolean;
 }
 
 interface MissedSpec {
@@ -761,18 +763,43 @@ const MISSED: Partial<Record<MissedStepFacts['step'], MissedSpec>> = {
   },
 };
 
+/** The visitor accepted everything in the consent banner, and DY was never told. */
+const MISSED_ACCEPT: MissedSpec = {
+  biz: 'Accepting cookies in your banner doesn’t reach DY',
+  fixed: 'Accepting cookies in your banner now reaches DY',
+  why: 'Visitors who accept cookies are still treated by DY as not having consented, so DY stores no ID for them, counts none of their page views or events, and can’t personalise or report on them.',
+  done: 'accepting in the banner tells DY at once, and every later page starts with the visitor’s choice.',
+  dev: 'Tell DY when the visitor accepts in the consent banner',
+  expects: 'When the visitor accepts, `DY.userActiveConsent` is set to `{ accepted: true }` on that page. On every later page it is set from the stored choice, above DY’s scripts. DY’s own `st` request then no longer carries `noConsent=true`.',
+  docs: { title: 'Active Cookie Consent Client-Side Implementation', url: 'https://dy.dev/docs/active-cookie-consent' },
+  code: {
+    lang: 'js',
+    text: [
+      '// Above DY’s scripts on every page: the stored choice, false until known',
+      'window.DY = window.DY || {};',
+      'DY.userActiveConsent = { accepted: visitorHasAccepted() };',
+      '',
+      '// In the consent tool’s callback, when the visitor accepts',
+      'DY.userActiveConsent = { accepted: true };',
+    ].join('\n'),
+  },
+  where: 'The consent tool’s accept callback (or the tag manager tag listening for it), and the head script that sets `DY.userActiveConsent` before DY’s scripts.',
+  check: 'Accept in the banner. In the Console, `DY.userActiveConsent` shows `{ accepted: true }` at once; load another page and DY’s `st` request has no `noConsent=true`, and `_dyid` is set.',
+  acceptance: ['After the visitor accepts, `DY.userActiveConsent.accepted` is true on that page and on every later page, before DY’s scripts.', 'DY’s `st` request on the next page has no `noConsent=true`.'],
+};
+
 /** A QA step tried with nothing reaching DY: a fix of its own, worded for the step. */
 export function missedStepFix(f: MissedStepFacts): Omit<FixItem, 'page'> {
-  const m = MISSED[f.step];
+  const m = f.step === 'consent' && f.accept ? MISSED_ACCEPT : MISSED[f.step];
   const id = `qa.${f.step}`;
   const lower = f.title.toLowerCase();
   const saw = [`${f.text.replace(/\.$/, '')}.`, ...(f.path ? [`Page: \`${f.path}\`.`] : [])];
   const done = [...(m ? [m.check] : []), `Atomiser: Go-live QA’s ${f.title} step passes.`];
   return {
     id,
-    checks: [id],
+    checks: f.accept ? [id, 'consent.accept'] : [id],
     group: GROUP_OF_PAGE[f.step === 'consent' || f.step === 'identity' ? 'identity' : ['home', 'category', 'cart'].includes(f.step) ? 'context' : 'events'] ?? 'Other',
-    outcome: f.step === 'login' ? 'link visitors to their accounts' : f.step === 'confirmation' ? 'count your orders' : f.step === 'product' ? 'complete your basket data' : f.step === 'consent' ? 'respect the visitor’s cookie choice' : 'tell DY about every page',
+    outcome: f.step === 'login' ? 'link visitors to their accounts' : f.step === 'confirmation' ? 'count your orders' : f.step === 'product' ? 'complete your basket data' : f.step === 'consent' ? (f.accept ? 'count and personalise for visitors who accept cookies' : 'respect the visitor’s cookie choice') : 'tell DY about every page',
     business: {
       title: m?.biz ?? `Nothing reached DY in the ${lower} step`,
       fixed: m?.fixed ?? `The ${lower} step now reaches DY`,

@@ -96,8 +96,8 @@ A step that differs says what, with a link to the page load that showed it. A st
 DY saw nothing of reads **Tried, DY saw nothing** rather than **Not seen yet**, and says whether
 DY's scripts ran there: a login or sign-up form sent with no Login or Signup event, an Add to cart
 (basket, bag) button clicked with no Add to Cart, a home, cart or order-confirmation address opened
-without the matching context or Purchase, or consent turned down in the site's banner while
-`DY.userActiveConsent` stayed true. It waits 10 seconds, or for the next page load, before saying
+without the matching context or Purchase, consent turned down in the site's banner while
+`DY.userActiveConsent` stayed true, or (from 0.7.22) the banner accepted while DY was never told. It waits 10 seconds, or for the next page load, before saying
 so. The Identity step leads with a plain sentence: what is right, then each thing that differs
 (with why the server must set `_dyid_server`: Safari keeps a cookie a script writes for 7 days at
 most). A step that doesn't
@@ -456,6 +456,16 @@ last page** shows its result at the top of the new page until your next click or
   at that moment. A write in the 100 ms before the value turns true, well after DY's script
   started, came with the consent: a consent tool can tell DY's script before it updates the
   page's value.
+  From 0.7.22, **Accepting the cookie banner reaches DY**: a click on a consent banner's accept-all
+  button (Accept all, Alles akzeptieren and the like, inside Usercentrics, OneTrust, Cookiebot or
+  any element with cookie or consent in its name; not reject, save-selection or essential-only
+  buttons), made while `accepted` wasn't true. It passes when `accepted` turns true on that page
+  (or `DYO.ActiveConsent.updateConsentAcceptedStatus(true)` is called). It differs when DY was told
+  only on a later load, and leads the consent rows when DY was never told: DY's own `st` request
+  on the loads after still carried `noConsent=true`, so DY kept the visitor opted out (no `_dyid`,
+  no page views). Go-live QA's Consent step then reads **Tried, DY saw nothing**, Home's "Is it
+  tracking?" says DY wasn't told of the consent, and a load with no page view because DY started
+  with `noConsent=true` is not flagged as a missing page view.
 - Other DY storage: DY's other cookies, and its local and session storage keys (names only).
 
 **Log** is the spike's view: every DY request, cookie and page note for each page load, the event
@@ -470,7 +480,8 @@ request log shows those as page requests like any other; only their `Sec-Purpose
 them apart. From 0.3.3 such a request is a row of the page that asked for it ("Chrome fetched
 /checkout/ ahead of a click"), not a page load: the tab still shows the page it was on, which
 stays the one watched. A prerendered page becomes a page load once the watcher runs in it, and
-the Log says when Chrome showed it. Each page document's notes stay with its own page load, even
+the Log says when Chrome showed it. From 0.7.22 Go-live QA leaves out a prerendered page Chrome
+never showed: the visitor didn't open it, so it isn't a Category or Product step. Each page document's notes stay with its own page load, even
 those that arrive after the next one began.
 
 ### Timing
