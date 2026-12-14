@@ -28,6 +28,7 @@
   "permissions": [
     "sidePanel",
     "activeTab",
+    "tabs",
     "webRequest",
     "cookies",
     "scripting",

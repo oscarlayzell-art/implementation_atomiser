@@ -93,7 +93,8 @@ async function readTab(windowId: number): Promise<TabInfo | null> {
   if (tab?.id === undefined) return null;
   let url = tab.url || tab.pendingUrl || null;
   if (!url) {
-    // Chrome only shares the URL of a site the extension may read; the toolbar click lends it.
+    // The "tabs" permission shares every tab's URL (from 0.7.21), so a new site shows its Allow card at
+    // once. A build without it saw only sites already allowed, and the toolbar click lent the rest.
     const key = targetKey(windowId);
     const target = (await chrome.storage.session.get(key))[key] as ActiveTarget | undefined;
     if (target?.tabId === tab.id) url = target.url;
@@ -1837,7 +1838,7 @@ function TabPanel(props: TabPanelProps) {
         <>
           <StateCard
             title="Open a customer site"
-            text={`Go to the site you want to inspect and click the ${NAME} icon in the toolbar. The panel follows the tab you're on.`}
+            text="Go to the site you want to inspect. The panel follows the tab you're on, and asks to be allowed on each new site."
           />
           <OpenCard onChoose={chooseFile} />
           <SavedData compact />
