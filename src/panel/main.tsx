@@ -31,7 +31,7 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { FileContext, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, useStored, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
+import { Atomise, FileContext, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
 import { logMarkOf, readLogMarks } from './log-marks.ts';
@@ -1783,7 +1783,7 @@ function TabPanel(props: TabPanelProps) {
             />
           )}
           {page === 'setup' &&
-            (current ? <SetupPage group={current} report={reports.setup} /> : <p class="empty">Waiting for the page to load…</p>)}
+            (current ? <SetupPage group={current} report={reports.setup} /> : <Waiting>Waiting for the page to load…</Waiting>)}
           {page === 'context' && <ContextPage log={log} report={reports.context} now={clockNow} starting={missed?.starting ? missed.group.page?.url ?? null : null} />}
           {page === 'events' && <EventsPage log={log} report={reports.events} onClear={() => void clear()} />}
           {page === 'api' && <ApiPage log={log} report={reports.api} onNavigate={setPage} tabId={tab.tabId} now={now} />}
@@ -1797,7 +1797,7 @@ function TabPanel(props: TabPanelProps) {
               </PageHeader>
               {latest && <Facts group={latest} />}
               <ClickTest log={log} tabId={tab.tabId} now={now} />
-              {log.length > 0 ? <LogList {...logView} /> : <p class="empty">Waiting for the page to load…</p>}
+              {log.length > 0 ? <LogList {...logView} /> : <Waiting>Waiting for the page to load…</Waiting>}
               {footer}
             </>
           )}
@@ -1820,6 +1820,10 @@ function TabPanel(props: TabPanelProps) {
         </div>
       </header>
       {notice}
+      {/* The opening screen has time to be watched: the logo atomised, all the way to the lattice. */}
+      <div class="hero">
+        <Atomise kind="lattice" size={160} />
+      </div>
 
       {state === 'no-site' && (
         <>

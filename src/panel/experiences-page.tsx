@@ -11,7 +11,7 @@ import { campaignAdminUrl } from '../shared/dy.ts';
 import type { LogEntry } from '../shared/log.ts';
 import type { ShowOnPage, ShowOnPageResult, ToBackground } from '../shared/messages.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
-import { CopyButton, ExternalIcon, Led, NoteBase, PageHeader, useFile, type LedKind } from './parts.tsx';
+import { CopyButton, ExternalIcon, Led, NoteBase, PageHeader, useFile, Waiting, type LedKind } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
 type Scope = 'page' | 'type' | 'visit';
@@ -95,7 +95,7 @@ export function ExperiencesPage({ log, report, tabId }: { log: LogEntry[]; repor
           )}
         </>
       ) : (
-        <p class="empty">{here ? 'No campaign from DY’s script or Choose on the pages watched yet.' : 'Waiting for the page to load…'}</p>
+        here ? <p class="empty">No campaign from DY’s script or Choose on the pages watched yet.</p> : <Waiting>Waiting for the page to load…</Waiting>
       )}
     </>
   );

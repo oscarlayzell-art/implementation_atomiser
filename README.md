@@ -778,6 +778,27 @@ npm run guide          # render guides/record-a-har.html to static/guides/ (PDF 
 
 The `dsi-` CSS classes come from the design system, named before the tool was.
 
+### The atomise animation
+
+From 0.7.17 the logo moves while the panel waits. `src/panel/atomise.ts` draws it on one canvas
+with its own projection (no library, no image), from the logo's own measurements and the panel's
+colours, and `Atomise` in `parts.tsx` runs it. There are three loops:
+
+- **lattice** (6.4 s), on the screen shown before the panel watches a site: the tile tips into a
+  3D slab and spins, lifts apart into three fanned layers, each layer breaks into nine, then it
+  rebuilds in one movement and spins back to the logo.
+- **layers** (4.8 s), where a page says "Waiting for the page to load…" (Setup, Experiences, Log):
+  the same, without breaking the layers up.
+- **spin** (2.4 s a turn), for a moment too short for either, such as the Context page's
+  "Checking…" note: the tipped tile turning on its axis.
+
+Lattice and layers start and end each loop on the exact logo. With the computer's reduced motion
+setting on, the logo stays still and its violet dots fade in turn. It draws only while its canvas
+is on screen. It isn't on the card shown while a file is read: parsing a large HAR holds the panel
+up, and a canvas would freeze with it. `test/atomise.test.ts` checks the timeline: the loops close
+on the logo, everything is shut before the tile lies flat, and the lattice's rebuild never stops
+between its steps.
+
 ## Third-party
 
 Preact (MIT). Inter and JetBrains Mono (SIL Open Font License 1.1; the licences ship in

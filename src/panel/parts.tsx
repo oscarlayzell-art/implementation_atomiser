@@ -2,7 +2,7 @@
 // check rows and page headers.
 
 import { createContext, type ComponentChildren } from 'preact';
-import { useCallback, useContext, useEffect, useState } from 'preact/hooks';
+import { useCallback, useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { noteText, type Evidence, type NoteContext } from '../checks/notes.ts';
 import { fixForCheck, type FixList } from '../checks/fixes.ts';
 import { ticketMarkdown } from '../checks/share.ts';
@@ -12,6 +12,7 @@ import type { VisitMeta } from '../shared/visits.ts';
 import type { ReportPack } from '../checks/report-pack.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
+import { drawAtomise, LOOP_MS, SPIN_ENTER_MS, type AtomiseKind } from './atomise.ts';
 
 export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
 
@@ -425,6 +426,59 @@ export function Section(props: { title: string; aside?: ComponentChildren; child
       </div>
       {props.children}
     </section>
+  );
+}
+
+/** The atomise animation on a loop, in a square `size` pixels wide (the logo tile takes 60% of it).
+ *  Spin is for a moment too short for more: the tipped logo turning on its axis. Layers is the quick
+ *  loop for a wait; lattice goes on to break each layer into nine.
+ *  With reduced motion on, the logo stays still and its violet dots fade in turn.
+ *  It only draws while its canvas is on screen, so a panel kept mounted but hidden costs nothing. */
+export function Atomise({ size, kind = 'layers', glow = true }: { size: number; kind?: AtomiseKind; glow?: boolean }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = canvas.height = Math.round(size * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let raf = 0;
+    let start = 0;
+    // A wait can be over in a second, so layers leaves most of its opening pause out and moves at once.
+    const lead = kind === 'layers' ? 0.05 : 0;
+    const frame = (now: number) => {
+      if (!start) start = now;
+      if (still.matches) drawAtomise(ctx, size, 0, { kind, glow, pulse: ((now - start) / 2400) % 1 });
+      else drawAtomise(ctx, size, ((now - start) / LOOP_MS[kind] + lead) % 1, { kind, glow, enter: (now - start) / SPIN_ENTER_MS });
+      raf = requestAnimationFrame(frame);
+    };
+    // The logo at once, so the square is never blank; the loop starts from it each time it comes on screen.
+    drawAtomise(ctx, size, 0, { kind, glow });
+    const seen = new IntersectionObserver(([entry]) => {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      start = 0;
+      if (entry?.isIntersecting) raf = requestAnimationFrame(frame);
+      else drawAtomise(ctx, size, 0, { kind, glow });
+    });
+    seen.observe(canvas);
+    return () => {
+      seen.disconnect();
+      cancelAnimationFrame(raf);
+    };
+  }, [size, kind, glow]);
+  return <canvas ref={ref} class="atomise" style={{ width: `${size}px`, height: `${size}px` }} aria-hidden="true" />;
+}
+
+/** A page with nothing to show until the site's page loads. */
+export function Waiting({ children }: { children: ComponentChildren }) {
+  return (
+    <div class="waiting" role="status">
+      <Atomise size={104} />
+      <p>{children}</p>
+    </div>
   );
 }
 
