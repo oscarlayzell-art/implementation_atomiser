@@ -46,6 +46,7 @@ import { SetupPage } from './setup-page.tsx';
 import { keepTabs, READY_WAIT_MS, shownTab } from './tabs.ts';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
 import { SavedData } from './saved-data.tsx';
+import { AccountsPage, type OpenIntent, type OpenSite } from './accounts-page.tsx';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
   CLICK_WAIT_MS,
@@ -631,6 +632,7 @@ function PageSection(props: {
 // ---- The panel -------------------------------------------------------------------------------
 
 const PAGES: Array<{ id: PageId; label: string }> = [
+  { id: 'accounts', label: 'Accounts' },
   { id: 'home', label: 'Home' },
   { id: 'qa', label: 'QA' },
   { id: 'setup', label: 'Setup' },
@@ -761,8 +763,11 @@ function Rail(props: {
   /** Spot something wrong (0.8): pressed while a report is being made. */
   reporting: boolean;
   onReport: () => void;
+  /** My accounts at the top: not while a file is open (it reads the file, not this browser). */
+  accounts?: boolean;
 }) {
   const { page, unseen, qa, file } = props;
+  const pages = props.accounts === false ? PAGES.filter((p) => p.id !== 'accounts') : PAGES;
   const watching = `Watching ${props.site ?? 'this tab'}`;
   return (
     <nav class="dsi-rail rail" aria-label="Atomiser pages">
@@ -777,10 +782,10 @@ function Rail(props: {
             <span class="live-dot" role="img" aria-label={watching} title={watching} />
           )}
         </div>
-        {PAGES.map((p) => {
+        {pages.map((p) => {
           const n = isFindingPage(p.id) ? unseen[p.id] : 0;
           const qaMark = p.id === 'qa' && qa ? `${qa.done}/${qa.total}` : null;
-          return (
+          return [
             <button
               type="button"
               key={p.id}
@@ -794,8 +799,9 @@ function Rail(props: {
                 {n > 0 && <span class="rail-dot" aria-hidden="true" />}
               </span>
               {qaMark ? <span class="rail-qa dsi-mono">{qaMark}</span> : p.label}
-            </button>
-          );
+            </button>,
+            p.id === 'accounts' && <span key="accounts-rule" class="rail-rule" aria-hidden="true" />,
+          ];
         })}
         <span class="rail-rule" aria-hidden="true" />
         <button type="button" class="dsi-rail-item" aria-current={page === 'log' ? 'page' : undefined} onClick={() => props.onPage('log')}>
@@ -1101,7 +1107,7 @@ function useFileDrop(onFiles: (files: File[]) => void): boolean {
 /** A report pack opens on the page it was made on; any other file on Home. */
 function openingPage(file: OpenedFile): PageId {
   const p = file.report?.where.panelPage as PageId | undefined;
-  return p && (PAGES.some((x) => x.id === p) || p === 'log') ? p : 'home';
+  return p && p !== 'accounts' && (PAGES.some((x) => x.id === p) || p === 'log') ? p : 'home';
 }
 
 /** Every page, read from an opened HAR or saved log instead of the tab, under a banner with Close. */
@@ -1244,6 +1250,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         onMask={setMasked}
         reporting={!!flow.stage}
         onReport={() => (flow.stage ? flow.cancel() : void flow.start())}
+        accounts={false}
       />
       <main class={mainClass(flow)}>
         <ReportLayer flow={flow} ctx={reportCtx} page={page} />
@@ -1353,6 +1360,11 @@ interface TabPanelProps {
   notice: ComponentChildren;
   onOpenFile: () => void;
   onOpenVisit: (v: VisitMeta) => void;
+  /** My accounts: opens a site in a new tab, maybe on a saved QA run. */
+  onOpenSite: OpenSite;
+  /** Opened from My accounts: where this tab's panel should land. Cleared once it has. */
+  intent: OpenIntent | null;
+  onIntentDone: (tabId: number) => void;
 }
 
 const NO_LOG: LogEntry[] = [];
@@ -1466,6 +1478,16 @@ function TabPanel(props: TabPanelProps) {
   }, [site, visitIndex]);
   // With no run going, QA shows a saved one: the newest, or the one picked from the list.
   const [shownRun, setShownRun] = useState<string | null>(null);
+  // Opened from My accounts: Go-live QA, on the run picked, on its Steps or Fixes.
+  const [qaView, setQaView] = useState<{ tab: 'steps' | 'fixes'; n: number } | null>(null);
+  useEffect(() => {
+    const intent = props.intent;
+    if (!intent) return;
+    setPage(intent.page);
+    setShownRun(intent.runId);
+    setQaView({ tab: intent.view, n: Date.now() });
+    props.onIntentDone(tab.tabId);
+  }, [props.intent]);
   const savedRun = qa || replaying ? null : qaRuns.find((r) => r.id === shownRun) ?? qaRuns[0] ?? null;
   const qaLog = useMemo(() => (replaying ? replayLog : qa ? log.filter((e) => e.t >= qa.since) : null), [log, qa, replaying, replayLog]);
   const qaSince = replaying ? replay!.started : qa ? qa.since : savedRun ? savedRun.since : 0;
@@ -1789,8 +1811,10 @@ function TabPanel(props: TabPanelProps) {
               ticket={qaTicket}
               tabId={qa ? tab.tabId : null}
               onDeleteRun={site ? (id) => void deleteRun(site, id).then(() => setShownRun((s) => (s === id ? null : s))) : null}
+              view={qaView}
             />
           )}
+          {page === 'accounts' && <AccountsPage onOpen={props.onOpenSite} />}
           {page === 'setup' &&
             (current ? <SetupPage group={current} report={reports.setup} /> : <Waiting>Waiting for the page to load…</Waiting>)}
           {page === 'context' && <ContextPage log={log} report={reports.context} now={clockNow} starting={missed?.starting ? missed.group.page?.url ?? null : null} />}
@@ -1838,8 +1862,9 @@ function TabPanel(props: TabPanelProps) {
         <>
           <StateCard
             title="Open a customer site"
-            text="Go to the site you want to inspect. The panel follows the tab you're on, and asks to be allowed on each new site."
+            text="Go to the site you want to inspect, or pick one of your accounts below. The panel follows the tab you're on, and asks to be allowed on each new site."
           />
+          <AccountsPage onOpen={props.onOpenSite} compact />
           <OpenCard onChoose={chooseFile} />
           <SavedData compact />
         </>
@@ -1889,6 +1914,16 @@ function App() {
   const windowId = useWindowId();
   const followed = useActiveTab(windowId);
   const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
+  // My accounts: sites opened in a new tab, and where each one's panel should land.
+  const [intents, setIntents] = useState<ReadonlyMap<number, OpenIntent>>(new Map());
+  const onIntentDone = useCallback((id: number) => {
+    setIntents((m) => {
+      if (!m.has(id)) return m;
+      const next = new Map(m);
+      next.delete(id);
+      return next;
+    });
+  }, []);
 
   // Each tab's panel, kept for a few tabs after you leave it, and shown once it has read its tab.
   const [kept, setKept] = useState<readonly TabInfo[]>([]);
@@ -2012,6 +2047,18 @@ function App() {
 
   const chooseFile = useCallback(() => picker.current?.click(), []);
 
+  /** My accounts: a site in a new tab, next to this one. With an intent, its panel opens on that QA run. */
+  const openSite = useCallback<OpenSite>((url, intent) => {
+    void chrome.tabs
+      .create({ url, active: true, ...(windowId !== null ? { windowId } : {}) })
+      .then((t) => {
+        if (t.id === undefined || !intent) return;
+        memory.current.set(t.id, { page: intent.page, y: 0 });
+        setIntents((m) => new Map(m).set(t.id!, intent));
+      })
+      .catch(() => undefined);
+  }, [windowId]);
+
   const notice = problem && <FileNotice problem={problem} onDismiss={() => setProblem(null)} />;
   const extras = (
     <>
@@ -2075,6 +2122,9 @@ function App() {
                   notice={settledOn ? notice : null}
                   onOpenFile={chooseFile}
                   onOpenVisit={showVisit}
+                  onOpenSite={openSite}
+                  intent={intents.get(t.tabId) ?? null}
+                  onIntentDone={onIntentDone}
                 />
               </div>
             );

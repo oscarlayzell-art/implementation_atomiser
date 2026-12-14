@@ -4,7 +4,7 @@
 // sends, with the account manager's priority, done and leave-out choices. From src/checks/qa.ts
 // and src/checks/qa-runs.ts.
 
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { stampOf } from '../checks/notes.ts';
 import { QA_STATUS_WORDS, QA_STEPS, qaNote, type QaReport, type QaStatus, type QaStep, type QaStepId } from '../checks/qa.ts';
 import type { FixList } from '../checks/fixes.ts';
@@ -522,6 +522,8 @@ export interface QaPageProps {
   tabId?: number | null;
   /** Deletes a saved run, once confirmed on its row. */
   onDeleteRun?: ((id: string) => void) | null;
+  /** Opened from My accounts: Steps or Fixes, each time n changes. */
+  view?: { tab: 'steps' | 'fixes'; n: number } | null;
 }
 
 export function QaPage(props: QaPageProps) {
@@ -529,7 +531,10 @@ export function QaPage(props: QaPageProps) {
   const saved = q ? null : props.saved;
   const mask = useMask();
   const file = useFile();
-  const [tab, setTab] = useState<'steps' | 'fixes'>('steps');
+  const [tab, setTab] = useState<'steps' | 'fixes'>(props.view?.tab ?? 'steps');
+  useEffect(() => {
+    if (props.view) setTab(props.view.tab);
+  }, [props.view?.n]);
   // The saved test login goes into the validation ticket only, never the other outputs.
   const testLogin = useStored<TestLogin>('local', props.site ? loginKey(props.site) : null);
   const c = props.comparison;

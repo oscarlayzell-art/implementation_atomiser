@@ -672,6 +672,33 @@ as a scripted click** in the panel: it clicks the same element as a script would
 DY events followed within five seconds. That tells us whether a site accepts the clicks a
 replay will need. A CSS selector box is there for elements the panel can't name.
 
+## My accounts
+
+**Accounts**, at the top of the rail (and on the screen shown when the tab has no site), lists the
+customer sites you look after, so you can see where to spend your time. Accounts build themselves:
+every site you allow and visit is noted with the section ID in DY's script, and the hosts that share
+a section are one account, named after its site. A site with two sections (production and staging,
+or two countries) starts as two accounts; **Merge into another account** joins them once.
+**Add account** adds one by hand (a name, and a URL or section if you know them); it takes the
+section the first time you visit that URL.
+
+Each row says when the account was last **validated** (the last go-live QA run that ended on any of
+its sections) and counts the open fixes of each section's latest run by your priority: **High**,
+**Medium** (fixes you haven't given a priority count as Medium, shown as "Medium 4 · 3 unset") and
+**Low**. Done and left-out fixes don't count. The order is pinned accounts first, then those with
+High fixes, then Medium, then the oldest validation; accounts with no QA run yet sit at the foot.
+**Due** marks an account not validated for 30 days. The tiles at the top filter the list; **Sort**
+switches to last validated or A–Z. Visiting a site updates "last looked at", never "validated".
+
+Opening an account shows its latest run (**Open fixes** and **Open the run** open the site in a new
+tab with the panel on that run, where **Replay this run** is), a go-live date and notes, its
+sections (region, a Production/Staging label you can change, the DY admin link, each host with an
+open button) and its go-live QA runs. **Pin**, rename, **Hide** (until you look at the site again)
+and **Merge** are there too.
+
+Storage keys (`src/checks/accounts.ts`): `acctHosts` (hosts seen, with their section; 400 at most)
+and `accounts` (names, pins, notes, merges, hand-added URLs). Both are in **Back up**.
+
 ## Earlier visits
 
 Each tab's journey on a site is kept in Chrome's local extension storage as a **visit**: from the
@@ -723,6 +750,7 @@ npm run smoke:file     # opening a HAR and a saved log in the panel
 npm run smoke:visits   # earlier visits: kept, ended, opened, restarted and deleted
 npm run smoke:report   # Wrong?: picking, the pack, and the pack opened again
 npm run smoke:tabs     # switching tabs: straight from one tab's view to the next, each tab's page and scroll kept
+npm run smoke:accounts # My accounts: built from visits, counts, order, add, notes, open fixes, merge
 npm run guide          # render guides/record-a-har.html to static/guides/ (PDF and PNG)
 ```
 

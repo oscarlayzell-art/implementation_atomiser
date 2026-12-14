@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  addAccount,
+  addUrl,
+  agoText,
+  buildAccounts,
+  countsOf,
+  filterAccounts,
+  guessLabel,
+  hostsFromLog,
+  mergeAccounts,
+  noteHost,
+  readSection,
+  readUrl,
+  setMeta,
+  sortAccounts,
+  totalsOf,
+  type AccountsInput,
+  type HostsSeen,
+} from '../src/checks/accounts.ts';
+import type { QaRun, Triage } from '../src/checks/qa-runs.ts';
+import type { SiteVisits } from '../src/shared/visits.ts';
+import { page, req, T0 } from './fixtures.ts';
+
+const DAY = 86_400_000;
+const NOW = T0 + 40 * DAY;
+
+function run(site: string, host: string, section: string | null, until: number, fixes: string[], extra: Partial<QaRun> = {}): QaRun {
+  return {
+    id: `${site}-${until - 1000}`,
+    site,
+    since: until - 1000,
+    until,
+    endedBy: 'button',
+    skipped: [],
+    version: '0.7.22',
+    loads: 5,
+    done: 6,
+    total: 8,
+    steps: [],
+    fixes: { host, sectionId: section, fixes: fixes.map((id) => ({ id, checks: [] })) } as unknown as QaRun['fixes'],
+    coverage: {},
+    firstSeen: {},
+    ...extra,
+  };
+}
+
+function input(o: Partial<AccountsInput>): AccountsInput {
+  return { hosts: {}, runs: {}, triage: {}, visits: {}, store: {}, now: NOW, ...o };
+}
+
+let hosts: HostsSeen = {};
+hosts = noteHost(hosts, 'www.shop.com', '9876543', T0 + 30 * DAY);
+hosts = noteHost(hosts, 'www.shop.ie', '9876543', T0 + 31 * DAY);
+hosts = noteHost(hosts, 'www.shop.de', '9876544', T0 + 32 * DAY);
+hosts = noteHost(hosts, 'staging.shop.com', '9876545', T0 + 20 * DAY);
+hosts = noteHost(hosts, 'www.other.co.uk', '8123456', T0 + 10 * DAY);
+
+test('a host keeps its section when a later page shows none, and the oldest go past the cap', () => {
+  let h = noteHost({}, 'WWW.Shop.com', '9876543', T0);
+  h = noteHost(h, 'www.shop.com', null, T0 + 5);
+  assert.deepEqual(h['www.shop.com'], { site: 'shop.com', section: '9876543', first: T0, last: T0 + 5 });
+  h = noteHost(h, 'a.shop.com', null, T0 + 10, 2);
+  h = noteHost(h, 'b.shop.com', null, T0 + 20, 2);
+  assert.deepEqual(Object.keys(h).sort(), ['a.shop.com', 'b.shop.com']);
+});
+
+test('sites are grouped into accounts by section ID', () => {
+  const list = buildAccounts(input({ hosts }));
+  const bySection = list.map((a) => [a.id, a.sections.map((s) => s.id), a.sections.flatMap((s) => s.hosts.map((h) => h.host))]);
+  assert.deepEqual(bySection.sort(), [
+    ['sec:8123456', ['8123456'], ['www.other.co.uk']],
+    ['sec:9876543', ['9876543'], ['www.shop.ie', 'www.shop.com']],
+    ['sec:9876544', ['9876544'], ['www.shop.de']],
+    ['sec:9876545', ['9876545'], ['staging.shop.com']],
+  ]);
+  const staging = list.find((a) => a.id === 'sec:9876545')!;
+  assert.equal(staging.sections[0].label, 'Staging');
+  assert.equal(list.find((a) => a.id === 'sec:8123456')!.sections[0].region, 'US');
+});
+
+test('counts: open fixes of each section’s latest run, no priority counted apart, done and left out not counted', () => {
+  const triage: Triage = { a: { priority: 'high' }, b: { priority: 'medium' }, c: {}, d: { done: { t: 1, by: 'manual' } }, e: { excluded: true }, f: { priority: 'low' } };
+  assert.deepEqual(countsOf(run('shop.com', 'www.shop.com', '9876543', T0, ['a', 'b', 'c', 'd', 'e', 'f']), triage), { high: 1, medium: 1, unset: 1, low: 1 });
+  const runs = {
+    'shop.com': [run('shop.com', 'www.shop.com', '9876543', T0 + 30 * DAY, ['a', 'c']), run('shop.com', 'www.shop.com', '9876543', T0 + 20 * DAY, ['a', 'b', 'c'])],
+    'shop.de': [run('shop.de', 'www.shop.de', '9876544', T0 + 32 * DAY, ['b', 'c'])],
+  };
+  // The German store's section merged into the shop's account.
+  const store = mergeAccounts({}, buildAccounts(input({ hosts })).find((a) => a.id === 'sec:9876544')!, 'sec:9876543', NOW);
+  const list = buildAccounts(input({ hosts, runs, triage: { 'shop.com': triage, 'shop.de': triage }, store }));
+  const shop = list.find((a) => a.id === 'sec:9876543')!;
+  assert.deepEqual(shop.sections.map((s) => s.id), ['9876544', '9876543']);
+  assert.deepEqual(shop.counts, { high: 1, medium: 1, unset: 2, low: 0 });
+  assert.equal(shop.validated, T0 + 32 * DAY);
+  assert.equal(shop.runs.length, 3);
+  assert.equal(shop.openUrl, 'https://www.shop.de/');
+  assert.equal(list.some((a) => a.id === 'sec:9876544'), false);
+});
+
+test('order: pinned, then High, then Medium (no priority counts as Medium), then the longest since validated', () => {
+  const triage: Record<string, Triage> = { 'a.com': { x: { priority: 'high' } }, 'b.com': {}, 'c.com': { x: { priority: 'low' } }, 'd.com': { x: { priority: 'medium' } } };
+  const h: HostsSeen = {
+    'www.a.com': { site: 'a.com', section: '91', first: 0, last: T0 },
+    'www.b.com': { site: 'b.com', section: '92', first: 0, last: T0 },
+    'www.c.com': { site: 'c.com', section: '93', first: 0, last: T0 },
+    'www.d.com': { site: 'd.com', section: '94', first: 0, last: T0 },
+    'www.e.com': { site: 'e.com', section: '95', first: 0, last: T0 + 39 * DAY },
+  };
+  const runs = {
+    'a.com': [run('a.com', 'www.a.com', '91', T0 + 10 * DAY, ['x'])],
+    'b.com': [run('b.com', 'www.b.com', '92', T0 + 5 * DAY, ['x'])],
+    'c.com': [run('c.com', 'www.c.com', '93', T0 + 1 * DAY, ['x'])],
+    'd.com': [run('d.com', 'www.d.com', '94', T0 + 9 * DAY, ['x'])],
+  };
+  const store = setMeta({}, 'sec:93', { pinned: true }, NOW);
+  const list = buildAccounts(input({ hosts: h, runs, triage, store }));
+  assert.deepEqual(sortAccounts(list, 'priority').map((a) => a.name), ['c.com', 'a.com', 'b.com', 'd.com', 'e.com']);
+  assert.deepEqual(sortAccounts(list, 'validated').map((a) => a.name), ['c.com', 'b.com', 'd.com', 'a.com', 'e.com']);
+  const t = totalsOf(list);
+  assert.deepEqual(t, { high: 1, highAccounts: 1, medium: 2, mediumAccounts: 2, noRun: 1 });
+  assert.deepEqual(filterAccounts(list, 'medium').map((a) => a.name).sort(), ['b.com', 'd.com']);
+  assert.deepEqual(filterAccounts(list, 'no-run').map((a) => a.name), ['e.com']);
+  // Over 30 days since its run: Due.
+  assert.equal(list.find((a) => a.name === 'c.com')!.due, true);
+  assert.equal(list.find((a) => a.name === 'a.com')!.due, false);
+});
+
+test('a visit counts as looked at, not validated; a hidden account comes back once its site is checked again', () => {
+  const visits: Record<string, SiteVisits> = { 'shop.com': { site: 'shop.com', visits: [{ id: 'v', site: 'shop.com', tabId: 1, incognito: false, since: T0, until: T0 + 35 * DAY, pages: 1, dyRequests: 1, entries: 1, version: '0.7.22', start: 'r' }] } };
+  let store = setMeta({}, 'sec:9876543', { hiddenAt: T0 + 33 * DAY }, NOW);
+  let shop = buildAccounts(input({ hosts, visits, store })).find((a) => a.id === 'sec:9876543')!;
+  assert.equal(shop.validated, null);
+  assert.equal(shop.lastLooked, T0 + 35 * DAY);
+  assert.equal(shop.hidden, false);
+  store = setMeta(store, 'sec:9876543', { hiddenAt: T0 + 36 * DAY }, NOW);
+  shop = buildAccounts(input({ hosts, visits, store })).find((a) => a.id === 'sec:9876543')!;
+  assert.equal(shop.hidden, true);
+});
+
+test('a site with no section seen is its own account, and joins its section’s account once one shows', () => {
+  const runs = { 'api-only.com': [run('api-only.com', 'www.api-only.com', null, T0, ['x'])] };
+  let list = buildAccounts(input({ runs }));
+  assert.deepEqual(list.map((a) => [a.id, a.name, a.sections[0].id]), [['site:api-only.com', 'api-only.com', null]]);
+  const h = noteHost({}, 'shop.api-only.com', '9000001', T0 + 1);
+  list = buildAccounts(input({ runs, hosts: noteHost(h, 'www.api-only.com', null, T0 + 2) }));
+  // Its pages with no script seen go with the site's section.
+  assert.deepEqual(list.map((a) => [a.id, a.sections.map((s) => [s.id, s.hosts.map((x) => x.host), s.latest?.site])]), [
+    ['sec:9000001', [['9000001', ['www.api-only.com', 'shop.api-only.com'], 'api-only.com']]],
+  ]);
+});
+
+test('an account added by hand shows before it’s checked, and takes the section its URL shows later', () => {
+  const added = addAccount({}, { name: 'New customer', url: 'https://www.new-customer.com/', section: null }, NOW);
+  let list = buildAccounts(input({ store: added.store }));
+  assert.deepEqual(list.map((a) => [a.id, a.name, a.counts, a.openUrl]), [[added.id, 'New customer', null, 'https://www.new-customer.com/']]);
+  const h = noteHost({}, 'www.new-customer.com', '9111111', NOW);
+  list = buildAccounts(input({ store: added.store, hosts: h }));
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, added.id);
+  assert.deepEqual(list[0].sections.map((s) => [s.id, s.unconfirmed]), [['9111111', false]]);
+  // A staging URL added with its section, not visited yet.
+  const store = addUrl(added.store, added.id, { url: 'https://staging.new-customer.com/', section: '9111112' }, NOW);
+  list = buildAccounts(input({ store, hosts: h }));
+  assert.deepEqual(list[0].sections.map((s) => [s.id, s.label, s.unconfirmed]).sort(), [['9111111', 'Production', false], ['9111112', 'Staging', true]]);
+});
+
+test('reading what the TAM types, labels, and how long ago', () => {
+  assert.deepEqual(readUrl(' shop.com/en '), { url: 'https://shop.com/en', host: 'shop.com' });
+  assert.deepEqual(readUrl('http://Shop.com'), { url: 'http://Shop.com', host: 'shop.com' });
+  assert.equal(readUrl('not a url'), null);
+  assert.equal(readSection(' 9876543 '), '9876543');
+  assert.equal(readSection('98a'), null);
+  assert.equal(guessLabel(['uat.shop.com', 'stage-2.shop.com']), 'Staging');
+  assert.equal(guessLabel(['www.shop.com', 'uat.shop.com']), 'Production');
+  assert.equal(guessLabel(['www.latest.com']), 'Production');
+  assert.equal(guessLabel(['www.shop.test', 'dev.shop.dev']), 'Production');
+  assert.equal(guessLabel(['shop-staging.example.com']), 'Staging');
+  const noon = new Date(2026, 11, 14, 12).getTime();
+  assert.equal(agoText(noon - 3600_000, noon), 'today');
+  assert.equal(agoText(noon - DAY, noon), 'yesterday');
+  assert.equal(agoText(noon - 3 * DAY, noon), '3 days ago');
+  assert.equal(agoText(noon - 21 * DAY, noon), '3 weeks ago');
+});
+
+test('a saved log gives the hosts DY’s script ran on, for sites saved before accounts', () => {
+  const log = [page(T0, 'https://www.shop.com/'), req(T0 + 10, 'https://cdn-eu.dynamicyield.com/api/9876543/api_dynamic.js'), page(T0 + 100, 'https://checkout.shop.com/')];
+  assert.deepEqual(hostsFromLog(log), [
+    { host: 'www.shop.com', section: '9876543', t: T0 + 10 },
+    { host: 'checkout.shop.com', section: null, t: T0 + 100 },
+  ]);
+});

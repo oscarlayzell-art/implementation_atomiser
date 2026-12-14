@@ -762,7 +762,7 @@ export function nowStatus(pack: ReportPack, checks: CheckAt[], qa: QaReport | nu
 export { changedChecks };
 
 const PAGE_LABELS: Record<PageId, string> = {
-  home: 'Home', qa: 'Go-live QA', setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls',
+  accounts: 'My accounts', home: 'Home', qa: 'Go-live QA', setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls',
   experiences: 'Experiences', identity: 'Identity', errors: 'Errors', log: 'Log',
 };
 
