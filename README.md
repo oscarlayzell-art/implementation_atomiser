@@ -34,7 +34,13 @@ Chrome 116 or later.
 5. On a customer site, click the icon. The side panel opens. Click **Allow on _site_ and reload**.
 
 To update, replace the folder's files and click the reload arrow on the extension's card in
-`chrome://extensions`, then reload the customer page.
+`chrome://extensions`, then reload the customer page. Loading a new build's folder with **Load
+unpacked** works too. Either way your saved data (QA runs, earlier visits, test logins, fix
+triage) stays: the manifest's fixed `key` gives every build the same extension ID
+(`agiipaodojigbdmlofjmlngpjllapcce`), and Chrome keeps saved data by that ID. Don't press
+**Remove** on the card: that deletes the saved data. To move it to another computer, use **Back up**
+and **Restore** under Saved data on Home. `npm run zip` makes the build zip, whose top folder is
+always `implementation-atomiser`.
 
 ## The pages
 
