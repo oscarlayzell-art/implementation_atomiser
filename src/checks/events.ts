@@ -21,7 +21,9 @@ const FIX_CART_VALUE = "Send the whole cart's value: price times quantity of eve
 const FIX_SKUS = "Use the feed's SKU in every event. Items left in the cart from an earlier visit also explain a difference";
 const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
 const FIX_TXN = 'Send the order number as uniqueTransactionId';
-const FIX_CURRENCY = 'Add currency to every revenue event';
+// A section takes several currencies (each event's currency says which), and an event without one
+// counts in the section's primary currency (Oscar, 14 Dec 2026). Only a malformed code is a fault.
+const FIX_CURRENCY = 'Send currency as a three-letter code such as EUR, or leave it out so DY uses the section’s primary currency';
 const FIX_SYNC = 'Fire sync-cart-v1 on every page load';
 const FIX_TWICE = 'Look for a duplicate listener or a second tag';
 const FIX_CUID = 'Send the CUID (or hashedEmail), with one CUID type across the section';
@@ -617,17 +619,23 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   }
   const revenue = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && REVENUE.has(ev.dyType));
   if (revenue.length) {
-    const CUR = 'The same currency on every revenue event';
+    const CUR = 'Currency on revenue events';
     const codes = revenue.map((ev) => (isMissing(ev.props?.currency) ? null : String(ev.props!.currency)));
     const sent = [...new Set(codes.filter((x): x is string => x !== null))];
     const none = codes.filter((x) => x === null).length;
-    tabChecks.push(sent.length > 1
-      ? check('event.currency', CUR, 'differs', `${list(sent)} on different events.`, FIX_CURRENCY)
-      : sent.length && none
-        ? check('event.currency', CUR, 'differs', `${sent[0]} on ${codes.length - none} of ${plural(codes.length, 'revenue event')}; the others send no currency.`, FIX_CURRENCY)
-        : sent.length
-          ? check('event.currency', CUR, 'ok', `${sent[0]} on every revenue event.`)
-          : check('event.currency', CUR, 'ok', 'No currency sent, so DY uses the section\'s. Only sites with more than one currency need it.'));
+    const count = (c: string) => codes.filter((x) => x === c).length;
+    const seen = sent.length === 1
+      ? `${sent[0]} on ${none ? `${codes.length - none} of ${plural(codes.length, 'revenue event')}` : codes.length === 1 ? 'the revenue event' : `all ${codes.length} revenue events`}`
+      : `${list(sent.map((c) => `${c} on ${count(c)}`))} of ${plural(codes.length, 'revenue event')}`;
+    // Several currencies are fine. A basket that changes currency mid-visit (a market switch, say)
+    // is shown as a note, not a fault: DY takes each event in the currency it names.
+    const order = codes.filter((x): x is string => x !== null);
+    const switches = order.filter((c, i) => i > 0 && c !== order[i - 1]).length;
+    const path = switches ? ` The basket changed currency ${switches === 1 ? 'once' : `${switches} times`} (${order.filter((c, i) => i === 0 || c !== order[i - 1]).join(' → ')}).` : '';
+    const missing = none ? ` ${plural(none, 'other')} ${none === 1 ? 'sends' : 'send'} no currency, so DY counts ${none === 1 ? 'it' : 'them'} in the section’s primary currency, which this tool can’t see.` : '';
+    tabChecks.push(sent.length
+      ? check('event.currency', CUR, none ? 'na' : 'ok', `${seen}.${sent.length > 1 ? ' A section takes several currencies: each event’s currency says which.' : ''}${path}${missing}`)
+      : check('event.currency', CUR, 'na', `No currency sent, so DY counts ${codes.length === 1 ? 'the revenue event' : `all ${codes.length} revenue events`} in the section’s primary currency, which this tool can’t see.`));
   }
   const ids = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && STANDARD[ev.dyType]?.kind === 'identify');
   if (ids.length) {

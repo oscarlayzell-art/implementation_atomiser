@@ -231,11 +231,28 @@ test('page views: one per page load and context, none missing', () => {
   assert.equal(replaced.groups.length, 1);
 });
 
-test('mixed currencies across revenue events differ', () => {
-  const r = eventsReport(productLoad([[5000, 'Add to Cart', ADD], [9000, 'Add to Cart', { ...ADD, currency: undefined, quantity: 1, value: 10 }]]));
-  const cur = r.checks.find((c) => c.id === 'event.currency');
-  assert.equal(cur?.status, 'differs');
-  assert.equal(cur?.detail, 'GBP on 1 of 2 revenue events; the others send no currency.');
+test('several currencies and a missing currency are notes, not faults', () => {
+  const cur = (adds: Array<Record<string, unknown>>) =>
+    eventsReport(productLoad(adds.map((p, i) => [5000 + i * 2000, 'Add to Cart', { ...ADD, ...p }] as [number, string, Record<string, unknown>]))).checks.find((c) => c.id === 'event.currency');
+
+  // A section takes several currencies: each event's currency says which (Oscar, 14 Dec 2026).
+  const mixed = cur([{}, { currency: 'EUR' }, {}]);
+  assert.equal(mixed?.status, 'ok');
+  assert.equal(mixed?.label, 'Currency on revenue events');
+  assert.equal(mixed?.detail, 'GBP on 2 and EUR on 1 of 3 revenue events. A section takes several currencies: each event’s currency says which. The basket changed currency 2 times (GBP → EUR → GBP).');
+  assert.equal(mixed?.fix, undefined);
+
+  const one = cur([{}, {}]);
+  assert.equal(one?.status, 'ok');
+  assert.equal(one?.detail, 'GBP on all 2 revenue events.');
+
+  // Without a currency DY uses the section's primary one, which the log doesn't show: info only.
+  const some = cur([{}, { currency: undefined }]);
+  assert.equal(some?.status, 'na');
+  assert.equal(some?.detail, 'GBP on 1 of 2 revenue events. 1 other sends no currency, so DY counts it in the section’s primary currency, which this tool can’t see.');
+  const noneSent = cur([{ currency: undefined }]);
+  assert.equal(noneSent?.status, 'na');
+  assert.equal(noneSent?.detail, 'No currency sent, so DY counts the revenue event in the section’s primary currency, which this tool can’t see.');
 });
 
 test('rows are newest first, in page loads newest first', () => {

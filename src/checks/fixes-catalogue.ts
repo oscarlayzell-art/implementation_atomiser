@@ -680,7 +680,7 @@ const MISSED: Partial<Record<MissedStepFacts['step'], MissedSpec>> = {
     why: 'DY doesn’t learn which products visitors add to the basket, so recommendations, targeting and reports that rely on basket adds miss them.',
     done: 'every add to basket sends DY an Add to Cart event.',
     dev: 'Send Add to Cart (add-to-cart-v1) on every add to basket',
-    expects: '`add-to-cart-v1` with `value` (price × quantity, a number), `currency`, `productId` (the SKU in your product feed), `quantity` and `cart`, each time a product is added.',
+    expects: '`add-to-cart-v1` with `value` (price × quantity, a number), `currency` (the three-letter code of the price shown; without it DY uses the section’s primary currency), `productId` (the SKU in your product feed), `quantity` and `cart`, each time a product is added.',
     docs: { title: 'Add to Cart', url: 'https://dy.dev/docs/add-to-cart' },
     code: {
       lang: 'js',
@@ -696,7 +696,7 @@ const MISSED: Partial<Record<MissedStepFacts['step'], MissedSpec>> = {
     why: 'DY doesn’t see purchases, so revenue in DY’s reports, and every test or campaign measured on revenue, misses them.',
     done: 'every order sends DY a Purchase event on the confirmation page.',
     dev: 'Send Purchase (purchase-v1) on the order confirmation page',
-    expects: '`purchase-v1` once per order with `uniqueTransactionId`, `value`, `currency` and `cart` (each line’s `productId`, `quantity` and `itemPrice`).',
+    expects: '`purchase-v1` once per order with `uniqueTransactionId`, `value`, `currency` (the order’s three-letter code; without it DY uses the section’s primary currency) and `cart` (each line’s `productId`, `quantity` and `itemPrice`).',
     docs: null,
     code: {
       lang: 'js',
@@ -1110,7 +1110,7 @@ export const WORKING = {
   loaded: (n: number) => `DY's scripts loaded on all ${n} page loads.`,
   types: (names: string[]) => `${names.length >= 4 ? 'Every page type' : `${list(names).replace(/^./, (c) => c.toUpperCase())} pages`} tell${names.length >= 4 ? 's' : ''} DY what kind of page ${names.length === 1 && names.length < 4 ? 'it is' : 'they are'}, before DY starts.`,
   consent: "Your consent choice reaches DY before it starts, and DY's script only stored its cookies with consent.",
-  basket: 'Basket adds carry the right product, quantity and currency.',
+  basket: 'Basket adds carry the right product and quantity, with a valid currency code wherever one is sent.',
   ids: "Returning visitors' IDs match on every page: _dyid_server is the same as _dyid.",
   /** Every click tested on content DY's API chose reached DY: from the browser, or found in DY's API logs. */
   clicks: (n: number, types: string[], found: number) =>
