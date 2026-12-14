@@ -8,6 +8,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   ACCOUNTS_KEY,
+  accountOfSite,
   addAccount,
   addUrl,
   agoText,
@@ -21,8 +22,11 @@ import {
   readSection,
   readUrl,
   setMeta,
+  setTypedSection,
+  sitesOf,
   sortAccounts,
   totalsOf,
+  typedSection,
   type AccountFilter,
   type AccountStore,
   type AccountView,
@@ -98,9 +102,10 @@ async function backfill(input: Omit<AccountsInput, 'now'>): Promise<void> {
 }
 
 /** Everything the accounts are built from, read again whenever one of its keys changes. */
-function useAccountsInput(): Omit<AccountsInput, 'now'> | null {
+function useAccountsInput(on = true): Omit<AccountsInput, 'now'> | null {
   const [input, setInput] = useState<Omit<AccountsInput, 'now'> | null>(null);
   useEffect(() => {
+    if (!on) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () =>
@@ -112,19 +117,50 @@ function useAccountsInput(): Omit<AccountsInput, 'now'> | null {
         })
         .catch(() => undefined);
     load();
-    const on = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+    const changed = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area !== 'local' || !Object.keys(changes).some(isWatched)) return;
       clearTimeout(timer);
       timer = setTimeout(load, 300);
     };
-    chrome.storage.onChanged.addListener(on);
+    chrome.storage.onChanged.addListener(changed);
     return () => {
       alive = false;
       clearTimeout(timer);
-      chrome.storage.onChanged.removeListener(on);
+      chrome.storage.onChanged.removeListener(changed);
     };
-  }, []);
+  }, [on]);
   return input;
+}
+
+/** The account a site is in, for Home: its name, how many sites it holds, a section typed by hand. */
+export interface SiteAccount {
+  id: string | null;
+  name: string | null;
+  sites: number;
+  typed: string | null;
+  /** Saves a section ID typed for this site; false when it isn't one. */
+  saveSection: (raw: string) => boolean;
+}
+
+/** Read only while Home is on screen (`on`): every site's runs are read to build the accounts. */
+export function useSiteAccount(site: string | null, on: boolean, at: { section: string | null; host: string | null }): SiteAccount | null {
+  const input = useAccountsInput(on && !!site);
+  const account = useMemo(() => (input && site ? accountOfSite(buildAccounts({ ...input, now: Date.now() }), site, at) : null), [input, site, at.section, at.host]);
+  return useMemo(() => {
+    if (!site || !input) return null;
+    return {
+      id: account?.id ?? null,
+      name: account?.name ?? null,
+      sites: account ? sitesOf(account) : 0,
+      typed: typedSection(account),
+      saveSection: (raw) => {
+        const section = readSection(raw);
+        if (!section) return false;
+        void saveStore((s) => setTypedSection(s, account, site, section, Date.now())).catch(() => undefined);
+        return true;
+      },
+    };
+  }, [site, input, account]);
 }
 
 async function saveStore(change: (s: AccountStore) => AccountStore): Promise<void> {
@@ -785,9 +821,16 @@ function Account(props: { a: AccountView; all: AccountView[]; now: number; onOpe
 // ---- The page ----------------------------------------------------------------------------------
 
 /** My accounts: the list, or one account opened. `compact` on the screen with no site open. */
-export function AccountsPage(props: { onOpen: OpenSite; compact?: boolean; now?: number }) {
+/** An account asked for from Home, once: coming back to My accounts later shows the list. */
+let openTaken = 0;
+
+export function AccountsPage(props: { onOpen: OpenSite; compact?: boolean; now?: number; open?: { id: string; n: number } | null }) {
   const input = useAccountsInput();
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(() => {
+    if (!props.open || props.open.n === openTaken) return null;
+    openTaken = props.open.n;
+    return props.open.id;
+  });
   const [now, setNow] = useState(() => props.now ?? Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 60_000);

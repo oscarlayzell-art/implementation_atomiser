@@ -64,6 +64,11 @@ function byOf(n: NoteEntry): string[] {
   return Array.isArray(by) ? by.map(String) : typeof by === 'string' ? [by] : [];
 }
 
+/** DY's Shopify app runs on the pages: its theme extension shows in the stack of something it did. */
+export function shopifyAppOn(log: LogEntry[]): boolean {
+  return log.some((e) => e.k === 'note' && byOf(e).some((b) => SHOPIFY_APP.test(b)));
+}
+
 const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
 function pathOf(url: string): string {
@@ -144,7 +149,7 @@ export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick
 
   // DY's Shopify app: its theme extension (cdn.shopify.com/extensions/…/dynamic-yield-…) writes DY's
   // cookies and sets the consent, and it leaves its settings as _dy_minicart_* globals.
-  const shopifyApp = notes.some((n) => byOf(n).some((b) => SHOPIFY_APP.test(b)));
+  const shopifyApp = shopifyAppOn(log);
   const shopifySettings = objects.some((x) => Array.isArray(x.globals) && x.globals.some((g) => SHOPIFY_GLOBALS.includes(String(g))));
   const own = withScripts.filter((s) => s.report.checks.some((c) => c.id === 'setup.own-code' && c.status === 'differs'));
   const adder = own.flatMap((s) => s.report.scripts).map((s) => s.copies.find((c) => c && !c.inline)).find((a) => a) ?? null;

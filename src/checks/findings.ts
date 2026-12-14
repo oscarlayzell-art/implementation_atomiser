@@ -17,6 +17,8 @@ export type FindingPage = 'setup' | 'context' | 'events' | 'api' | 'identity' | 
 export const FINDING_PAGES: FindingPage[] = ['setup', 'context', 'events', 'api', 'identity', 'errors'];
 
 export interface Reports {
+  /** The log the reports were made from. */
+  log: LogEntry[];
   groups: PageGroup[];
   /** The page load shown: the newest one the watcher saw start. */
   current: PageGroup | null;
@@ -33,6 +35,7 @@ export function reportsOf(log: LogEntry[]): Reports {
   const groups = groupByPage(log);
   const current = currentLoad(groups);
   return {
+    log,
     groups,
     current,
     setup: current ? setupReport(current) : null,

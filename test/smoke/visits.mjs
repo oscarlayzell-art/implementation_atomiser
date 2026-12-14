@@ -130,6 +130,14 @@ try {
   await wait(1500);
   const main = async () => (await panel.locator('main').innerText()).replace(/\s+/g, ' ');
   const block = () => panel.locator('section[aria-label="Earlier visits"]');
+  // On Home the visits wait behind one line (0.7.25): open it, as a reader would, before reading.
+  const unfold = async (b) => {
+    const fold = b.locator('details');
+    if ((await fold.count()) && !(await fold.evaluate((el) => el.open))) await fold.locator('summary').click();
+  };
+  const folded = (await block().locator('summary').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(/^Earlier visits 1 kept$/.test(folded) && !(await block().locator('details').evaluate((el) => el.open).catch(() => true)), `Home: earlier visits wait behind one line (${folded})`);
+  await unfold(block());
   let text = await block().innerText().catch(() => '');
   if (!text) console.log('panel shows:', (await panel.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 400));
   check(/Open/.test(text) && /2 page loads/.test(text), `Home: tab A’s visit, still open there (${text.replace(/\s+/g, ' ').slice(0, 160)})`);
@@ -147,6 +155,7 @@ try {
   const sessionLog = await sw.evaluate((id) => chrome.storage.session.get(`log:${id}`).then((r) => r[`log:${id}`] ?? null), tabA);
   check(sessionLog === null, 'tab closed: the tab’s own log is gone, as before');
   await wait(500);
+  await unfold(block());
   text = (await block().innerText().catch(() => '')).replace(/\s+/g, ' ');
   check(text.includes('Tab closed') && text.includes('2 page loads'), `Home: the visit shows how it ended (${text.slice(0, 200)})`);
 
@@ -162,6 +171,7 @@ try {
     }
     await panel.setViewportSize({ width: 440, height: 1100 });
   };
+  await unfold(block());
   await block().scrollIntoViewIfNeeded();
   await shots('visits-home');
 
@@ -244,6 +254,7 @@ try {
   const block2 = () => panel2.locator('section[aria-label="Earlier visits"]');
   const before = (await index()).filter((v) => v.endedBy).length;
   check(before === 3, `three ended visits on localhost before deleting (${before})`);
+  await unfold(block2());
   await block2().getByRole('button', { name: /^Delete the visit/ }).first().click();
   await wait(800);
   visits = await index();

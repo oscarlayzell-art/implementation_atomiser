@@ -167,9 +167,20 @@ try {
   check(/^Home (QA|\d+\/\d+) Setup Context Events API Experiences Identity Errors Log Open Wrong\?$/.test(rail) && !rail.includes('Re-check'), `rail: the pages, Log, Open and Wrong?, without Re-check (${rail})`);
   check((await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0, 'rail: the logo carries the file badge, not the live dot');
   check((await panel.locator('main h1').first().innerText()) === 'localhost' && (await flat('.file-pill')) === 'HAR', 'Home: the site from the HAR, marked HAR');
-  const answers = async () => (await panel.locator('.answers .answer').evaluateAll((els) => els.map((el) => `${el.querySelector('.answer-q')?.textContent}: ${el.querySelector('.dsi-card__answer')?.textContent} (${el.className.replace(/.*answer--/, '')})`)));
+  // Home from 0.7.25: four implementation answers, the verdict, and this page a line each.
+  const answers = async () => [
+    ...(await panel.locator('.home-tiles .home-tile').evaluateAll((els) => els.map((el) => `${el.querySelector('.home-label')?.textContent}: ${el.querySelector('.home-value')?.textContent}`))),
+    `Verdict: ${(await panel.locator('.home-verdict').innerText()).replace(/\s+/g, ' ')}`,
+    ...(await panel.locator('.home-lines .home-line').evaluateAll((els) => els.map((el) => `${el.querySelector('.home-line-topic')?.textContent}: ${el.querySelector('.home-line-value')?.textContent} (${el.className.replace(/.*home-line--/, '')})`))),
+  ];
   const harAnswers = await answers();
-  check(harAnswers.length === 5 && harAnswers[0].startsWith('Is DY installed?: Both scripts loaded'), `Home: the five answers read from the HAR (${harAnswers.join(' | ')})`);
+  const harUnder = await panel.locator('.home-tiles .home-tile').evaluateAll((els) => Object.fromEntries(els.map((el) => [el.dataset.tile, el.querySelector('.home-under')?.textContent.trim()])));
+  check(harAnswers.length === 10 && harAnswers[0] === 'DY scripts: Loaded' && harAnswers[1] === 'Type: Hybrid' && harAnswers[4] === 'Verdict: DY is tracking this visitor' && harAnswers[5].startsWith('Context: '),
+    `Home: the implementation and this page, read from the HAR (${harAnswers.join(' | ')})`);
+  // What ran inside the page isn't in a HAR: the two consent answers say so, with no verdict.
+  check(harAnswers[2] === 'Active Consent: Not known' && harUnder['active-consent'] === 'Not in a HAR' && harAnswers[3] === 'Visitor consent: Not known' && harUnder.visitor === 'Not in a HAR',
+    `Home: consent isn't in a HAR, and says so (${harAnswers.slice(2, 4).join(' | ')} | ${JSON.stringify(harUnder)})`);
+  check(!(await panel.locator('section[aria-label="Go-live QA"]').count()) && !(await panel.locator('.home-account').count()), 'Home from a file: no account line or Go-live QA card, which belong to the live tab');
   text = await flat('main');
   check(/Not in a HAR/i.test(text) && text.includes('Console errors from DY’s scripts') && text.includes('Read from the file in this browser. Nothing leaves it.'), 'Home: what a HAR leaves out, and that nothing leaves the browser');
   await shots('file-home');
@@ -240,8 +251,9 @@ try {
   check((await panel.locator('.drop-overlay').count()) === 0, 'the overlay goes once the file is dropped');
   check((await flat('.file-banner')).includes(`Log saved by Implementation Atomiser ${version}`), `banner: a saved log, by the Atomiser (${await flat('.file-line')})`);
   await openPage('Home');
-  check((await flat('.file-pill')) === 'Log' && !(await flat('main')).includes('Not in a HAR'), 'Home: marked Log, with no HAR gaps');
+  check((await flat('.file-pill')) === 'Log' && !(await panel.locator('section[aria-label="Not in a HAR"]').count()), 'Home: marked Log, with no HAR gaps card');
   const logAnswers = await answers();
+  // This log was saved from the HAR's own view, so it holds what the HAR held and no more.
   check(logAnswers.join(' | ') === harAnswers.join(' | '), `the saved log reads the same as the HAR it came from${logAnswers.join(' | ') === harAnswers.join(' | ') ? '' : ` (${logAnswers.join(' | ')})`}`);
 
   // ---- 5. A HAR saved without cookies (Chrome's default) says so, and offers the guide.

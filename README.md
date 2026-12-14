@@ -50,26 +50,31 @@ haven't opened yet; the toolbar icon shows their total for the tab. A dot says w
 how bad it is: it clears when you open the page, and comes back for a new finding (a new error,
 say), not for the same one again. The eye at the foot of the rail masks IDs (below).
 
-**Home** is the dashboard for the page load shown. A header of facts: the page, the section ID and
-data centre, the page type DY was told and when, the setup found, and counts of events, API calls
-and errors on this load. Then five answers, each opening the page that explains it:
+**Home** (rebuilt in 0.7.25) puts the implementation first, in large answers with few words; each
+opens the page that explains it.
 
-- **Is DY installed?** Both scripts loaded, how long each took, where the snippet sits.
-- **Does DY know this page?** The context type, with its SKU or the cart's size.
-- **Is it tracking?** Page views and events on this load.
-- **Is it personalising?** Campaigns served by the script, by Choose in the browser, or chosen on
-  the customer's server; or every Choose came back NO_DECISION.
-- **Is anything broken?** Errors from DY's code, DY requests that failed or were blocked, or a
-  page Content Security Policy that blocks DY.
+- **Implementation**: four tiles. **DY scripts** (Loaded, Partly, None, and how they were added: in
+  the HTML head, by GTM, by DY's Shopify app). **Type** (Client-side, Hybrid, Pure API, with the
+  order or where Choose runs). **Active Consent** (On or Off, with DY's own value, `enabled true`).
+  **Visitor consent** (Accepted, Declined, Not set, or Not told when the banner was accepted and DY
+  never heard, with DY's own value, `accepted true`). Type and Active Consent are facts and carry
+  no mark.
+- One line says whether **DY is tracking this visitor**, read from DY's own traffic: its page views,
+  or `noConsent=true` on its first request. On a Pure API site it is what Choose sent.
+- The **section** line: the ID, its data centre, Copy, **API logs**, and **Open DY admin** in the
+  heading. On a Pure API site, whose calls never name the section, **Add section ID** takes it once;
+  it is kept with the site's account.
+- **This page**: Context, Tracking, Campaigns, Identity and Errors, one line each. A second line
+  shows only when something differs, naming the check.
+- **This visit, by page type**: the four main page types, as on Context.
+- **Go-live QA**: when the site was last validated, its open fixes by priority (no priority counts
+  as Medium), Open fixes and Start a new run. While a run is going, its progress shows instead.
+- Folded below: the values this page type is checked for (on a product page the first Add to Cart
+  against the page's SKU, its value and its category; on a cart page the cart context against Sync
+  Cart). They open by themselves when one differs or a Purchase fires, and a Purchase leads them.
+  Then the site's earlier visits.
 
-Each answer shows the first check that differs (the catalogue's High-confidence checks first),
-else what it rests on. Below them, what this page type is checked for: on a product page the
-first Add to Cart against the page's SKU, its value and where the product sits in the category
-map; on a category page the path DY got; on a cart page the cart context against Sync Cart and the
-adds in this visit; on the home page its context, page view and campaigns. A Purchase leads
-whenever one fires: value, currency, cart lines and transaction ID, each checked DY against DY.
-Last, `_dyid` against `_dyid_server`, the time it has left, and whether the server set it on this
-load.
+Under the site's name, a line names the account the site is in and opens it in My accounts.
 
 **QA** is the go-live journey. Clear the site's cookies in Chrome, click **Start the QA journey**,
 then browse: the home page, a category, a product you add to the cart, the cart, a test order and a
@@ -708,7 +713,7 @@ or its log is cleared (**New visitor** or **Clear log**). It is written as it gr
 most the last few seconds. The extension runs in one process for normal and incognito windows, so
 a visit from an incognito window is there in a new incognito window, and in a normal one.
 
-**Home** lists the site's **earlier visits** at its foot, newest first: when, how many page
+**Home** keeps the site's **earlier visits** behind one line at its foot, newest first: when, how many page
 loads and DY requests, how it ended, and whether it was incognito or held a go-live QA run.
 Clicking one opens it like a saved log: every page reads it under a banner until **Close**, with
 **Download log** on the Log page, and QA opens on the run the visit held. A visit still open in

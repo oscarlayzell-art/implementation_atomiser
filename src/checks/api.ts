@@ -414,9 +414,18 @@ export const SETUP_LABEL: Record<LoadSetup, string> = {
   'api-only': 'API only',
 };
 
+/** The kind of implementation, in the words a TAM uses, for Home (0.7.25). */
+export interface ImplType {
+  /** null until a page load has run DY's script or called the Experience API. */
+  name: 'Client-side' | 'Hybrid' | 'Pure API' | null;
+  /** What tells it apart within its kind, such as "API first". */
+  detail: string | null;
+}
+
 export interface SetupFound {
   /** For the capsule: "script + API · Choose first". */
   label: string;
+  type: ImplType;
   /** What it rests on, in a sentence. */
   detail: string;
   /** The loads with Choose that went each way. */
@@ -439,23 +448,25 @@ function setupFound(loads: ApiLoad[], engagementOnly: boolean, server: ServerCho
     ? ` The page held ${serverText(server)} that no Choose in the browser returned, so the customer’s server called Choose${withChoose ? ' too' : ''}.`
     : '';
   if (!withChoose) {
-    if (!scripted && !server.length) return { label: 'nothing seen yet', detail: 'No page load in this tab has run DY’s script or called the Experience API yet.', counts };
+    if (!scripted && !server.length) return { label: 'nothing seen yet', type: { name: null, detail: null }, detail: 'No page load in this tab has run DY’s script or called the Experience API yet.', counts };
     if (server.length) {
       return {
         label: scripted ? 'script + API · Choose on the server' : 'API · Choose on the server',
+        type: { name: scripted ? 'Hybrid' : 'Pure API', detail: 'Choose on the server' },
         detail: `${scripted ? `DY’s script ran on ${plural(scripted, 'page load')}, and no` : 'No'} page called Choose from the browser.${onServer}${engagementOnly ? ' Engagement calls go out from the browser.' : ''}`,
         counts,
       };
     }
     return {
       label: engagementOnly ? 'script + API · Choose not in the browser' : 'script only',
+      type: engagementOnly ? { name: 'Hybrid', detail: 'Engagement only' } : { name: 'Client-side', detail: 'No API calls seen' },
       detail: engagementOnly
         ? 'Engagement calls go out from the browser, but no Choose call does: Choose may run on the customer’s server.'
         : `DY’s script ran on ${plural(scripted, 'page load')} and no page called the Experience API from the browser. Choose could still run on the customer’s server: see the signs below.`,
       counts,
     };
   }
-  if (!scripted) return { label: 'API only', detail: `Choose went out on ${plural(withChoose, 'page load')}, and DY’s script didn’t run on any.${onServer}`, counts };
+  if (!scripted) return { label: 'API only', type: { name: 'Pure API', detail: server.length ? 'Browser and server' : 'Calls from the browser' }, detail: `Choose went out on ${plural(withChoose, 'page load')}, and DY’s script didn’t run on any.${onServer}`, counts };
   const label =
     counts['api-first'] && !counts['script-first'] ? 'script + API · Choose first'
     : counts['script-first'] && !counts['api-first'] ? 'script + API · script first'
@@ -469,7 +480,8 @@ function setupFound(loads: ApiLoad[], engagementOnly: boolean, server: ServerCho
     : after ? `On ${every(after)} with Choose, the first Choose went out after DY’s script ran.`
     : `Choose went out on ${plural(counts['api-only'], 'page load')} without DY’s script.`;
   const without = counts.script ? ` ${plural(counts.script, 'other page load')} ran the script with no Choose.` : '';
-  return { label: server.length ? `${label} · server too` : label, detail: `${order}${without}${onServer}`, counts };
+  const how = first && after ? 'Both orders' : first ? 'API first' : after ? 'Script first' : 'On separate pages';
+  return { label: server.length ? `${label} · server too` : label, type: { name: 'Hybrid', detail: how }, detail: `${order}${without}${onServer}`, counts };
 }
 
 // ---- Content a Choose on the customer's server picked ---------------------------------------------
