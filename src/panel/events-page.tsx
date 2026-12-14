@@ -258,7 +258,7 @@ function Prop({ p, event, load }: { p: PropRow; event: string; load: { url: stri
       <th scope="row" class="dsi-mono">
         {p.key}
       </th>
-      <td class={`dsi-mono${p.status === 'differs' ? ' differs-ink' : ''}`}>{mask.on && (p.key === 'cuid' || p.key === 'uniqueTransactionId') ? mask.id(p.sent) : mask.text(p.sent)}</td>
+      <td class={`dsi-mono${p.status === 'differs' ? ' differs-ink' : ''}`}>{mask.on && (p.key === 'cuid' || p.key === 'hashedEmail' || p.key === 'uniqueTransactionId') ? mask.id(p.sent) : mask.text(p.sent)}</td>
       <td>
         {p.status ? (
           <span class={`inline-check inline-check--${p.status}`}>

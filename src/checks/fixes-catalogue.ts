@@ -652,7 +652,7 @@ const MISSED: Partial<Record<MissedStepFacts['step'], MissedSpec>> = {
     why: 'DY links visitors to their account when the site sends a Login or Signup event, so what they do follows them across visits and devices. Without it, a logged-in customer stays an anonymous visitor to DY.',
     done: 'logging in sends DY a Login event, and signing up a Signup event.',
     dev: 'Send Login (login-v1) on login and Signup (signup-v1) on registration',
-    expects: 'When a registered visitor logs in: `DY.API("event", …)` with `name: "Login"`, `dyType: "login-v1"`, and the visitor’s `cuid` and `cuidType`. On a new registration the same with Signup and `signup-v1`. For a hashed email, `cuidType: "he"` and the SHA-256 of the lowercased address.',
+    expects: 'When a registered visitor logs in: `DY.API("event", …)` with `name: "Login"`, `dyType: "login-v1"`, and the visitor’s `cuid` and `cuidType`. On a new registration the same with Signup and `signup-v1`. Instead of `cuid`, DY also takes `hashedEmail`: the SHA-256 of the lowercased email, as 64 lowercase hex characters.',
     docs: { title: 'Login', url: 'https://dy.dev/docs/login' },
     code: {
       lang: 'js',
@@ -661,7 +661,7 @@ const MISSED: Partial<Record<MissedStepFacts['step'], MissedSpec>> = {
         '  name: "Login",',
         '  properties: {',
         '    dyType: "login-v1",',
-        '    cuid: customerId,        // or the SHA-256 of the lowercased email, with cuidType "he"',
+        '    cuid: customerId,        // or hashedEmail: the SHA-256 of the lowercased email',
         '    cuidType: "EcommerceID"  // the identifier type set up in your DY section',
         '  }',
         '});',
@@ -669,7 +669,7 @@ const MISSED: Partial<Record<MissedStepFacts['step'], MissedSpec>> = {
     },
     where: 'The login and registration success handlers (once the server confirms it), or the tag manager tag that fires on the logged-in data layer event. Search for `login-v1`, `signup-v1` and `DY.API(`.',
     check: 'Log in with a test account. In Network, filter on dpx: a request leaves with `"dyType":"login-v1"` (`signup-v1` for a new account).',
-    acceptance: ['A successful login sends one Login event with `dyType: "login-v1"` and the visitor’s `cuid`.', 'A new registration sends one Signup event with `dyType: "signup-v1"`.', 'Nothing is sent for a failed login.'],
+    acceptance: ['A successful login sends one Login event with `dyType: "login-v1"` and the visitor’s `cuid` (or `hashedEmail`).', 'A new registration sends one Signup event with `dyType: "signup-v1"`.', 'Nothing is sent for a failed login.'],
     watch: ['Send it once, after the login succeeds: not on every page of the logged-in visit.'],
   },
   product: {

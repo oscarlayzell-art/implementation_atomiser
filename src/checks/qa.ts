@@ -54,7 +54,7 @@ export const QA_STEPS: Array<{ id: QaStepId; title: string; wants: string; optio
   { id: 'product', title: 'Product', wants: 'PRODUCT context with one SKU, then an Add to Cart with the same productId and a numeric value' },
   { id: 'cart', title: 'Cart', wants: 'CART context that agrees with Sync Cart and the items added' },
   { id: 'confirmation', title: 'Confirmation', wants: 'purchase-v1 with a uniqueTransactionId, cart lines that match the items added, and a numeric value' },
-  { id: 'login', title: 'Login or signup', wants: 'A Login or Signup event with a CUID' },
+  { id: 'login', title: 'Login or signup', wants: 'A Login or Signup event with a CUID or hashed email' },
   { id: 'identity', title: 'Identity', wants: '_dyid_server set by the server on every page load, Secure, with _dyid’s value and about a year to run' },
   // Before Consent (the TAM's call, 13 Dec): the consent step ends with consent withdrawn, and then DY sends nothing.
   {

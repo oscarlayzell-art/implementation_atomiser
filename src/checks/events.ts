@@ -23,7 +23,8 @@ const FIX_TXN = 'Send the order number as uniqueTransactionId';
 const FIX_CURRENCY = 'Add currency to every revenue event';
 const FIX_SYNC = 'Fire sync-cart-v1 on every page load';
 const FIX_TWICE = 'Look for a duplicate listener or a second tag';
-const FIX_CUID = 'Send the CUID, with one CUID type across the section';
+const FIX_CUID = 'Send the CUID (or hashedEmail), with one CUID type across the section';
+const FIX_HASHED_EMAIL = 'Send hashedEmail as the SHA-256 of the lowercased, trimmed email: 64 lowercase hex characters';
 const FIX_VIEWS = 'Check the scripts load once per page, and the context changes once per route';
 const FIX_NO_VIEW = 'Check that DY’s scripts run on this page and that it sets a context with a type: without them, DY counts no page view';
 const FIX_RELOAD = 'Find what loads the page again right after it loaded (a reload or a redirect in the page’s code), and let DY’s script run only on the page the visitor stays on';
@@ -219,17 +220,37 @@ function refine(rows: PropRow[], key: string, check: string, status: CheckStatus
   else delete r.fix;
 }
 
+/** hashedEmail on an identify event: the SHA-256 of the visitor's email, as 64 lowercase hex characters. */
+function hashedEmailRow(v: unknown): PropRow {
+  if (v === '') return row('hashedEmail', v, 'Empty', 'differs', FIX_HASHED_EMAIL);
+  if (typeof v !== 'string') return row('hashedEmail', v, `A ${typeof v}, not a string`, 'differs', FIX_HASHED_EMAIL);
+  if (/^[0-9a-f]{64}$/.test(v)) return row('hashedEmail', v, 'A SHA-256 hash (64 hex characters)', 'ok');
+  if (v.includes('@')) return row('hashedEmail', v, 'A plain email, not hashed', 'differs', FIX_HASHED_EMAIL);
+  if (/^[0-9a-fA-F]{64}$/.test(v)) return row('hashedEmail', v, 'Upper-case hex: DY matches the lower-case SHA-256', 'differs', FIX_HASHED_EMAIL);
+  if (/^[0-9a-fA-F]+$/.test(v)) return row('hashedEmail', v, `${v.length} hex characters, not SHA-256's 64`, 'differs', FIX_HASHED_EMAIL);
+  return row('hashedEmail', v, 'Not a SHA-256 hash (64 hex characters)', 'differs', FIX_HASHED_EMAIL);
+}
+
 /** What was sent and checked, per standard event. */
 function schemaRows(kind: Kind, p: Record<string, unknown>): PropRow[] {
   const rows: Array<PropRow | null> = [];
   if (kind === 'identify') {
     const cuid = p.cuid;
-    let r = stringRow('cuid', cuid, true);
-    if (r?.status === 'differs' && (isMissing(cuid) || cuid === '')) r = row('cuid', cuid, 'Missing: DY records a login with no one logged in', 'differs', FIX_CUID);
-    else if (typeof cuid === 'string' && cuid.includes('/')) r = row('cuid', cuid, 'Contains /, which DY doesn\'t accept', 'differs', FIX_CUID);
-    else if (typeof cuid === 'string' && cuid.length > 250) r = row('cuid', cuid, `${cuid.length} characters, over DY's 250`, 'differs', FIX_CUID);
-    rows.push(r);
-    rows.push(isMissing(p.cuidType) ? row('cuidType', p.cuidType, 'Not sent, so DY uses the type id', 'ok') : stringRow('cuidType', p.cuidType, false));
+    const he = p.hashedEmail;
+    const heSent = !isMissing(he) && he !== '';
+    // DY takes hashedEmail (SHA-256 of the email) in place of cuid on these events. The tool can't
+    // know the email, so it checks the shape: 64 lowercase hex characters.
+    if (!isMissing(he)) rows.push(hashedEmailRow(he));
+    if (heSent && (isMissing(cuid) || cuid === '')) {
+      rows.push(row('cuid', cuid, 'Not needed: hashedEmail identifies the visitor', 'ok'));
+    } else {
+      let r = stringRow('cuid', cuid, true);
+      if (r?.status === 'differs' && (isMissing(cuid) || cuid === '')) r = row('cuid', cuid, 'Missing, with no hashedEmail: DY records a login with no one logged in', 'differs', FIX_CUID);
+      else if (typeof cuid === 'string' && cuid.includes('/')) r = row('cuid', cuid, 'Contains /, which DY doesn\'t accept', 'differs', FIX_CUID);
+      else if (typeof cuid === 'string' && cuid.length > 250) r = row('cuid', cuid, `${cuid.length} characters, over DY's 250`, 'differs', FIX_CUID);
+      rows.push(r);
+      rows.push(isMissing(p.cuidType) ? row('cuidType', p.cuidType, 'Not sent, so DY uses the type id', 'ok') : stringRow('cuidType', p.cuidType, false));
+    }
     if (!isMissing(p.secondaryIdentifiers)) rows.push(row('secondaryIdentifiers', p.secondaryIdentifiers, Array.isArray(p.secondaryIdentifiers) ? 'A list' : 'Not a list', Array.isArray(p.secondaryIdentifiers) ? 'ok' : 'differs', FIX_FIELDS));
     return rows.filter((x): x is PropRow => !!x);
   }
@@ -340,7 +361,11 @@ function summaryOf(kind: Kind | null, p: Record<string, unknown> | null): string
   if (kind === 'cart') return [...bits(['productId', 'quantity', 'value']), ...items].join(' · ');
   if (kind === 'purchase') return [...bits(['uniqueTransactionId', 'value']), ...items].join(' · ');
   if (kind === 'sync') return [...items, ...bits(['value'])].join(' · ');
-  if (kind === 'identify') return [...bits(['cuidType']), isMissing(p.cuid) || p.cuid === '' ? 'no cuid' : 'cuid sent'].join(' · ');
+  if (kind === 'identify') {
+    const cuid = !isMissing(p.cuid) && p.cuid !== '';
+    const he = !isMissing(p.hashedEmail) && p.hashedEmail !== '';
+    return [...bits(['cuidType']), cuid ? 'cuid sent' : he ? 'hashedEmail sent' : 'no cuid'].concat(cuid && he ? ['hashedEmail sent'] : []).join(' · ');
+  }
   const rest = Object.keys(p).filter((k) => k !== 'dyType');
   return rest.length ? rest.slice(0, 4).map((k) => `${k} ${typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k])}`).join(' · ').slice(0, 160) : 'No properties';
 }
@@ -601,7 +626,8 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   const ids = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && STANDARD[ev.dyType]?.kind === 'identify');
   if (ids.length) {
     const TYPE = 'One CUID type across the section';
-    const typesSent = [...new Set(ids.map((ev) => (isMissing(ev.props?.cuidType) ? 'id (default)' : String(ev.props!.cuidType))))];
+    const typesSent = [...new Set(ids.map((ev) => (!isMissing(ev.props?.cuidType) ? String(ev.props!.cuidType)
+      : (isMissing(ev.props?.cuid) || ev.props?.cuid === '') && !isMissing(ev.props?.hashedEmail) ? 'hashedEmail' : 'id (default)')))];
     tabChecks.push(typesSent.length > 1
       ? check('event.cuidType', TYPE, 'differs', `${list(typesSent)} in this visit.`, FIX_CUID)
       : check('event.cuidType', TYPE, 'ok', `${typesSent[0]} on ${ids.length === 1 ? 'the one event' : `all ${ids.length} events`}.`));
