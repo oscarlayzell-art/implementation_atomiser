@@ -447,7 +447,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(evRow('Leaving')?.[2] === 'differs' && leavingDetail.includes('Not delivered: net::ERR_CONNECTION_REFUSED'), `Events: the custom Leaving event from the category page, refused here (${evRow('Leaving')?.join(' / ')})`);
   await panel.locator('.ev-row', { hasText: 'Leaving' }).first().click();
   const visitOrder = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).first().locator('.check-detail').textContent();
-  check(text.includes('Sync Cart on every page load') && text.includes('Currency on revenue events') && visitOrder === 'All 2 Add to Cart events reached DY before the next page context.',
+  check(text.includes('Sync Cart (optional)') && text.includes('Currency on revenue events') && visitOrder === 'All 2 Add to Cart events reached DY before the next page context.',
     `Events: checks across the visit, the Add to Cart order among them (${visitOrder})`);
   await panel.locator('.ev-row', { hasText: 'productId SKU-123' }).first().click();
   await wait(200);
