@@ -350,6 +350,12 @@ export function idsNote(t: number, ids: string[], where: string, source: 'page' 
 }
 
 /** A click the TAM made, with the DY IDs of the content it landed in. */
-export function userClick(t: number, text: string, dy?: { hashes: string[]; decisions: string[]; count: number; where: string }, url = `${SITE}/`): NoteEntry {
-  return note(t, 'user-click', { selector: '#clicked', tag: 'button', text, ...(dy ? { dy } : {}) }, url);
+export function userClick(
+  t: number,
+  text: string,
+  dy?: { hashes: string[]; decisions: string[]; count: number; where: string; slot?: { id: string; sku: string | null } },
+  url = `${SITE}/`,
+  attrs?: Record<string, string>,
+): NoteEntry {
+  return note(t, 'user-click', { selector: '#clicked', tag: 'button', text, ...(attrs ? { attrs } : {}), ...(dy ? { dy } : {}) }, url);
 }

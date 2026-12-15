@@ -214,17 +214,22 @@ function readToken(token: string): { id: string; found: DyId } | null {
  * up to `max`. JSON's escaped slashes and a URL's encoded characters are read as what they stand for.
  */
 export function findDyIds(text: string, max = 200): DyId[] {
+  return findDyIdTokens(text, max).map((x) => x.found);
+}
+
+/** As findDyIds, with each ID's own text: only for the one slot a click landed on, never kept for the page. */
+export function findDyIdTokens(text: string, max = 200): Array<{ id: string; found: DyId }> {
   if (text.length < 40) return [];
   let t = text.includes('\\/') ? text.replace(/\\\//g, '/') : text;
   if (/%2[ABFabf]|%3[Dd]/.test(t)) t = t.replace(/%2B/gi, '+').replace(/%2F/gi, '/').replace(/%3D/gi, '=').replace(/%2A/gi, '*');
-  const out: DyId[] = [];
+  const out: Array<{ id: string; found: DyId }> = [];
   const seen = new Set<string>();
   CANDIDATE.lastIndex = 0;
   for (let m = CANDIDATE.exec(t); m; m = CANDIDATE.exec(t)) {
     const got = readToken(m[0]);
     if (!got || seen.has(got.found.hash)) continue;
     seen.add(got.found.hash);
-    out.push(got.found);
+    out.push(got);
     if (out.length >= max) break;
   }
   return out;

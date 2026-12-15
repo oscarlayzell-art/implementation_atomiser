@@ -835,8 +835,18 @@ function ClickCard({ click: c }: { click: DyClick }) {
   const row = call?.engagementRows.find((r) => r.item.type === c.reported?.type) ?? call?.engagementRows[0] ?? null;
   const idIssue = call?.idRows.find((r) => r.status === 'differs');
   const slot = row ? /slot (\d+) \(SKU ([^)]+)\)/.exec(row.text) : null;
-  const what = c.opened ? `You opened ${c.opened}` : slot ? `You clicked slot ${slot[1]}, SKU ${slot[2]}` : c.text ? `You clicked “${c.text}”` : 'You clicked content Choose picked';
-  const where = c.where ? (c.opened ? `from a slot in ${c.where}` : `in ${c.where}`) : '';
+  const what = c.opened
+    ? `You opened ${c.opened}`
+    : slot
+      ? `You clicked slot ${slot[1]}, SKU ${slot[2]}`
+      : c.slot?.sku
+        ? `You clicked ${c.slot.n ? `slot ${c.slot.n} · ` : ''}SKU ${c.slot.sku}`
+        : c.text
+          ? `You clicked “${c.text}”`
+          : 'You clicked content Choose picked';
+  // The product's own name says more than the tile's place, when the element carries one.
+  const named = !c.opened && !!c.label && !!(slot || c.slot?.sku);
+  const where = named ? c.label! : c.where ? (c.opened ? `from a slot in ${c.where}` : `in ${c.where}`) : '';
   const live = useContext(LiveContext);
   const isLive = live.tabId !== null;
   const waiting = !c.reported && isLive && live.now - c.t < CLICK_WINDOW_MS;
@@ -861,7 +871,7 @@ function ClickCard({ click: c }: { click: DyClick }) {
         </div>
         <span class="api-asked">
           {what}
-          {where && <span class="api-where dsi-mono">{where.trim()}</span>}
+          {where && <span class={`api-where${named ? ' api-where--name' : ' dsi-mono'}`} title={named ? `in ${c.where}` : undefined}>{where.trim()}</span>}
         </span>
       </div>
       <ul class="checks api-lines">
@@ -1011,6 +1021,17 @@ function CheckInDy({ click: c }: { click: DyClick }) {
             <NoDyid v={visitor} />
           )}
         </li>
+        {c.slot?.id ? (
+          <li>
+            Look for a SLOT_CLICK at about <span class="dsi-mono">{clock(c.t)}</span> with this slot{' '}
+            <span class="dsi-mono api-dyid api-slotid" title="The slotId of the slot you clicked">{mask.on ? mask.id(c.slot.id) : `${c.slot.id.slice(0, 7)}…${c.slot.id.slice(-5)}`}</span>
+            <CopyButton text={() => c.slot?.id ?? ''} label="Copy" title="Copy the full slotId" class="copy-btn api-copy-slot" />
+          </li>
+        ) : c.slot?.sku ? (
+          <li>
+            Look for a SLOT_CLICK at about <span class="dsi-mono">{clock(c.t)}</span> for SKU <span class="dsi-mono">{c.slot.sku}</span>
+          </li>
+        ) : (
         <li>
           Look for a CLICK or SLOT_CLICK{campaign ? (
             <>
@@ -1020,6 +1041,7 @@ function CheckInDy({ click: c }: { click: DyClick }) {
           ) : null}{' '}
           at about <span class="dsi-mono">{clock(c.t)}</span>
         </li>
+        )}
       </ol>
       <div class="api-mark">
         <button type="button" class="btn api-mark-found" onClick={() => live.setMark(key, 'found')}>

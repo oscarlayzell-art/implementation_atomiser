@@ -514,6 +514,11 @@ export interface DyClick {
   opened: string | null;
   /** A Choose on the customer's server picked it. */
   server: boolean;
+  /** The one slot clicked, when the content held one: its place among its decision's slots, its SKU,
+   * and its whole ID when the page held it on the element (from 0.7.34), for DY's API logs. */
+  slot: { id: string | null; sku: string | null; n: number | null; variations: number[] } | null;
+  /** What the element is called (aria-label or title), when that says more than its text. */
+  label: string | null;
   reported: { call: ApiCall; type: string } | null;
   /** Engagement calls went out after it, but named other content. */
   other: number;
@@ -642,6 +647,38 @@ function routeStart(n: NoteEntry, group: PageGroup): number {
   return start;
 }
 
+/** The one slot a click landed on: from the IDs the page held, else from a Choose answer before it. */
+function slotOf(hashes: string[], dy: Record<string, unknown>, pageIds: PageId[], calls: ApiCall[], t: number): DyClick['slot'] {
+  const held = pageIds.filter((x) => x.kind === 'slot' && hashes.includes(x.hash));
+  const one = [...new Set(held.map((x) => x.hash))];
+  const raw = dataOf(dy.slot).id;
+  const id = typeof raw === 'string' && one.length === 1 && hash53(raw) === one[0] ? raw : null;
+  if (one.length === 1) {
+    const it = held[0];
+    // Its place: the order its decision's slots came in (the site's answer, else the page), where it was held.
+    const order = [...new Set(pageIds.filter((x) => x.kind === 'slot' && x.decision === it.decision && x.load === it.load).map((x) => x.hash))];
+    const i = order.indexOf(it.hash);
+    return { id, sku: it.sku, n: i >= 0 ? i + 1 : null, variations: it.variations };
+  }
+  if (hashes.length !== 1) return null;
+  for (const call of [...calls].reverse()) {
+    if (call.kind !== 'choose' || call.t > t) continue;
+    for (const choice of call.answer?.choices ?? [])
+      for (const v of choice.variations) {
+        const i = v.slots.findIndex((x) => x.slot === hashes[0]);
+        if (i >= 0) return { id, sku: v.slots[i].sku, n: i + 1, variations: v.id && /^\d+$/.test(v.id) ? [Number(v.id)] : [] };
+      }
+  }
+  return null;
+}
+
+/** The element's name (aria-label, else title), when its text alone says little. */
+function labelOf(d: Record<string, unknown>, text: string): string | null {
+  const a = dataOf(d.attrs);
+  const name = [a['aria-label'], a.title].find((x): x is string => typeof x === 'string' && x.trim().length > 0)?.replace(/\s+/g, ' ').trim();
+  return name && name !== text && name.length > text.length ? name : null;
+}
+
 function clicksOf(log: LogEntry[], loadOf: Map<LogEntry, number>, groups: PageGroup[], calls: ApiCall[], server: ServerChoice[], pageIds: PageId[]): DyClick[] {
   const onServer = new Set(server.map((c) => c.decision));
   // Only IDs read as DY's count: a click credited to anything else wasn't on content Choose picked.
@@ -689,11 +726,14 @@ function clicksOf(log: LogEntry[], loadOf: Map<LogEntry, number>, groups: PageGr
       }
       if (call.items.some((item) => CLICK_TYPES.has(item.type))) other++;
     }
+    const text = clickText(d);
     out.push({
       t: n.t,
       load,
       at: group?.page ? clockOf(group).rel(n.t) : null,
-      text: clickText(d),
+      text,
+      slot: slotOf(hashes, dy, pageIds, calls, n.t),
+      label: labelOf(d, text),
       where,
       hashes,
       decisions,

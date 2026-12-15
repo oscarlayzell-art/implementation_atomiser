@@ -125,7 +125,7 @@ export interface UserClick {
   /** A link to another page: a click that moves on rather than picks something. */
   link?: boolean;
   /** DY decision or slot IDs (fingerprints) of the content clicked, when it holds any. */
-  dy?: { hashes: string[]; decisions: string[]; count: number; where: string };
+  dy?: { hashes: string[]; decisions: string[]; count: number; where: string; slot?: { id: string; sku: string | null } };
   /** A QA replay's scripted click, noted for the visitor it stands in for (from 0.7.8). */
   replayed?: boolean;
 }

@@ -887,6 +887,7 @@ a.fact-link:hover { border-color: var(--accent); }
 .api-quiet { margin: 0; padding: 0 4px; font-size: 11.5px; color: var(--ink-3); }
 .api-page-path { margin-top: -4px; padding: 0 2px; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .api-where { display: block; margin-top: 2px; font-size: 11px; color: var(--ink-3); overflow-wrap: anywhere; }
+.api-where--name { font-size: 12px; }
 .api-page-head { flex-wrap: wrap; row-gap: 2px; }
 .api-page-head .api-load-meta { white-space: normal; overflow-wrap: anywhere; }
 .api-page-head .api-load-meta { flex: 0 1 auto; }
@@ -908,7 +909,7 @@ a.fact-link:hover { border-color: var(--accent); }
 .api-steps li::marker { color: var(--ink-3); font-family: var(--font-mono); font-size: 11px; }
 .api-steps .dsi-mono { color: var(--ink); font-size: 11px; }
 .api-dyid { margin-right: 6px; }
-.api-copy-dyid { vertical-align: middle; padding: 1px 7px; }
+.api-copy-dyid, .api-copy-slot { vertical-align: middle; padding: 1px 7px; }
 .api-nodyid { color: var(--ink-3); }
 .api-nodyid svg { vertical-align: -1px; }
 .api-nodyid--differs { color: #ffc27a; }

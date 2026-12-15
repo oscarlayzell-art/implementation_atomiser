@@ -371,6 +371,22 @@ test('a click on what the server picked: reported by a SLOT_CLICK from the brows
   assert.equal(find(heard, 'api.engagement-ids')?.status, 'ok');
 });
 
+test('a click on one slot keeps its place, SKU, name and whole slotId for DY’s API logs', () => {
+  const dec = decisionIdFor([2000001]);
+  const slots = ['SKU-1', 'SKU-2', 'SKU-3'].map((sku, i) => slotIdFor(sku, dec, i + 1));
+  const page = idsNote(at(900), slots, '#recs … div.tile');
+  const on = (slot: string, raw?: string) =>
+    userClick(at(3000), 'KI', { hashes: [hash53(slot)], decisions: [decisionHash(dec)], count: 1, where: '#recs-slide03', ...(raw ? { slot: { id: raw, sku: 'SKU-3' } } : {}) }, `${SITE}/`, { 'aria-label': 'Ultralight sneaker' });
+
+  const c = apiReport(visit([page, on(slots[2], slots[2])])).loads.at(-1)!.clicks[0];
+  assert.deepEqual(c.slot, { id: slots[2], sku: 'SKU-3', n: 3, variations: [2000001] });
+  assert.equal(c.label, 'Ultralight sneaker');
+
+  // Builds before 0.7.34 kept only its fingerprint; a slotId that isn't the clicked slot's is never shown.
+  assert.deepEqual(apiReport(visit([page, on(slots[2])])).loads.at(-1)!.clicks[0].slot, { id: null, sku: 'SKU-3', n: 3, variations: [2000001] });
+  assert.equal(apiReport(visit([page, on(slots[2], slots[0])])).loads.at(-1)!.clicks[0].slot?.id, null);
+});
+
 test('a click on a tile holding no IDs counts by the product it opened, when a slot this route got named it', () => {
   const dec = decisionIdFor([2000001]);
   const slot = slotIdFor('SKU-7', dec, 1);
