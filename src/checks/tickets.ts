@@ -130,8 +130,13 @@ export function ticketOf(fix: FixItem): Ticket {
     else if (fix.id === 'page-views-burst') title = `${/^(\d+)/.exec(d.saw[0] ?? '')?.[1] ?? 'Several'} page views for one load of ${viewPath ?? 'a page'}`;
     else if (PROBLEM[fix.id]) title = PROBLEM[fix.id];
     else if (fix.id === 'event.twice') title = `${fix.checkLabel?.split(': ')[0] ?? 'An event'} is sent twice for one action`;
-    else if (ep && fix.id.startsWith('event.')) title = `${ep.event}: ${ep.prop} isn't as DY expects`;
-    else title = `Not as DY expects: ${fix.checkLabel ?? d.title}`;
+    else if (ep && fix.id.startsWith('event.')) {
+      // "Sent "": Empty" → "sends an empty productId"; "Sent 0: …" → "sends quantity 0".
+      const sent = /Sent (.*?): /.exec(d.saw.join(' '))?.[1];
+      title = sent === undefined ? `${ep.event} sends a ${ep.prop} DY can't use`
+        : sent === '""' || sent === '' ? `${ep.event} sends an empty ${ep.prop}`
+        : sent.length <= 24 ? `${ep.event} sends ${ep.prop} as ${sent}` : `${ep.event} sends a ${ep.prop} DY can't use`;
+    } else title = `Check ${fix.checkLabel ?? d.title}`;
     if (RULE[fix.id]) rule = RULE[fix.id];
     else if (fix.id === 'event.twice') rule = 'Each action sends its event once.';
     else if (ep && fix.id.startsWith('event.')) rule = `${ep.event} sends ${ep.prop} as DY's schema for the event defines it.`;
@@ -217,9 +222,14 @@ export function itpTicket(f: ItpFacts): Ticket {
   if (has('identity.every-load')) saw.push('No page response set _dyid_server again, so its one-year life never restarts.');
   if (has('identity.same-site')) saw.push('It is SameSite=Strict, so visits that arrive from links on other sites reach the server without it.');
   if (has('identity.scope') && !script) saw.push(firstSentence(f.details['identity.scope']));
-  for (const [id, text] of Object.entries(f.details)) if (!['identity.server', 'identity.present', 'identity.every-load', 'identity.same-site', 'identity.scope', 'identity.opt-out'].includes(id) && saw.length < 3 && text) saw.push(firstSentence(text));
-  const parts = [has('identity.every-load') ? 'on every page response' : null, has('identity.same-site') ? 'with SameSite=Lax' : null, has('identity.scope') ? `on .${f.root}` : null].filter((x): x is string => !!x);
-  const title = script || has('identity.present') ? `Set _dyid_server from the server${has('identity.scope') || f.hostOnly ? `, on .${f.root}` : ''}` : parts.length ? `Send _dyid_server ${parts.join(', ')}` : 'Set _dyid_server as DY expects';
+  if (has('identity.secure') && !script) saw.push('The Set-Cookie header for _dyid_server has no Secure flag.');
+  if (has('identity.expiry') && !script) saw.push(`_dyid_server is set to last ${firstSentence(f.details['identity.expiry']).replace(/\.$/, '').replace(/^A session cookie.*/i, 'only until the browser closes')}, not a year.`);
+  if (has('identity.match')) saw.push('_dyid_server holds a different value from _dyid, so one visitor has two IDs.');
+  const known = ['identity.server', 'identity.present', 'identity.every-load', 'identity.same-site', 'identity.scope', 'identity.opt-out', 'identity.secure', 'identity.expiry', 'identity.match'];
+  // Any other finding: its sentence only when it reads as one (a bare "No" says nothing).
+  for (const [id, text] of Object.entries(f.details)) if (!known.includes(id) && saw.length < 3 && text && text.split(/\s+/).length > 3) saw.push(firstSentence(text));
+  const parts = [has('identity.every-load') ? 'on every page response' : null, has('identity.secure') ? 'with Secure' : null, has('identity.same-site') ? 'with SameSite=Lax' : null, has('identity.expiry') ? 'for a year' : null, has('identity.match') ? 'as an exact copy of _dyid' : null, has('identity.scope') ? `on .${f.root}` : null].filter((x): x is string => !!x);
+  const title = script || has('identity.present') ? `Set _dyid_server from the server${has('identity.scope') || f.hostOnly ? `, on .${f.root}` : ''}` : parts.length && parts.length <= 2 ? `Send _dyid_server ${parts.join(', ')}` : 'Set _dyid_server from the server, as DY sets it out';
   const header = `Set-Cookie: _dyid_server=<value of _dyid>; Domain=.${f.root}; Path=/; Max-Age=31556951; Secure; SameSite=Lax`;
   const cleanup = script ? (f.container ? `, and remove the code in ${f.container} that writes the cookie` : ', and stop the script that writes the cookie') : '';
   return {

@@ -255,8 +255,9 @@ function FixRow(props: {
         <div class="fix-row-head">
           <span class="fix-row-n" aria-hidden="true">–</span>
           <span class="fix-row-body">
-            <span class="fix-row-title">{mask.text(f.business.title)}</span>
-            <span class="fix-row-meta">{meta}</span>
+            <span class="fix-row-comp">{(f.ticket ?? ticketOf(f)).component}</span>
+            <span class="fix-row-title">{mask.text((f.ticket ?? ticketOf(f)).title)}</span>
+            <span class="fix-row-meta"><Inline text={f.developer.seen} /></span>
           </span>
         </div>
         <div class="fix-row-actions">
@@ -283,7 +284,7 @@ function FixRow(props: {
           <span class="fix-row-comp">{t.component}</span>
           <span class="fix-row-title">{mask.text(t.title)}</span>
           <span class="fix-row-meta">
-            {row.retest === 'untested' ? 'Not re-tested yet' : f.developer.seen} · {written ? 'Includes the fix' : <span class="fix-row-nofix">No fix: add your own</span>}
+            {row.retest === 'untested' ? 'Not re-tested yet' : <Inline text={f.developer.seen} />} · {written ? 'Includes the fix' : <span class="fix-row-nofix">No fix: add your own</span>}
           </span>
           {row.retest === 'still' && <span class="fix-row-how fix-row-how--still">Seen again in this run.</span>}
           {row.retest === 'untested' && row.how && <span class="fix-row-how fix-row-how--untested">{mask.text(row.how)}</span>}
@@ -525,12 +526,15 @@ function FixesTab(props: {
           <ul class="fix-rows">{out.map(row)}</ul>
         </section>
       )}
-      <section class="fix-group" aria-label={comparison ? 'Fixed or done' : 'Done'}>
-        <h2 class="fix-group-title">
-          {comparison ? 'Fixed or done' : 'Done'} ({done.length})
-        </h2>
-        {done.length ? <ul class="fix-rows">{done.map(row)}</ul> : <p class="fix-empty">Fixes you mark done land here. The next run confirms them, or brings them back if DY still sees the problem.</p>}
-      </section>
+      {/* Fixes are done when a re-test finds them fixed, so the group shows only once there is one. */}
+      {done.length > 0 && (
+        <section class="fix-group" aria-label={comparison ? 'Fixed' : 'Done'}>
+          <h2 class="fix-group-title">
+            {comparison ? 'Fixed' : 'Done'} ({done.length})
+          </h2>
+          <ul class="fix-rows">{done.map(row)}</ul>
+        </section>
+      )}
       {questions}
       <section class="card fixes-sum">
         <span class="fixes-sum-title">
