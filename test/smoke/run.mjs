@@ -940,7 +940,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.locator('.share-menu').getByRole('menuitem', { name: /^Copy fixes as tickets/ }).click();
   await wait(300);
   const clickTickets = await lastCopied();
-  check(clickTickets.includes('\n## [DY] Report clicks on API campaigns with SLOT_CLICK or CLICK\n') && clickTickets.includes('/v2/collect/user/engagement'), `Share: a click not in DY's API logs is a fix (${clickTickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
+  check(/\n## \[DY · Engagement API\] [^\n]*\n/.test(clickTickets) && clickTickets.includes('/v2/collect/user/engagement'), `Share: a click not in DY's API logs is a fix (${clickTickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
   const [backState, , backMark] = await markClick(null);
   check(backState === 'missed' && backMark === '3/8', `QA: Undo on the API page puts the step back (${backState}, ${backMark})`);
   // Share: the checklist as plain text, as before; then the fix list for the site's team.
@@ -984,8 +984,8 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   // Share's outputs for this journey: _dyid_server without Secure is a fix, and the server's Choose a question.
   await share(/^Copy fixes as tickets/);
   const tickets = await lastCopied();
-  check(tickets.startsWith('# DY implementation fixes: localhost\n') && tickets.includes('\n## [DY] Add Secure to the Set-Cookie header (_dyid_server)\n')
-    && /\nFix \d of \d · Closes identity\.secure · /.test(tickets) && tickets.includes('\n## Question for your team\n') && tickets.includes(`Implementation Atomiser ${manifest.version}`),
+  check(tickets.startsWith('# DY implementation fixes: localhost\n') && /\n## \[DY · ITP\] [^\n]*_dyid_server[^\n]*\n/.test(tickets)
+    && tickets.includes('\n**Done when.**') && !tickets.includes('Closes ') && tickets.includes('\n## Question for your team\n') && tickets.includes(`Implementation Atomiser ${manifest.version}`),
     `Share: Copy fixes as tickets gives one ticket per fix, then the question (${tickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
   await share(/^Copy for email/);
   const emailPlain = await lastCopied();
@@ -1008,7 +1008,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.locator('.qa-step', { hasText: 'Identity' }).locator('.check', { hasText: 'Secure' }).getByRole('button', { name: /^Copy as ticket/ }).click();
   await wait(200);
   const ticket = await lastCopied();
-  check(ticket.startsWith('## [DY] Add Secure to the Set-Cookie header (_dyid_server)\n') && !ticket.includes('## Question'), `Copy as ticket: the finding's own fix (${ticket.split('\n').slice(0, 3).join(' ⏎ ')})`);
+  check(/^## \[DY · ITP\] [^\n]*_dyid_server/.test(ticket) && !ticket.includes('## Question'), `Copy as ticket: the finding's own fix (${ticket.split('\n').slice(0, 3).join(' ⏎ ')})`);
   await panel.locator('main .share-btn').first().click();
   await panel.locator('.share-add-note').click();
   await panel.locator('.share-note textarea').fill('Here is what we found on the go-live check.');
@@ -1043,7 +1043,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await share(/^Copy fixes as tickets/);
   const homeTickets = await lastCopied();
   const homeTitles = homeTickets.split('\n').filter((x) => x.startsWith('## '));
-  check(homeTickets.startsWith('# DY implementation fixes: localhost\n') && homeTitles.includes('## [DY] Add Secure to the Set-Cookie header (_dyid_server)') && homeTitles.some((x) => /Content Security Policy|policy/.test(x)),
+  check(homeTickets.startsWith('# DY implementation fixes: localhost\n') && homeTitles.some((x) => x.startsWith('## [DY · ITP] ')) && homeTitles.some((x) => /Content Security Policy|policy/.test(x)),
     `Share on Home: the tab's fixes, the page's policy among them (${homeTitles.join(' | ')})`);
   await panel.locator('main .share-btn').first().click();
   await shots('home-share');
@@ -1067,18 +1067,26 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await wait(200);
   const fixTitles = await panel.locator('.fix-row:not(.fix-row--out):not(.fix-row--done) .fix-row-title').allInnerTexts();
   // Leave the first out, then the next one, now first, gets High.
-  await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'Leave out' }).click();
+  // A closed row has no buttons: open it to set a priority or leave it out.
+  check((await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'Leave out' }).count()) === 0, 'QA Fixes: a closed row shows no actions');
+  await panel.locator('.fix-row').nth(0).locator('.fix-row-toggle').click();
+  await wait(200);
+  const ticketShown = (await panel.locator('.fix-row--open .ticket').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(ticketShown.includes('What we saw') && ticketShown.includes('Done when'), `QA Fixes: an open fix shows its ticket (${ticketShown.slice(0, 160)})`);
+  await panel.locator('.fix-row--open').getByRole('button', { name: 'Leave out' }).click();
   await wait(400);
-  await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'High' }).click();
+  await panel.locator('.fix-row').nth(0).locator('.fix-row-toggle').click();
+  await wait(200);
+  await panel.locator('.fix-row--open').getByRole('button', { name: 'High' }).click();
   await wait(400);
   const firstOpen = (await panel.locator('.fix-row:not(.fix-row--out) .fix-row-title').first().innerText().catch(() => '')).trim();
-  const pressed = await panel.locator('.fix-row').first().locator('.prio button[aria-pressed="true"]').innerText().catch(() => '');
+  const pressed = await panel.locator('.fix-row--open .prio button[aria-pressed="true"]').innerText().catch(() => '');
   check(fixTitles.length >= 2 && (await panel.locator('.fix-row--out').count()) === 1 && firstOpen === fixTitles[1] && pressed === 'High',
     `QA Fixes: a priority and a fix left out (${fixTitles.join(' | ')} → first ${firstOpen}, ${pressed})`);
   await share(/^Copy fixes as tickets/);
   const triaged = await lastCopied();
-  const triagedTitles = triaged.split('\n').filter((x) => x.startsWith('## [DY]'));
-  check(triagedTitles.length === fixTitles.length - 1 && /\nFix 1 of \d+ · Priority: High · /.test(triaged), `Share follows the choices: High first, the left-out fix gone (${triagedTitles.join(' | ')})`);
+  const triagedTitles = triaged.split('\n').filter((x) => x.startsWith('## [DY'));
+  check(triagedTitles.length === fixTitles.length - 1 && /^## \[DY[^\n]*\n\nPriority: High · /m.test(triaged), `Share follows the choices: High first, the left-out fix gone (${triagedTitles.join(' | ')})`);
   await shots('qa-fixes');
   // The next run is compared with this one as you browse.
   await panel.getByRole('tab', { name: 'Steps' }).click();

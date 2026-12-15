@@ -31,7 +31,7 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { Atomise, FileContext, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
+import { Atomise, FileContext, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useFixBack, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
 import { PANEL_LOGO } from './atomise.ts';
@@ -1111,6 +1111,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   const log = useMemo(() => alignNotes(file.log), [file]);
   // A report pack opens on the page it was made on.
   const [page, setPage] = useState<PageId>(() => openingPage(file));
+  const fixBack = useFixBack(page, setPage);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
@@ -1266,6 +1267,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         {page === 'home' && (
           <DashboardPage d={dash} site={site} now={now} masked={masked} onMask={setMasked} onNavigate={setPage} qa={{ done: qaRun.done, total: qaRun.total }} share={share} />
         )}
+        {fixBack.bar}
         {page === 'qa' && (
           <QaPage
             report={qaRun}
@@ -1283,6 +1285,10 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             share={qaShare}
             onOpenApi={() => setPage('api')}
             ticket={() => validationTicket(log, { version: VERSION, qa: qaRun, reports })}
+            focusFix={fixBack.focusFix}
+            edits={fixBack.edits}
+            onEdit={fixBack.onEdit}
+            onShow={fixBack.onShow}
           />
         )}
         {page === 'setup' && (current ? <SetupPage group={current} report={reports.setup} /> : empty)}
@@ -1394,6 +1400,7 @@ function TabPanel(props: TabPanelProps) {
   // The page this tab was on, or the page you were on when you first came to it.
   const [page, setPage] = useState<PageId>(props.initialPage);
   useEffect(() => props.onPage(tab.tabId, page), [page]);
+  const fixBack = useFixBack(page, setPage);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
@@ -1768,6 +1775,7 @@ function TabPanel(props: TabPanelProps) {
               <SavedData />
             </DashboardPage>
           )}
+          {fixBack.bar}
           {page === 'qa' && (
             <QaPage
               report={qaRun}
@@ -1787,6 +1795,10 @@ function TabPanel(props: TabPanelProps) {
               share={qaShare}
               onOpenApi={() => setPage('api')}
               ticket={qaTicket}
+              focusFix={fixBack.focusFix}
+              edits={fixBack.edits}
+              onEdit={fixBack.onEdit}
+              onShow={fixBack.onShow}
               tabId={qa ? tab.tabId : null}
               onDeleteRun={site ? (id) => void deleteRun(site, id).then(() => setShownRun((s) => (s === id ? null : s))) : null}
             />

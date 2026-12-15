@@ -15,7 +15,7 @@ function servedText(where: string): string {
 }
 
 /** "gtm.js from sgtm.example.com (line 1233)" → "gtm.js (from sgtm.example.com, line 1233)". */
-function writerText(where: string): string {
+export function writerText(where: string): string {
   const m = /^(\S+)(?: from (\S+))?(?: \(line (\d+)\))?$/.exec(where);
   if (!m) return where;
   const bits = [m[2] ? `from ${m[2]}` : null, m[3] ? `line ${m[3]}` : null].filter(Boolean);
@@ -46,7 +46,7 @@ export interface SnippetFacts {
   preconnectNote: string | null;
 }
 
-function snippetCode(f: SnippetFacts): Code {
+export function snippetCode(f: Pick<SnippetFacts, 'region' | 'contexts' | 'sectionId' | 'contextByManager' | 'managerName'>): Code {
   const eu = f.region !== 'US';
   const hosts = eu ? ['cdn-eu', 'st-eu', 'rcom-eu'] : ['cdn', 'st', 'rcom'];
   const home = f.contexts.find((c) => c.json?.includes('"HOMEPAGE"'))?.json ?? '{"type":"HOMEPAGE","data":[""]}';

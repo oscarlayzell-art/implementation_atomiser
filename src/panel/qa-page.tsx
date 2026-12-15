@@ -7,7 +7,9 @@
 import { useState } from 'preact/hooks';
 import { stampOf } from '../checks/notes.ts';
 import { QA_STATUS_WORDS, QA_STEPS, qaNote, type QaReport, type QaStatus, type QaStep, type QaStepId } from '../checks/qa.ts';
-import type { FixList } from '../checks/fixes.ts';
+import type { FixItem, FixList } from '../checks/fixes.ts';
+import { ticketMarkdown, type FixEdits } from '../checks/share.ts';
+import { ticketOf } from '../checks/tickets.ts';
 import type { ValidationTicket } from '../checks/validation-ticket.ts';
 import {
   PRIORITIES, PRIORITY_WORDS, questionKey, triageRows, type Comparison, type QaRun, type QaRunStep, type Triage, type TriageEntry, type TriageRow,
@@ -206,7 +208,18 @@ const RETEST_GROUPS: Array<{ state: TriageRow['retest']; title: string }> = [
 
 const PAGE_WORD: Record<string, string> = { setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls', identity: 'Identity', errors: 'Errors', recheck: 'Re-check' };
 
-function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: string, e: TriageEntry) => void) | null; triage: Triage }) {
+function FixRow(props: {
+  row: TriageRow;
+  n: number | null;
+  onTriage: ((key: string, e: TriageEntry) => void) | null;
+  triage: Triage;
+  list: FixList;
+  open: boolean;
+  onToggle: () => void;
+  edit: string | null;
+  onEdit: ((text: string | null) => void) | null;
+  onShow: (() => void) | null;
+}) {
   const { row, n, onTriage } = props;
   const mask = useMask();
   const f = row.fix;
@@ -257,35 +270,138 @@ function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: stri
       </li>
     );
   }
+  const t = f.ticket ?? ticketOf(f);
+  const edited = props.edit ?? null;
+  const written = !!t.fix?.length || !!edited;
+  const open = props.open;
+  const copyText = () => ticketMarkdown(props.list, { ...f, ...(row.priority ? { priority: row.priority } : {}) }, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, edit: edited });
   return (
-    <li class="fix-row" {...report}>
-      <div class="fix-row-head">
+    <li class={`fix-row fix-row--ticket${open ? ' fix-row--open' : ''}`} {...report}>
+      <button type="button" class="fix-row-head fix-row-toggle" aria-expanded={open} onClick={props.onToggle}>
         <span class="fix-row-n" aria-hidden="true">{n}</span>
         <span class="fix-row-body">
-          <span class="fix-row-title">{mask.text(f.business.title)}</span>
-          <span class="fix-row-meta">{meta}</span>
+          <span class="fix-row-comp">{t.component}</span>
+          <span class="fix-row-title">{mask.text(t.title)}</span>
+          <span class="fix-row-meta">
+            {row.retest === 'untested' ? 'Not re-tested yet' : f.developer.seen} · {written ? 'Includes the fix' : <span class="fix-row-nofix">No fix: add your own</span>}
+          </span>
           {row.retest === 'still' && <span class="fix-row-how fix-row-how--still">Seen again in this run.</span>}
           {row.retest === 'untested' && row.how && <span class="fix-row-how fix-row-how--untested">{mask.text(row.how)}</span>}
         </span>
-      </div>
-      {onTriage && (
-        <div class="fix-row-actions">
-          <span class="prio" role="group" aria-label={`Priority of fix ${n}`}>
-            {PRIORITIES.map((p) => (
-              <button key={p} type="button" aria-pressed={row.priority === p} onClick={() => set({ ...entry, priority: row.priority === p ? undefined : p })}>
-                {PRIORITY_WORDS[p]}
+        {row.priority && <span class={`fix-row-prio fix-row-prio--${row.priority}`}>{PRIORITY_WORDS[row.priority]}</span>}
+      </button>
+      {open && (
+        <div class="fix-open">
+          {onTriage && (
+            <div class="fix-open-prio">
+              <span class="fix-open-label">Priority</span>
+              <span class="prio" role="group" aria-label={`Priority of fix ${n}`}>
+                {PRIORITIES.map((p) => (
+                  <button key={p} type="button" aria-pressed={row.priority === p} onClick={() => set({ ...entry, priority: row.priority === p ? undefined : p })}>
+                    {PRIORITY_WORDS[p]}
+                  </button>
+                ))}
+              </span>
+            </div>
+          )}
+          <TicketPreview fix={f} edit={edited} onEdit={props.onEdit} />
+          <div class="fix-open-bar">
+            <CopyButton label="Copy ticket" title="Copy this ticket in Markdown, for Jira, GitHub or Linear" text={copyText} />
+            {props.onShow && (
+              <button type="button" class="btn btn--small" onClick={props.onShow}>
+                Show on {PAGE_WORD[f.page] ?? f.page} →
               </button>
-            ))}
-          </span>
-          <button type="button" class="btn btn--small" onClick={() => set({ ...entry, done: { t: Date.now(), by: 'manual' } })}>
-            Done
-          </button>
-          <button type="button" class="btn btn--small" onClick={() => set({ ...entry, excluded: true })}>
-            Leave out
-          </button>
+            )}
+            {onTriage && (
+              <button type="button" class="link fix-open-out" onClick={() => set({ ...entry, excluded: true })}>
+                Leave out
+              </button>
+            )}
+          </div>
         </div>
       )}
     </li>
+  );
+}
+
+/** Text with `code` spans, as the ticket writes it. */
+function Inline({ text }: { text: string }) {
+  const mask = useMask();
+  return (
+    <>
+      {text.split(/(`[^`]+`)/).map((part, i) => (part.startsWith('`') && part.endsWith('`') && part.length > 1 ? <code key={i}>{mask.text(part.slice(1, -1))}</code> : <span key={i}>{mask.text(part)}</span>))}
+    </>
+  );
+}
+
+/** The ticket as the developer gets it, with ✎ to edit its fix for this ticket only. */
+function TicketPreview(props: { fix: FixItem; edit: string | null; onEdit: ((text: string | null) => void) | null }) {
+  const t = props.fix.ticket ?? ticketOf(props.fix);
+  const [editing, setEditing] = useState(false);
+  const written = (t.fix ?? []).map((p) => p.text ?? '').filter(Boolean).join(' ');
+  const [draft, setDraft] = useState(props.edit ?? written);
+  const save = () => {
+    const v = draft.trim();
+    props.onEdit?.(v && v !== written ? v : null);
+    setEditing(false);
+  };
+  return (
+    <div class="ticket">
+      <p class="ticket-line">
+        <b>What we saw.</b> <Inline text={t.saw.join(' ')} />
+      </p>
+      {t.evidence && <pre class="ticket-code">{t.evidence.text}</pre>}
+      <p class="ticket-line">
+        <b>DY’s rule.</b> <Inline text={t.rule} />
+        {t.docs && (
+          <>
+            {' '}
+            <a href={t.docs.url} target="_blank" rel="noreferrer">
+              {t.docs.title} ↗
+            </a>
+          </>
+        )}
+      </p>
+      <div class="ticket-fix">
+        <div class="ticket-fix-head">
+          <b>Fix</b>
+          {props.onEdit && !editing && (
+            <button type="button" class="link ticket-edit" aria-label="Edit the fix in this ticket" onClick={() => { setDraft(props.edit ?? written); setEditing(true); }}>
+              ✎ Edit
+            </button>
+          )}
+        </div>
+        {editing ? (
+          <div class="ticket-editor">
+            <label class="sr-only" for="ticket-fix-text">The fix in this ticket</label>
+            <textarea id="ticket-fix-text" rows={4} value={draft} onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)} placeholder="How to fix it, in your words" />
+            <span class="ticket-note">Changes only this ticket. Nothing else is saved.</span>
+            <span class="ticket-editor-bar">
+              <button type="button" class="btn btn--small" onClick={save}>Done</button>
+              {props.edit && (
+                <button type="button" class="link" onClick={() => { props.onEdit?.(null); setEditing(false); }}>
+                  Undo my edit
+                </button>
+              )}
+            </span>
+          </div>
+        ) : props.edit ? (
+          <p class="ticket-line"><Inline text={props.edit} /> <span class="ticket-note">(your edit)</span></p>
+        ) : t.fix?.length ? (
+          t.fix.map((p, i) => (
+            <div key={i}>
+              {p.text && <p class="ticket-line"><Inline text={p.text} /></p>}
+              {p.code && <pre class="ticket-code">{p.code.text}</pre>}
+            </div>
+          ))
+        ) : (
+          <p class="ticket-line ticket-none">No fix written: the tool can see the problem but not its cause. ✎ to add one.</p>
+        )}
+      </div>
+      <p class="ticket-line">
+        <b>Done when.</b> <Inline text={t.done} />
+      </p>
+    </div>
   );
 }
 
@@ -296,15 +412,35 @@ function FixesTab(props: {
   onTriage: ((key: string, e: TriageEntry) => void) | null;
   engagement: Pick<QaStep, 'status' | 'text'> | null;
   onOpenApi?: () => void;
+  /** The row to open: the one the account manager left for another page. */
+  focus?: string | null;
+  edits: FixEdits;
+  onEdit: ((key: string, text: string | null) => void) | null;
+  onShow: ((key: string, fix: FixItem) => void) | null;
 }) {
   const { list, triage, comparison } = props;
+  const [openKey, setOpenKey] = useState<string | null>(props.focus ?? null);
   const asked = list.questions.filter((x) => triage[questionKey(x)]?.asked).length;
   const rows = triageRows(list, { triage, comparison });
   const open = rows.filter((r) => r.state === 'open');
   const out = rows.filter((r) => r.state === 'excluded');
   const done = rows.filter((r) => r.state === 'done');
   const number = new Map(open.map((r, i) => [r.key, i + 1]));
-  const row = (r: TriageRow) => <FixRow key={r.key} row={r} n={number.get(r.key) ?? null} triage={triage} onTriage={props.onTriage} />;
+  const row = (r: TriageRow) => (
+    <FixRow
+      key={r.key}
+      row={r}
+      n={number.get(r.key) ?? null}
+      triage={triage}
+      onTriage={props.onTriage}
+      list={list}
+      open={openKey === r.key}
+      onToggle={() => setOpenKey((k) => (k === r.key ? null : r.key))}
+      edit={props.edits[r.key] ?? null}
+      onEdit={props.onEdit ? (text) => props.onEdit!(r.key, text) : null}
+      onShow={props.onShow ? () => props.onShow!(r.key, r.fix) : null}
+    />
+  );
   const byPriority = PRIORITIES.map((p) => [p, open.filter((r) => r.priority === p).length] as const).filter(([, n]) => n);
   const none = open.filter((r) => !r.priority).length;
   const q = asked;
@@ -366,7 +502,7 @@ function FixesTab(props: {
     );
   return (
     <div class="fixes-tab">
-      <p class="lead">What Share sends, in the order it sends it. Set a priority, mark a fix done, or leave it out. Your choices are kept for this site and carry over to the next run.</p>
+      <p class="lead">What Share sends, in this order. Open a fix to read its ticket, set its priority or leave it out. Fixes sort High to Low once every one has a priority.</p>
       {toCheck}
       {comparison ? (
         RETEST_GROUPS.map((g) => {
@@ -522,6 +658,13 @@ export interface QaPageProps {
   tabId?: number | null;
   /** Deletes a saved run, once confirmed on its row. */
   onDeleteRun?: ((id: string) => void) | null;
+  /** The fix row to open on the Fixes tab, when the account manager comes back from another page. */
+  focusFix?: string | null;
+  /** The account manager's edits to fixes, for the tickets of this panel session only. */
+  edits?: FixEdits;
+  onEdit?: ((key: string, text: string | null) => void) | null;
+  /** Opens the page that shows what a fix saw. */
+  onShow?: ((key: string, fix: FixItem) => void) | null;
 }
 
 export function QaPage(props: QaPageProps) {
@@ -529,7 +672,7 @@ export function QaPage(props: QaPageProps) {
   const saved = q ? null : props.saved;
   const mask = useMask();
   const file = useFile();
-  const [tab, setTab] = useState<'steps' | 'fixes'>('steps');
+  const [tab, setTab] = useState<'steps' | 'fixes'>(props.focusFix ? 'fixes' : 'steps');
   // The saved test login goes into the validation ticket only, never the other outputs.
   const testLogin = useStored<TestLogin>('local', props.site ? loginKey(props.site) : null);
   const c = props.comparison;
@@ -595,7 +738,7 @@ export function QaPage(props: QaPageProps) {
         aside={
           <span class="title-aside">
             <Capsule kind={statuses.some((s) => s === 'differs' || s === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{done} of {total}</Capsule>
-            {props.share && <ShareMenu list={props.share} plainText={checklist} plainLabel="Copy the checklist as plain text" ticket={props.ticket ?? null} ticketLogin={testLogin} />}
+            {props.share && <ShareMenu list={props.share} edits={props.edits} plainText={checklist} plainLabel="Copy the checklist as plain text" ticket={props.ticket ?? null} ticketLogin={testLogin} />}
           </span>
         }
       >
@@ -659,7 +802,18 @@ export function QaPage(props: QaPageProps) {
         </div>
       )}
       {tab === 'fixes' && list ? (
-        <FixesTab list={list} triage={props.triage} comparison={c} onTriage={props.onTriage} engagement={(q ?? saved)?.steps.find((s) => s.id === 'engagement') ?? null} onOpenApi={q && !file ? props.onOpenApi : undefined} />
+        <FixesTab
+          list={list}
+          triage={props.triage}
+          comparison={c}
+          onTriage={props.onTriage}
+          engagement={(q ?? saved)?.steps.find((s) => s.id === 'engagement') ?? null}
+          onOpenApi={q && !file ? props.onOpenApi : undefined}
+          focus={props.focusFix ?? null}
+          edits={props.edits ?? {}}
+          onEdit={props.onEdit ?? null}
+          onShow={props.onShow ?? null}
+        />
       ) : (
         <ol class="qa-steps">
           {q

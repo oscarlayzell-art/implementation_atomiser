@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { FixList } from '../checks/fixes.ts';
-import { aiJson, aiMarkdown, emailHtml, emailText, reportFileName, reportHtml, ticketsMarkdown } from '../checks/share.ts';
+import { aiJson, aiMarkdown, emailHtml, emailText, reportFileName, reportHtml, ticketsMarkdown, type FixEdits } from '../checks/share.ts';
 import { validationTicketHtml, validationTicketText, type TicketOptions, type ValidationTicket } from '../checks/validation-ticket.ts';
 import { writeClipboard } from './parts.tsx';
 
@@ -71,6 +71,8 @@ export function ShareMenu(props: {
   ticket?: (() => ValidationTicket) | null;
   /** The site's saved test login: in the validation ticket only. */
   ticketLogin?: TicketOptions['login'];
+  /** The account manager's edits to fixes on QA's Fixes tab: in the tickets only. */
+  edits?: FixEdits;
 }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
@@ -101,7 +103,7 @@ export function ShareMenu(props: {
     return () => clearTimeout(t);
   }, [status]);
 
-  const o = { timeZone: tz, note };
+  const o = { timeZone: tz, note, edits: props.edits };
   const done = (ok: boolean, text: string) => {
     setStatus(ok ? text : 'Copy failed. Try again, or use Download report.');
     setOpen(false);

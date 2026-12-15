@@ -1199,3 +1199,38 @@ html.report-shooting, html.report-shooting * { cursor: progress !important; }
 .report-changed-label { font-size: 12px; color: var(--ink); }
 .report-changed-was { font-size: 10.5px; color: var(--ink-3); }
 .main.reporting > :not(.report) { display: none !important; }
+
+/* Fixes tab: a closed row is one clean block; actions live inside the opened ticket (15 Dec). */
+.fix-row-toggle { width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.fix-row-toggle:hover .fix-row-title { color: #fff; }
+.fix-row-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+.fix-row-comp { font-size: 10.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-3); }
+.fix-row-nofix { color: var(--differs); }
+.fix-row-prio { flex: none; align-self: flex-start; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); font-size: 11px; font-weight: 600; color: var(--ink-2); }
+.fix-row-prio--high { background: #2e2d52; border-color: #2e2d52; color: #d6d5ff; }
+.fix-row--open { margin: 4px -8px; padding: 12px 8px; border-radius: 12px; background: var(--surface); }
+.fix-row--open + .fix-row, .fix-row + .fix-row--open { border-top-color: transparent; }
+.fix-open { display: flex; flex-direction: column; gap: 10px; padding-left: 30px; }
+.fix-open-prio { display: flex; align-items: center; gap: 8px; }
+.fix-open-label { font-size: 11.5px; color: var(--ink-3); }
+.fix-open-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.fix-open-out { margin-left: auto; color: var(--ink-3); font-size: 12px; }
+.ticket { display: flex; flex-direction: column; gap: 8px; font-size: 12px; line-height: 1.5; color: var(--ink-2); overflow-wrap: anywhere; }
+.ticket b { color: var(--ink); font-weight: 600; }
+.ticket-line { margin: 0; }
+.ticket code { font: 11px var(--font-mono); color: var(--dpx); }
+.ticket a { color: var(--accent); text-decoration: none; }
+.ticket-code { margin: 0; padding: 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface-sunken); font: 11px/1.5 var(--font-mono); color: var(--dpx); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.ticket-fix { display: flex; flex-direction: column; gap: 6px; }
+.ticket-fix-head { display: flex; justify-content: space-between; align-items: baseline; }
+.ticket-edit { font-size: 12px; color: var(--accent); }
+.ticket-editor { display: flex; flex-direction: column; gap: 6px; }
+.ticket-editor textarea { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface-sunken); color: var(--ink); font: 12px/1.5 var(--font-sans); resize: vertical; }
+.ticket-editor-bar { display: flex; align-items: center; gap: 10px; }
+.ticket-note { font-size: 11px; color: var(--ink-3); }
+.ticket-none { color: var(--ink-3); }
+.back-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--surface-raised); }
+.back-bar-text { min-width: 0; font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check--focus { outline: 2px solid var(--differs); outline-offset: 2px; border-radius: 8px; transition: outline-color 0.4s; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.fix-open-out, .ticket-edit { text-decoration: none; }

@@ -529,3 +529,55 @@ export function useRemembered<T extends string | boolean>(key: string, initial: 
   );
   return [value, set];
 }
+
+/** Scrolls a page to a check a fix closes, the one that differs first, and marks it for a moment. */
+export function focusCheck(ids: string[]): void {
+  setTimeout(() => {
+    const els = [...document.querySelectorAll<HTMLElement>('[data-report-kind="check"]')].filter((e) => e.offsetParent !== null && ids.includes(e.dataset.reportId ?? ''));
+    const el = els.find((e) => e.dataset.reportStatus === 'differs') ?? els[0];
+    if (!el) return;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('check--focus');
+    setTimeout(() => el.classList.remove('check--focus'), 2400);
+  }, 250);
+}
+
+/** The bar on a page opened from a fix: back to that fix on Go-live QA's Fixes tab. */
+export function BackToFixes(props: { title: string; onBack: () => void }) {
+  return (
+    <div class="back-bar" role="region" aria-label="Opened from a fix">
+      <span class="back-bar-text">From the fix: {props.title}</span>
+      <button type="button" class="btn btn--small" onClick={props.onBack}>
+        ← Back to Fixes
+      </button>
+    </div>
+  );
+}
+
+/** Where a page opened from a fix goes back to, and the account manager's edits to fixes (this panel session only). */
+export function useFixBack(page: PageId, setPage: (p: PageId) => void) {
+  const [back, setBack] = useState<{ key: string; title: string; on: PageId } | null>(null);
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  // Leaving for any other page than the one the fix opened drops the way back.
+  useEffect(() => {
+    if (back && page !== 'qa' && page !== back.on) setBack(null);
+  }, [page]);
+  return {
+    focusFix: page === 'qa' ? back?.key ?? null : null,
+    bar: back && page !== 'qa' ? <BackToFixes title={back.title} onBack={() => setPage('qa')} /> : null,
+    edits,
+    onEdit: (key: string, text: string | null) =>
+      setEdits((e) => {
+        const n = { ...e };
+        if (text) n[key] = text;
+        else delete n[key];
+        return n;
+      }),
+    onShow: (key: string, fix: { page: string; checks: string[]; ticket?: { title: string }; business: { title: string } }) => {
+      const to = fix.page as PageId;
+      setBack({ key, title: fix.ticket?.title ?? fix.business.title, on: to });
+      setPage(to);
+      focusCheck(fix.checks);
+    },
+  };
+}

@@ -5,9 +5,13 @@
 // it's tested in Node.
 
 import type { Code, FixItem, FixList, FixQuestion } from './fixes.ts';
+import { ticketOf } from './tickets.ts';
+import { fixKey } from './qa-runs.ts';
 
 export interface ShareOptions {
   timeZone?: string;
+  /** The account manager's edits to fixes, by fixKey (tickets only). */
+  edits?: FixEdits;
   /** The TAM's own words for the top of the review. Left out when empty. */
   note?: string;
 }
@@ -231,32 +235,41 @@ function mdCode(c: Code): string {
   return `${fence}${c.lang}\n${c.text}\n${fence}`;
 }
 
-function footer(l: FixList, o: ShareOptions): string {
-  return `Found by the DY implementation review of ${l.host ?? 'this site'}, ${whenText(l, o.timeZone)}${l.sectionId ? ` · DY section ${l.sectionId}${l.region ? ` (${l.region})` : ''}` : ''} · ${l.tool}`;
+/** The fix as the account manager edited it on the Fixes tab, by fixKey: it changes only that ticket. */
+export type FixEdits = Record<string, string>;
+
+/** The ticket's title line, with its core component: "[DY · ITP] Set _dyid_server from the server". */
+export function ticketTitle(fix: FixItem): string {
+  const t = fix.ticket ?? ticketOf(fix);
+  return `[DY · ${t.component}] ${t.title}`;
 }
 
-/** One fix as a ticket. The first line is its title. */
-export function ticketMarkdown(l: FixList, fix: FixItem, o: ShareOptions = {}): string {
-  const i = l.fixes.indexOf(fix);
-  const d = fix.developer;
-  const out: string[] = [`## [DY] ${d.title}`, '', developerMeta(l, fix, i, o.timeZone), ''];
-  if (d.why) out.push(`**Why it matters.** ${d.why}`, '');
-  if (d.saw.length === 1) out.push(`**What we saw.** ${d.saw[0]}`, '');
-  else out.push('**What we saw**', '', ...d.saw.map((s) => `- ${s}`), '');
-  if (d.evidence) out.push(mdCode(d.evidence), '');
-  if (d.sawAfter) out.push(d.sawAfter, '');
-  out.push(`**What DY expects.** ${d.expects}${d.docs ? ` [${d.docs.title}](${d.docs.url})` : ''}`, '');
-  if (d.fix.length) {
-    out.push('**How to fix**', '');
-    for (const p of d.fix) {
+/** One fix as a ticket, in the signed-off shape: what we saw, DY's rule, the fix where written, done when. */
+export function ticketMarkdown(l: FixList, fix: FixItem, o: ShareOptions & { edit?: string | null } = {}): string {
+  const t = fix.ticket ?? ticketOf(fix);
+  const meta = [
+    fix.priority ? `Priority: ${PRIORITY_NAME[fix.priority]}` : null,
+    fix.retest === 'untested' ? null : fix.developer.seen,
+    l.host,
+    whenText(l, o.timeZone),
+    retestLine(fix, o.timeZone),
+  ].filter(Boolean).join(' · ');
+  const out: string[] = [`## ${ticketTitle(fix)}`, '', meta, '', `**What we saw.** ${t.saw.join(' ')}`, ''];
+  if (t.evidence) out.push(mdCode(t.evidence), '');
+  out.push(`**DY's rule.** ${t.rule}${t.docs ? ` [${t.docs.title}](${t.docs.url})` : ''}`, '');
+  const edit = o.edit?.trim();
+  if (edit) out.push(`**Fix.** ${edit}`, '');
+  else if (t.fix?.length) {
+    const [head, ...rest] = t.fix;
+    if (head.text) out.push(`**Fix.** ${head.text}`, '');
+    else out.push('**Fix.**', '');
+    if (head.code) out.push(mdCode(head.code), '');
+    for (const p of rest) {
       if (p.text) out.push(p.text, '');
       if (p.code) out.push(mdCode(p.code), '');
     }
   }
-  if (d.watch.length === 1) out.push(`**Watch out.** ${d.watch[0]}`, '');
-  else if (d.watch.length) out.push('**Watch out**', '', ...d.watch.map((w) => `- ${w}`), '');
-  if (d.where) out.push(`**Where to look.** ${d.where}`, '');
-  out.push('**Done when**', '', ...d.done.map((x) => `- ${x}`), '', '---', footer(l, o));
+  out.push(`**Done when.** ${t.done}`);
   return out.join('\n');
 }
 
@@ -276,7 +289,7 @@ export function ticketsMarkdown(l: FixList, o: ShareOptions = {}): string {
       : 'Nothing to fix in this check.',
     ...(l.review?.fixed.length ? ['', `${fixedHeading(l)}: ${l.review.fixed.map((f) => f.title).join('; ')}. No tickets for these.`] : []),
   ];
-  const body = l.fixes.map((f) => ticketMarkdown(l, f, o));
+  const body = l.fixes.map((f) => ticketMarkdown(l, f, { ...o, edit: o.edits?.[fixKey(f)] ?? null }));
   const qs = l.questions.length ? [`## ${l.questions.length === 1 ? 'Question' : 'Questions'} for your team`, '', ...l.questions.map(questionMarkdown)] : [];
   return [...head, '', ...body.flatMap((b) => [b, '']), ...qs].join('\n').trim() + '\n';
 }

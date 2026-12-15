@@ -9,10 +9,11 @@ import type { LogEntry, PageGroup } from '../shared/log.ts';
 import { hostText, lifeLabel } from '../shared/text.ts';
 import type { EventRow } from './events.ts';
 import {
-  GROUP_OF_PAGE, OUTCOME_OF_PAGE, WORKING, burstFix, clicksFix, clicksQuestion, cspFix, missedStepFix, noViewFix, serverCookieFix, serverQuestion, skuFix, snippetFix, summaryText, valueFix,
+  GROUP_OF_PAGE, OUTCOME_OF_PAGE, WORKING, burstFix, snippetCode, writerText, clicksFix, clicksQuestion, cspFix, missedStepFix, noViewFix, serverCookieFix, serverQuestion, skuFix, snippetFix, summaryText, valueFix,
   type ClickFacts, type CspDirective, type NoViewLoad, type ServerCookieFacts, type SnippetFacts, type ValueFacts,
 } from './fixes-catalogue.ts';
 import { CLICK_WINDOW_MS } from './api.ts';
+import { itpTicket, scriptsTicket, ticketOf, type Ticket } from './tickets.ts';
 import type { QaReport, QaStep } from './qa.ts';
 import { isApiUrl } from '../shared/api.ts';
 import { contextReport } from './context.ts';
@@ -43,6 +44,8 @@ export interface FixItem {
   /** Set by reviewOf: against the last run. */
   retest?: 'still' | 'untested' | 'new';
   page: FindingPage;
+  /** The developer ticket (tickets.ts): set by fixList once every fix is known. */
+  ticket?: Ticket;
   /** The business version's heading. */
   group: string;
   /** What fixing it gives, for the summary: "complete your basket data". */
@@ -334,6 +337,8 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   let tagManager: { name: string; container: string | null } | null = null;
   // The snippet fix moves the context too, when the tag manager that adds DY's scripts sets it.
   let snippetMovesContext = false;
+  let snippetFacts: SnippetFacts | null = null;
+  let cookieFacts: ServerCookieFacts | null = null;
 
   // ---- Fix 1: the snippet, when a script such as a tag manager added it --------------------------
   const ownDiffers = setups.filter((s) => s.report.checks.some((c) => c.id === 'setup.own-code' && c.status === 'differs'));
@@ -376,6 +381,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     };
     for (const o of differs) if (o.page === 'setup' && (o.check.id === 'setup.own-code' || o.check.id === 'setup.plain')) absorbed.add(o);
     snippetMovesContext = contextByManager;
+    snippetFacts = facts;
     const checks = ['setup.own-code', ...(has('setup.plain') ? ['setup.plain'] : [])];
     fixes.push({ ...snippetFix(facts, checks), page: 'setup' });
   }
@@ -473,6 +479,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
       scope: has('identity.scope'),
       consent: has('identity.opt-out'),
     };
+    cookieFacts = facts;
     const checks = ['identity.server', ...(facts.scope ? ['identity.scope'] : []), ...(facts.consent ? ['identity.opt-out'] : [])];
     fixes.push({ ...serverCookieFix(facts, checks), page: 'identity' });
     for (const o of differs) if (o.page === 'identity' && checks.includes(o.check.id)) absorbed.add(o);
@@ -627,6 +634,44 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
       fixes.push({ ...genericFix(page, [{ page, check: c, path }], withScripts.length || groups.length), ...(path ? { paths: [path] } : {}) });
     }
   }
+
+  // ---- One cause, one ticket: every Scripts finding is one fix, and every _dyid_server one ----------
+  const detailOf = (id: string): string => differs.find((o) => o.check.id === id)?.check.detail ?? fixes.find((f) => f.id === id)?.developer.saw[0] ?? '';
+  const mergeGroup = (inGroup: (f: FixItem) => boolean, leadId: string, groupId: string, ticket: (lead: FixItem | null, members: FixItem[]) => Ticket) => {
+    const members = fixes.filter(inGroup);
+    if (!members.length) return;
+    const lead = members.find((f) => f.id === leadId) ?? null;
+    const first = lead ?? members[0];
+    const merged: FixItem = {
+      ...first,
+      id: lead ? leadId : members.length > 1 ? groupId : first.id,
+      ...(lead || members.length > 1 ? { checkLabel: undefined } : {}),
+      checks: [...new Set(members.flatMap((f) => (f.checkLabel || f === lead ? f.checks : [f.id, ...f.checks])))],
+      ...(members.some((f) => f.paths) ? { paths: [...new Set(members.flatMap((f) => f.paths ?? []))] } : {}),
+      ticket: ticket(lead, members),
+    };
+    if (!lead && members.length === 1) merged.checkLabel = first.checkLabel;
+    if (!merged.checkLabel) delete merged.checkLabel;
+    const at = fixes.indexOf(first);
+    for (const f of members) fixes.splice(fixes.indexOf(f), 1);
+    fixes.splice(Math.min(at, fixes.length), 0, merged);
+  };
+  const setupIds = (members: FixItem[]) => Object.fromEntries(members.flatMap((f) => (f.id.startsWith('setup.') ? [[f.id, detailOf(f.id)]] : [])));
+  mergeGroup((f) => f.id === 'snippet' || f.id.startsWith('setup.'), 'snippet', 'scripts', (lead, members) => scriptsTicket({
+    snippet: lead,
+    adder: snippetFacts ? (snippetFacts.managerName === 'another script' ? snippetFacts.where?.split(' ')[0] ?? null : `${snippetFacts.managerName}${snippetFacts.container ? ` (${snippetFacts.container})` : ''}`) : null,
+    code: snippetCode(snippetFacts ?? { region, sectionId, contexts: [], contextByManager: false, managerName: '' }),
+    details: setupIds(members),
+  }));
+  const cookieHost = (cookieFacts?.host || r.identity.dyidServer?.domain?.replace(/^\./, '') || host || 'example.com');
+  mergeGroup((f) => f.id === 'dyid-server' || (f.id.startsWith('identity.') && f.page === 'identity'), 'dyid-server', 'itp', (lead, members) => itpTicket({
+    root: cookieFacts?.root ?? siteOf(cookieHost),
+    writer: cookieFacts?.writer ? writerText(cookieFacts.writer) : null,
+    container: cookieFacts?.container ?? null,
+    hostOnly: cookieFacts?.hostOnly ?? (!!r.identity.dyidServer && !r.identity.dyidServer.domain.startsWith('.')),
+    details: { ...(lead ? Object.fromEntries(lead.checks.map((id) => [id, detailOf(id)])) : {}), ...Object.fromEntries(members.filter((f) => f !== lead).map((f) => [f.id, detailOf(f.id)])) },
+  }));
+  for (const f of fixes) if (!f.ticket) f.ticket = ticketOf(f);
 
   fixes.sort((a, b) => PAGE_ORDER.indexOf(a.page) - PAGE_ORDER.indexOf(b.page));
   // Where each fix was seen, for a re-test.

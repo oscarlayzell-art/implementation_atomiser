@@ -310,7 +310,9 @@ export function reviewOf(list: FixList, o: { triage: Triage; comparison?: Compar
     if (i.state !== 'fixed' || triage[i.key]?.excluded || fixed.some((x) => x.key === i.key)) continue;
     fixed.push({ key: i.key, title: i.fix.business.fixed ?? i.fix.business.title, how: i.how, at: triage[i.key]?.done?.t ?? null, by: 'retest' });
   }
-  const fixes = kept.map((f, i) => ({ f, i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i).map((x) => x.f);
+  // High to low only once every fix has a priority: the order holds still while the account manager assigns.
+  const ranked = kept.length > 0 && kept.every((f) => f.priority);
+  const fixes = kept.map((f, i) => ({ f, i })).sort((a, b) => (ranked ? rank(a.f) - rank(b.f) : 0) || a.i - b.i).map((x) => x.f);
   const outcomes = [...new Set(fixes.map((f) => f.outcome).filter((x): x is string => !!x))];
   // Questions go to the site's team only once the account manager has confirmed them.
   const questions = list.questions.filter((q) => triage[questionKey(q)]?.asked);
@@ -362,6 +364,9 @@ export function triageRows(list: FixList, o: { triage: Triage; comparison?: Comp
     };
   });
   const order = (r: TriageRow) => (r.state === 'open' ? 0 : r.state === 'excluded' ? 1 : 2);
-  const prank = (r: TriageRow) => (r.priority ? RANK[r.priority] : 3);
+  // High to low only once every open fix has a priority, so rows don't move while they're assigned.
+  const open = rows.filter((r) => r.state === 'open');
+  const ranked = open.length > 0 && open.every((r) => r.priority);
+  const prank = (r: TriageRow) => (ranked && r.priority ? RANK[r.priority] : 3);
   return rows.sort((a, b) => order(a) - order(b) || prank(a) - prank(b) || a.i - b.i).map(({ i: _i, ...r }) => r);
 }
