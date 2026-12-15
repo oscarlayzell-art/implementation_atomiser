@@ -1146,7 +1146,9 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   const qaSince = file.report?.qa?.since ?? file.visit?.qa?.since ?? (Number.isFinite(first) ? first : 0);
   // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
   const logMarks = useMemo(readLogMarks, [page]);
-  const qaRun = useMemo(() => qaReport(log, qaSince, skipped, logMarkOf(reports.api, logMarks)), [log, qaSince, skipped, reports, logMarks]);
+  // A file's journey is over: every wait is up, even for a click that was the last thing it logged.
+  const fileEnd = (file.summary.last ?? 0) + 60_000;
+  const qaRun = useMemo(() => qaReport(log, qaSince, skipped, logMarkOf(reports.api, logMarks), fileEnd), [log, qaSince, skipped, reports, logMarks, fileEnd]);
   // Share: the fix list, built on the click, with the account manager's choices for the site. The
   // whole file is the journey, so QA shares the same list.
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
