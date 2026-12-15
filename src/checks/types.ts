@@ -17,6 +17,10 @@ export interface Check {
   detail: string;
   /** What to do when it differs, from the check catalogue's next step. */
   fix?: string;
+  /** The value it judged, in a few characters, for Go-live QA to show beside the label: "365 days", "\"EUR\"". */
+  value?: string;
+  /** One mark per page load, for a check counted over the loads: renewed (true) or not. */
+  loads?: Array<{ t: number; url: string; ok: boolean }>;
 }
 
 export function check(id: string, label: string, status: CheckStatus, detail: string, fix?: string): Check {

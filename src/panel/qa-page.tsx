@@ -4,19 +4,19 @@
 // sends, with the account manager's priority, done and leave-out choices. From src/checks/qa.ts
 // and src/checks/qa-runs.ts.
 
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { stampOf } from '../checks/notes.ts';
 import { QA_STATUS_WORDS, QA_STEPS, qaNote, type QaReport, type QaStatus, type QaStep, type QaStepId } from '../checks/qa.ts';
 import type { FixItem, FixList } from '../checks/fixes.ts';
 import { ticketMarkdown, type FixEdits } from '../checks/share.ts';
-import { ticketOf } from '../checks/tickets.ts';
+import { componentOf, ticketOf } from '../checks/tickets.ts';
 import type { ValidationTicket } from '../checks/validation-ticket.ts';
 import {
   PRIORITIES, PRIORITY_WORDS, questionKey, triageRows, type Comparison, type QaRun, type QaRunStep, type Triage, type TriageEntry, type TriageRow,
 } from '../checks/qa-runs.ts';
 import { loginKey, type TestLogin } from '../shared/recheck.ts';
 import type { LoginResult, ToBridge } from '../shared/messages.ts';
-import { Capsule, CheckRow, CopyButton, PageHeader, ReplayIcon, reportAttrs, ShareContext, StatusIcon, useFile, useMask, useStored } from './parts.tsx';
+import { Capsule, CheckRow, CopyButton, PageHeader, ReplayIcon, reportAttrs, ShareContext, StatusIcon, useFile, useMask, useStored, type PageId } from './parts.tsx';
 import { stepTitle, type PlanStep } from '../checks/recording.ts';
 import { pathText, type StepKind } from '../shared/recheck.ts';
 import type { RunControl } from '../shared/messages.ts';
@@ -128,11 +128,113 @@ function QaLogin({ site, tabId }: { site: string; tabId: number | null }) {
   );
 }
 
-function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaStatus; onSkip: ((skip: boolean) => void) | null; site?: string | null; tabId?: number | null; waiting?: boolean }) {
-  const [open, setOpen] = useState(s.status === 'differs' || s.status === 'missed');
+/**
+ * Which steps the TAM left open, by run and step. No step opens by itself (Oscar, 15 Dec): each
+ * stays as it was left, across tabs and panel reopenings, until Chrome closes.
+ */
+const OPEN_KEY = 'qaOpenSteps';
+const openSteps = new Map<string, boolean>();
+let openRead: Promise<void> | null = null;
+function readOpen(): Promise<void> {
+  openRead ??= (async () => {
+    try {
+      const r = await chrome.storage.session.get(OPEN_KEY);
+      for (const [k, v] of Object.entries((r[OPEN_KEY] ?? {}) as Record<string, boolean>)) if (!openSteps.has(k)) openSteps.set(k, !!v);
+    } catch {
+      // Kept for this panel only.
+    }
+  })();
+  return openRead;
+}
+function keepOpen(key: string, open: boolean): void {
+  openSteps.delete(key);
+  openSteps.set(key, open);
+  // The latest 300 are plenty: 9 steps a run.
+  const kept = Object.fromEntries([...openSteps].slice(-300));
+  try {
+    void chrome.storage.session.set({ [OPEN_KEY]: kept }).catch(() => undefined);
+  } catch {
+    // Kept for this panel only.
+  }
+}
+
+/** The tab where a check can be validated: where its evidence is. */
+function tabOf(id: string): PageId | null {
+  if (id.startsWith('identity.') || id.startsWith('consent.') || id === 'api.first-cookies') return 'identity';
+  if (id.startsWith('context.') || id === 'skus-as-numbers') return 'context';
+  if (id.startsWith('event.') || id.startsWith('events.')) return 'events';
+  if (id.startsWith('api.')) return 'api';
+  if (id.startsWith('setup.')) return 'setup';
+  if (id.startsWith('errors.')) return 'errors';
+  return null;
+}
+
+/** What a passed test judged, short enough to sit beside its name: "365 days", "Match". */
+function valueOf(c: QaStep['checks'][number]): string | null {
+  if (c.value) return c.value;
+  const d = c.detail.replace(/\.$/, '');
+  return c.status === 'ok' && d.length <= 24 ? d : null;
+}
+
+/** "6 of 7 tests pass", with those it couldn't judge. */
+function passText(s: QaStep): string {
+  const ok = s.checks.filter((c) => c.status === 'ok').length;
+  const judged = s.checks.filter((c) => c.status === 'ok' || c.status === 'differs').length;
+  const open = s.checks.length - judged;
+  return `${ok} of ${judged} ${judged === 1 ? 'test passes' : 'tests pass'}${open ? `, ${open} not judged` : ''}`;
+}
+
+/** One mark per page load: renewed or not. */
+function LoadStrip({ loads }: { loads: NonNullable<QaStep['checks'][number]['loads']> }) {
+  const ok = loads.filter((l) => l.ok).length;
+  return (
+    <div class="qa-loads">
+      <div class="qa-loads-bar" role="img" aria-label={`${ok} of ${loads.length} page loads`}>
+        {loads.map((l, i) => (
+          <i key={i} class={l.ok ? 'qa-load--ok' : 'qa-load--no'} title={`${pathOf(l.url)} · ${clock(l.t)}`} />
+        ))}
+      </div>
+      <div class="qa-loads-key">
+        <span>First {clock(loads[0].t).slice(0, 5)}</span>
+        <span>Renewed on {ok} · not on {loads.length - ok}</span>
+        <span>Last {clock(loads.at(-1)!.t).slice(0, 5)}</span>
+      </div>
+    </div>
+  );
+}
+
+function Step({ s, was, onSkip, site, tabId, waiting, run, onValidate }: {
+  s: QaStep;
+  was?: QaStatus;
+  onSkip: ((skip: boolean) => void) | null;
+  site?: string | null;
+  tabId?: number | null;
+  waiting?: boolean;
+  /** The run it belongs to, for keeping it open or closed. */
+  run: string;
+  onValidate?: ((page: PageId, checks: string[]) => void) | null;
+}) {
+  const key = `${run}:${s.id}`;
+  const [open, setOpenState] = useState(() => openSteps.get(key) ?? false);
+  useEffect(() => {
+    let alive = true;
+    void readOpen().then(() => {
+      const kept = openSteps.get(key);
+      if (alive && kept !== undefined) setOpenState(kept);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [key]);
+  const setOpen = (v: boolean) => {
+    setOpenState(v);
+    keepOpen(key, v);
+  };
   const mask = useMask();
   // The test login stays in view on the Login step until the step passes.
   const login = s.id === 'login' && !!site && s.status !== 'ok' && s.status !== 'na';
+  const failed = s.status === 'differs' && s.checks.some((c) => c.status === 'differs');
+  const first = s.checks.find((c) => c.status === 'differs');
   return (
     <li class={`qa-step qa-step--${s.status}`} {...reportAttrs({ kind: 'step', id: `qa.${s.id}`, label: s.title, status: s.status, detail: s.text, load: s.page })}>
       <button type="button" class="qa-step-head" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -143,11 +245,50 @@ function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaSta
             <span class={waiting ? 'qa-step-word qa-step-word--you' : 'qa-step-word'}>{waiting ? 'Waiting for you' : stepWord(s.status, was, s.optional)}</span>
           </span>
           <span class="qa-step-text">{mask.text(s.text)}</span>
+          {failed && first && (
+            <span class="qa-step-meta">
+              <span class="qa-comp" title="The likely component">{componentOf(first.id)}</span>
+              <span>{passText(s)}</span>
+            </span>
+          )}
         </span>
+        <svg class={open ? 'qa-chev qa-chev--open' : 'qa-chev'} aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 6l6 6-6 6" />
+        </svg>
       </button>
       {login && <QaLogin site={site!} tabId={tabId ?? null} />}
       {open && (
         <div class="qa-step-detail">
+          {s.checks.length > 0 && (
+            <ul class="checks checks--bare">
+              {s.checks.map((c, i) => {
+                const to = c.status === 'differs' && onValidate ? tabOf(c.id) : null;
+                return (
+                  <CheckRow
+                    key={`${c.id}:${i}`}
+                    c={c}
+                    evidence={s.page ? { t: s.page.t, url: s.page.url, what: 'Page load' } : null}
+                    value={valueOf(c)}
+                    before={c.loads && c.loads.length > 1 && c.status === 'differs' ? <LoadStrip loads={c.loads} /> : null}
+                    extra={to ? (
+                      <button type="button" class="link qa-validate" onClick={() => onValidate!(to, [c.id])}>
+                        Validate on {PAGE_WORD[to] ?? to} →
+                      </button>
+                    ) : null}
+                  />
+                );
+              })}
+            </ul>
+          )}
+          {s.note && (
+            <p class="qa-step-note">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 11v6M12 7.5h.01" />
+              </svg>
+              <span>{mask.text(s.note)}</span>
+            </p>
+          )}
           <p class="note">
             <span class="dsi-label">Ticks when</span> {s.wants}
           </p>
@@ -155,13 +296,6 @@ function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaSta
             <p class="note dsi-mono">
               {mask.text(pathOf(s.page.url))} · {clock(s.page.t)}
             </p>
-          )}
-          {s.checks.length > 0 && (
-            <ul class="checks checks--bare">
-              {s.checks.map((c, i) => (
-                <CheckRow key={`${c.id}:${i}`} c={c} evidence={s.page ? { t: s.page.t, url: s.page.url, what: 'Page load' } : null} />
-              ))}
-            </ul>
           )}
           {s.status !== 'ok' && onSkip && (
             <button type="button" class="link" onClick={() => onSkip(!s.skipped)}>
@@ -669,6 +803,8 @@ export interface QaPageProps {
   onEdit?: ((key: string, text: string | null) => void) | null;
   /** Opens the page that shows what a fix saw. */
   onShow?: ((key: string, fix: FixItem) => void) | null;
+  /** Opens a tab to validate a failed test there, at that test. */
+  onValidate?: ((page: PageId, checks: string[]) => void) | null;
 }
 
 export function QaPage(props: QaPageProps) {
@@ -822,7 +958,7 @@ export function QaPage(props: QaPageProps) {
         <ol class="qa-steps">
           {q
             ? q.steps.map((s) => (
-                <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={replaying ? null : (skip) => props.onSkip(s.id, skip)} site={file || replaying ? null : props.site} tabId={props.tabId ?? null} waiting={replaying && rp!.pause?.reason === 'order' && s.id === 'confirmation'} />
+                <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={replaying ? null : (skip) => props.onSkip(s.id, skip)} site={file || replaying ? null : props.site} tabId={props.tabId ?? null} waiting={replaying && rp!.pause?.reason === 'order' && s.id === 'confirmation'} run={`${file ? file.name : props.site ?? ''}:${q.since}`} onValidate={replaying ? null : props.onValidate ?? null} />
               ))
             : saved!.steps.map((s) => <SavedStep key={s.id} s={s} was={c?.steps[s.id]} />)}
         </ol>

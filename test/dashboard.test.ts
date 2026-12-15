@@ -58,7 +58,7 @@ test('a product page: the first Add to Cart is shown, and a later one with anoth
   assert.equal(a.knows.status, 'differs');
   assert.match(a.knows.sub, /^Differs: Same SKU as the Add to Cart on this page\. 1 of 2 Add to Cart events sent productId SKU-2/);
   assert.deepEqual([a.tracking.answer, a.tracking.status], ['Page view and 3 events', 'differs']);
-  assert.equal(a.tracking.sub, 'Differs: Add to Cart: productId "SKU-2". The context says SKU-1');
+  assert.equal(a.tracking.sub, 'Differs: Add to Cart: productId "SKU-2". The context says "SKU-1"');
   assert.equal(d.body?.title, 'On this product page');
   assert.deepEqual(rows(d.body), [
     ['Add to Cart', 'productId SKU-1', 'ok'],

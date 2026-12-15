@@ -356,7 +356,17 @@ export function reportAttrs(t: {
 const copyable = (c: Check) => c.status === 'differs' || c.status === 'unknown';
 
 /** One check: its label with an icon; the detail, next step and Copy note open beneath. Differs opens by itself. */
-export function CheckRow({ c, label, evidence }: { c: Check; label?: ComponentChildren; evidence?: Evidence | null }) {
+export function CheckRow({ c, label, evidence, value, before, extra }: {
+  c: Check;
+  label?: ComponentChildren;
+  evidence?: Evidence | null;
+  /** Shown at the end of the label line, such as "365 days" (Go-live QA). */
+  value?: string | null;
+  /** Under the label line, above the detail. */
+  before?: ComponentChildren;
+  /** At the end of the Copy row, such as a link to validate on a tab. */
+  extra?: ComponentChildren;
+}) {
   const mask = useMask();
   const base = useContext(NoteBase);
   return (
@@ -365,7 +375,9 @@ export function CheckRow({ c, label, evidence }: { c: Check; label?: ComponentCh
         <summary>
           <StatusIcon status={c.status} />
           <span class="check-label">{label ?? c.label}</span>
+          {value && <span class="check-value">{mask.text(value)}</span>}
         </summary>
+        {before}
         <p class="check-detail">{mask.text(c.detail)}</p>
         {c.fix && (
           <p class="check-fix">
@@ -376,6 +388,7 @@ export function CheckRow({ c, label, evidence }: { c: Check; label?: ComponentCh
           <p class="check-copy">
             <CopyNote c={c} evidence={evidence} />
             <CopyTicket c={c} />
+            {extra}
           </p>
         )}
       </details>

@@ -1235,3 +1235,22 @@ html.report-shooting, html.report-shooting * { cursor: progress !important; }
 .check--focus { outline: 2px solid var(--differs); outline-offset: 2px; border-radius: 8px; transition: outline-color 0.4s; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .fix-open-out, .ticket-edit { text-decoration: none; }
+
+/* Go-live QA at a glance (0.7.35): steps open only when the TAM opens them; a failed step names its
+   likely component and how many tests pass; each test shows what it judged beside its name. */
+.qa-step-head .qa-chev { flex: none; margin-top: 4px; color: var(--ink-3); transition: transform 0.15s; }
+.qa-step-head .qa-chev--open { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .qa-step-head .qa-chev { transition: none; } }
+.qa-step-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 4px; font-size: 11.5px; font-weight: 400; color: var(--ink-3); }
+.qa-comp { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; border: 1px solid #4a3a22; background: #2a2116; color: #ffc27a; font-size: 11px; font-weight: 600; }
+.check-value { margin-left: auto; padding-left: 10px; font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
+.qa-loads { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px 20px; }
+.qa-loads-bar { display: flex; gap: 3px; }
+.qa-loads-bar i { flex: 1; height: 8px; border-radius: 2px; }
+.qa-load--ok { background: var(--ok); }
+.qa-load--no { background: var(--differs); }
+.qa-loads-key { display: flex; justify-content: space-between; gap: 8px; white-space: nowrap; font-size: 11px; color: var(--ink-3); }
+.check-copy .qa-validate { margin-left: 4px; font-size: 12px; }
+.check-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.qa-step-note { display: flex; gap: 8px; align-self: stretch; margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-sunken); border: 1px solid var(--line); font-size: 12px; line-height: 1.45; color: var(--ink-2); }
+.qa-step-note svg { flex: none; margin-top: 2px; color: var(--accent); }

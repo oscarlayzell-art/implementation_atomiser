@@ -478,8 +478,9 @@ export function eventsReport(log: LogEntry[]): EventsReport {
           const ctx = productCtxAt(moments, views, e.t);
           if (ctx && typeof p.productId === 'string') {
             const sku = ctxData(ctx)[0];
+            const raw = Array.isArray(ctx.data) ? (ctx.data as unknown[])[0] : undefined;
             if (p.productId === sku) refine(props, 'productId', "The product page's SKU", 'ok');
-            else refine(props, 'productId', `The context says ${sku ?? 'no SKU'}`, 'differs', FIX_SKU);
+            else refine(props, 'productId', `The context says ${sku === undefined ? 'no SKU' : shown(raw)}`, 'differs', FIX_SKU);
           }
           if (ev.dyType === 'add-to-cart-v1') {
             const order = eventOrder(allViews, groups, group, e, 'Add to Cart');

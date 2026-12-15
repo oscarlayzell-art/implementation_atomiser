@@ -73,3 +73,8 @@ export function sizeLabel(bytes: number): string {
 export function maskId(value: string): string {
   return value.length <= 4 ? '••••' : `${'•'.repeat(Math.min(value.length - 4, 12))}${value.slice(-4)}`;
 }
+
+/** A value as it was sent: a string in quotes ("10828800"), a number or anything else bare (75). */
+export function asSent(v: unknown): string {
+  return typeof v === 'string' ? `"${v}"` : String(v);
+}

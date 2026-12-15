@@ -31,7 +31,7 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { Atomise, FileContext, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useFixBack, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
+import { Atomise, FileContext, FileIcon, focusCheck, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useFixBack, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
 import { PANEL_LOGO } from './atomise.ts';
@@ -1289,6 +1289,10 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             edits={fixBack.edits}
             onEdit={fixBack.onEdit}
             onShow={fixBack.onShow}
+            onValidate={(to, ids) => {
+              setPage(to);
+              focusCheck(ids);
+            }}
           />
         )}
         {page === 'setup' && (current ? <SetupPage group={current} report={reports.setup} /> : empty)}
@@ -1799,6 +1803,10 @@ function TabPanel(props: TabPanelProps) {
               edits={fixBack.edits}
               onEdit={fixBack.onEdit}
               onShow={fixBack.onShow}
+            onValidate={(to, ids) => {
+              setPage(to);
+              focusCheck(ids);
+            }}
               tabId={qa ? tab.tabId : null}
               onDeleteRun={site ? (id) => void deleteRun(site, id).then(() => setShownRun((s) => (s === id ? null : s))) : null}
             />

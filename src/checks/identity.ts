@@ -575,10 +575,10 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
       const load = loads[s.load];
       const fromPage = load?.group.page && s.by.split('#')[0] === load.group.page.url.split('#')[0];
       const also = scripted.at(-1);
-      checks.push(check('identity.server', BY, 'ok', `Set-Cookie${fromPage ? '' : ` from ${pathOf(s.by)}`}${at(s.at)}${also ? `. Also written ${also.by}${at(also.at)}` : ''}`));
+      checks.push({ ...check('identity.server', BY, 'ok', `Set-Cookie${fromPage ? '' : ` from ${pathOf(s.by)}`}${at(s.at)}${also ? `. Also written ${also.by}${at(also.at)}` : ''}`), value: 'Set-Cookie' });
     } else if (scripted.length) {
       const s = scripted.at(-1)!;
-      checks.push(check('identity.server', BY, 'differs', `Written ${s.by}${at(s.at)}, not by a Set-Cookie header`, "Set it in the server's Set-Cookie header"));
+      checks.push({ ...check('identity.server', BY, 'differs', `Written ${s.by}${at(s.at)}, not by a Set-Cookie header`, "Set it in the server's Set-Cookie header"), value: 'A script' });
     } else if (sets.length && har) {
       checks.push(check('identity.server', BY, 'unknown', 'Seen in a request’s Cookie header, but no Set-Cookie for it is in this HAR. A script set it (a HAR doesn’t show those), or it was set before the HAR began.'));
     } else if (sets.length) {
@@ -656,7 +656,26 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
     // A HAR shows Set-Cookie headers but not a script writing the cookie, so only the server's
     // sets count there, and a load without one may still have been renewed by a script.
     const setOn = eligible.filter((l) => sets.some((x) => x.load === l.index && (!har || x.how === 'server')));
-    checks.push(
+    // When every renewal came from one call that isn't the page itself (such as a site's own
+    // recommendations call), say so: that call, not the page response, is what renews it.
+    const renewals = sets.filter((x) => setOn.some((l) => l.index === x.load));
+    const notPage = (x: SetEvent) => x.how === 'server' && loads[x.load]?.group.page && x.by.split('#')[0] !== loads[x.load].group.page!.url.split('#')[0];
+    const callOf = (url: string) => {
+      try {
+        const u = new URL(url);
+        return u.search.length > 1 ? u.search.slice(1) : u.pathname;
+      } catch {
+        return url;
+      }
+    };
+    const onlyCall = renewals.length && renewals.every(notPage) && new Set(renewals.map((x) => callOf(x.by))).size === 1 ? callOf(renewals[0].by) : null;
+    const missedN = eligible.length - setOn.length;
+    const onlyText = onlyCall
+      ? `. Only the site’s ${onlyCall} call set it, never a page response, so on the other ${missedN} ${missedN === 1 ? 'load' : 'loads'} its year never restarts`
+      : null;
+    const marks = eligible.map((l) => ({ t: l.group.page?.t ?? 0, url: l.group.page?.url ?? '', ok: setOn.includes(l) }));
+    const counted = (c: Check): Check => (eligible.length ? { ...c, value: `${setOn.length} of ${eligible.length}`, loads: marks } : c);
+    checks.push(counted(
       !eligible.length
         ? check('identity.every-load', EVERY, 'unknown', har ? 'No page load in this HAR sent or set an ID.' : 'No full page load seen yet')
         : har && setOn.length < eligible.length
@@ -664,9 +683,9 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
             `A Set-Cookie for it on ${setOn.length} of ${plural(eligible.length, 'load')}${renewText(eligible.filter((l) => !setOn.includes(l)), setOn.length)}. A HAR doesn’t show a script writing it, which may have renewed it on the others.`)
         : setOn.length === eligible.length
           ? check('identity.every-load', EVERY, 'ok', `${setOn.length} of ${plural(eligible.length, 'load')}`)
-          : check('identity.every-load', EVERY, 'differs', `${setOn.length} of ${plural(eligible.length, 'load')}${renewText(eligible.filter((l) => !setOn.includes(l)), setOn.length)}`,
+          : check('identity.every-load', EVERY, 'differs', `${setOn.length} of ${plural(eligible.length, 'load')}${onlyText ?? renewText(eligible.filter((l) => !setOn.includes(l)), setOn.length)}`,
             'Send it in a Set-Cookie header on every page load, from the page response or another call to the site'),
-    );
+    ));
   }
 
   // ---- Removed on opt-out ---------------------------------------------------------------------

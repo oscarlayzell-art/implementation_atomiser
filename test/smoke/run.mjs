@@ -456,7 +456,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.locator('.ev-row', { hasText: 'productId SKU-2' }).first().click();
   await wait(200);
   const differsDetail = await panel.locator('.ev-row-wrap', { hasText: 'productId SKU-2' }).first().locator('.ev-detail').innerText();
-  check(differsDetail.includes('The context says SKU-123') && differsDetail.includes('Check both SKUs in the feed'), 'Events: the differing add says why, with the next step');
+  check(differsDetail.includes('The context says "SKU-123"') && differsDetail.includes('Check both SKUs in the feed'), 'Events: the differing add says why, with the next step');
   check(/\d+ events on 2 pages since \d\d:\d\d:\d\d\./.test(text), 'Events footer counts events and pages');
   await shots('events');
   // Custom events hide with one chip; a custom event that differs stays under Differs and in the note.
@@ -843,8 +843,26 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     // The click on the tile the server's Choose picked sent no CLICK or SLOT_CLICK: the optional step was tried, so it counts.
     && stepState(steps1, 'API engagement') === 'missed',
     `QA: the steps this journey covered (${steps1.map((x) => x.join('=')).join(', ')})${stepState(steps1, 'Consent') === 'todo' ? '' : ` Consent: ${(await panel.locator('.qa-steps .qa-step', { hasText: 'Consent' }).innerText()).replace(/\s+/g, ' ').slice(0, 400)}`}`);
-  const identityStep = (await panel.locator('.qa-step', { hasText: 'Identity' }).innerText()).replace(/\s+/g, ' ');
-  check(identityStep.includes('Secure') && identityStep.includes('clear this site\u2019s cookies before Home'), `QA: Identity names what differs, and that the journey began with DY's cookies set (${identityStep.slice(0, 240)})`);
+  // 15 Dec: no step opens by itself. A failed step names its component and how many tests pass.
+  const idStep = panel.locator('.qa-step', { hasText: 'Identity' }).first();
+  const closedText = (await idStep.innerText()).replace(/\s+/g, ' ');
+  check(!(await idStep.locator('.qa-step-detail').count()) && closedText.includes('Secure') && /ITP\s*\d+ of \d+ tests pass/.test(closedText),
+    `QA: Identity starts closed, with its component and test count (${closedText.slice(0, 200)})`);
+  await idStep.locator('.qa-step-head').click();
+  await wait(150);
+  const identityStep = (await idStep.innerText()).replace(/\s+/g, ' ');
+  check(identityStep.includes('clear this site\u2019s cookies before Home') && (await idStep.locator('.qa-step-note').count()) === 1 && (await idStep.locator('.check-value').count()) > 0,
+    `QA: Identity opened shows each test's value, and the cookies-already-set note on its own line (${identityStep.slice(0, 240)})`);
+  // Left open, it is still open after another tab.
+  await openPage('Setup');
+  await openPage('QA');
+  check((await panel.locator('.qa-step', { hasText: 'Identity' }).first().locator('.qa-step-detail').count()) === 1, 'QA: a step left open is open again after another tab');
+  const validate = panel.locator('.qa-step', { hasText: 'Identity' }).first().locator('.qa-validate');
+  check((await validate.count()) > 0 && (await validate.first().innerText()).startsWith('Validate on Identity'), 'QA: a failed test offers Validate on its tab');
+  await validate.first().click();
+  await wait(400);
+  check((await panel.locator('h1', { hasText: 'Identity' }).count()) > 0, 'QA: Validate on Identity opens the Identity tab');
+  await openPage('QA');
   // The Login step keeps the site's test login in view (panel only), and fills it into the sign-in form on the page.
   const loginStep = panel.locator('.qa-step', { hasText: 'Login or signup' });
   const loginForm = (await loginStep.locator('.qa-login').innerText().catch(() => '')).replace(/\s+/g, ' ');

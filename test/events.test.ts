@@ -65,7 +65,7 @@ test('Add to Cart: the whole cart as value, numbers as text, a missing quantity 
   assert.equal(missing.status, 'differs');
 
   const variant = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, productId: 'SKU-1-RED', cart: [{ productId: 'SKU-1-RED', quantity: 2, itemPrice: 10 }] }]])), 'Add to Cart');
-  assert.equal(prop(variant, 'productId')?.check, 'The context says SKU-1');
+  assert.equal(prop(variant, 'productId')?.check, 'The context says "SKU-1"');
   assert.equal(prop(variant, 'productId')?.fix, 'Check both SKUs in the feed. Picking another variant before adding explains a difference');
 
   const numberId = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, productId: 1 }]])), 'Add to Cart');

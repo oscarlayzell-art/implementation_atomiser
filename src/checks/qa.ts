@@ -36,6 +36,8 @@ export interface QaStep {
   skipped: boolean;
   /** Counts only once it's tried: until then it's left out of "N of M". */
   optional: boolean;
+  /** Worth knowing about the run, not a finding: "The run started with DY’s cookies already set…". */
+  note?: string;
 }
 
 export interface QaReport {
@@ -201,14 +203,16 @@ function rowChecks(row: EventRow, label: string): Check[] {
 function passed(row: EventRow, label: string): Check[] {
   return row.props
     .filter((p) => p.status === 'ok' && !p.sub)
-    .map((p) => ({ id: `event.${p.key.replace(/\s+/g, '-')}`, label: `${label}: ${p.key}`, status: 'ok' as const, detail: `Sent ${p.sent}: ${p.check}` }));
+    .map((p) => ({ id: `event.${p.key.replace(/\s+/g, '-')}`, label: `${label}: ${p.key}`, status: 'ok' as const, detail: `Sent ${p.sent}: ${p.check}`, value: p.sent }));
 }
 
 /** What differs, in a line: "Add to Cart: value sent null: Missing. …", then how many more. */
 function findingText(checks: Check[]): string {
   const [first, ...rest] = checks;
   if (!first) return '';
-  const head = /^Sent /.test(first.detail) ? `${first.label} sent ${first.detail.slice(5)}` : `${first.label}: ${first.detail}`;
+  // "Add to Cart: productId sent "1082880036"; the context says "10828800"": what was sent, then what DY expected.
+  const sent = /^Sent (.*?): (.*)$/.exec(first.detail);
+  const head = sent ? `${first.label} sent ${sent[1]}; ${lowerFirst(sent[2])}` : /^Sent /.test(first.detail) ? `${first.label} sent ${first.detail.slice(5)}` : `${first.label}: ${first.detail}`;
   return `${head.replace(/\.$/, '')}${rest.length ? `. Also: ${rest.map((c) => c.label).join('; ')}` : ''}.`;
 }
 
@@ -298,6 +302,26 @@ function identityText(checks: Check[], r: Reports): string {
   return `${lead}${parts.length ? ` ${parts.join('; ')}.` : ''}${why}${unread}`;
 }
 
+/** What differs about _dyid_server, in one line: the first test that differs. The rest are in the step's tests. */
+function identityHeadline(checks: Check[], r: Reports): string {
+  const bad = differing(checks);
+  const c = bad.find((x) => x.id === 'identity.present') ?? bad[0];
+  if (!c) return identityText(checks, r);
+  const was = r.identity.before ? 'wasn’t' : 'isn’t';
+  const every = c.id === 'identity.every-load' ? /^(\d+) of (\d+)/.exec(c.detail) : null;
+  const line =
+    c.id === 'identity.present' ? `_dyid is set, but ${c.detail.replace(/\.$/, '')}.`
+    : every ? `_dyid_server ${was} renewed on ${Number(every[2]) - Number(every[1])} of ${every[2]} page loads.`
+    : c.id === 'identity.secure' ? `_dyid_server ${was} Secure.`
+    : c.id === 'identity.match' ? '_dyid_server holds a different value from _dyid.'
+    : c.id === 'identity.expiry' ? `_dyid_server expiry: ${lowerFirst(c.detail.replace(/\.$/, ''))}.`
+    : c.id === 'identity.same-site' ? '_dyid_server is SameSite=Strict, so visits from links on other sites reach the server without it.'
+    : c.id === 'identity.server' ? `_dyid_server ${lowerFirst(c.detail.replace(/\.$/, ''))}.`
+    : `${c.label}: ${c.detail.replace(/\.$/, '')}.`;
+  const why = c.id === 'identity.server' && /^Written /.test(c.detail) ? ` ${SAFARI}` : '';
+  return `${line}${why}`;
+}
+
 function identityStep(loads: Load[], r: Reports): QaStep {
   const checks = [
     ...IDENTITY_IDS.map((id) => r.identity.checks.find((c) => c.id === id)).filter((c): c is Check => !!c),
@@ -309,7 +333,11 @@ function identityStep(loads: Load[], r: Reports): QaStep {
   if (!loads.some((l) => isKnownLoad(l.group))) return step('identity', 'todo', 'Clear this site’s cookies, then open the home page.', checks);
   // After an opt-out removed it, the checks judge the cookie as it was before.
   const opted = r.identity.before ? `Before you opted out at ${new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }).format(r.identity.before.at)}: ` : '';
-  if (differing(checks).length) return step('identity', 'differs', `${opted}${identityText(checks, r)}${fresh}`, checks, pageOf(first ? loads[0].group : null));
+  if (differing(checks).length) {
+    const unread = r.identity.cookiesUnread ? 'Chrome’s reads of this site’s cookies came back empty, so this uses the changes Chrome reported.' : '';
+    const note = [returning ? 'The run started with DY’s cookies already set. To test a first visit, clear this site’s cookies before Home.' : '', unread].filter(Boolean).join(' ');
+    return { ...step('identity', 'differs', `${opted}${identityHeadline(checks, r)}`, checks, pageOf(first ? loads[0].group : null)), ...(note ? { note } : {}) };
+  }
   const ok = IDENTITY_NEEDED.every((id) => checks.find((c) => c.id === id)?.status === 'ok');
   const fullLoads = loads.filter((l) => isKnownLoad(l.group)).length;
   if (ok && fullLoads >= 2) return step('identity', 'ok', `${opted}Set by the server on every page load, Secure, matching _dyid, with ${checks.find((c) => c.id === 'identity.expiry')?.detail ?? 'about a year'} to run.${fresh}`, checks);
