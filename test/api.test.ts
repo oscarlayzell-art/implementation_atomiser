@@ -487,3 +487,19 @@ test('DY’s API logs link goes to the section’s data centre', () => {
   assert.equal(apiLogsUrl('9876543'), 'https://adm.dynamicyield.eu/r?redirectToSectionId=9876543#/r/api/logs');
   assert.equal(apiLogsUrl('8765432'), 'https://adm.dynamicyield.com/r?redirectToSectionId=8765432#/r/api/logs');
 });
+
+test('QA’s API engagement step: a click marked on the API page settles it at once, in one line', async () => {
+  const { qaReport } = await import('../src/checks/qa.ts');
+  const dec = decisionIdFor([2000001]);
+  const slots = ['SKU-1', 'SKU-2'].map((sku, i) => slotIdFor(sku, dec, i + 1));
+  const page = idsNote(at(900), slots, '#recs … div.tile');
+  const t = at(3000);
+  const log = visit([page, userClick(t, 'KI', { hashes: [hash53(slots[1])], decisions: [decisionHash(dec)], count: 1, where: '#recs-2' })]);
+  const eng = (mark?: 'found' | 'missing', clock = 0) => qaReport(log, at(0), [], () => mark, clock).steps.find((s) => s.id === 'engagement')!;
+  // The click is the last thing logged: unmarked, it waits; marked, it counts straight away.
+  assert.equal(eng().status, 'todo');
+  assert.deepEqual([eng('found').status, eng('found').text, eng('found').word, eng('found').goTo], ['ok', 'Your click found in DY’s API logs.', 'All found', undefined]);
+  assert.deepEqual([eng('missing').status, eng('missing').text, eng('missing').word, eng('missing').goTo], ['differs', 'Your click isn’t in DY’s API logs.', '1 missing', 'api']);
+  // The panel's clock ends the 10 s wait even when nothing else is logged.
+  assert.deepEqual([eng(undefined, t + 10_500).status, eng(undefined, t + 10_500).text, eng(undefined, t + 10_500).word], ['missed', '1 click to check in DY’s API logs.', '1 to check']);
+});

@@ -933,7 +933,12 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await wait(300);
   const steps2 = await qaSteps();
   const engagementStep = (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  check(/^No CLICK or SLOT_CLICK left the browser within 10 s of your click on .+ check DY’s API logs for this visitor’s dyid, then mark it on the API page\.$/.test(engagementStep), `QA: the optional engagement step says what to check (${engagementStep})`);
+  const engWord = await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-word').innerText().catch(() => '');
+  check(/^1 click to check in DY’s API logs\.$/.test(engagementStep) && engWord === '1 to check', `QA: the optional engagement step says what to check, in one line (${engWord}: ${engagementStep})`);
+  await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-go').click();
+  await wait(200);
+  check((await panel.locator('.api-card[aria-label="Your click on content Choose picked"]').count()) > 0 || (await panel.locator('.api-line', { hasText: 'not reported' }).count()) > 0, 'QA: Check on API calls opens the API page');
+  await openPage('QA');
   check(stepState(steps2, 'Login or signup') === 'na' && (await qaMark()) === '3/8' && (await panel.locator('.page-header .capsule').first().innerText().catch(() => '')).includes('3 of 8'),
     `QA: a skipped step leaves the count (${await qaMark()})`);
   // The click marked on the API page: found in DY's API logs ticks the step, not there makes it differ.
@@ -952,10 +957,10 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     return [stepState(await qaSteps(), 'API engagement'), (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' '), await qaMark()];
   };
   const [foundState, foundText, foundMark] = await markClick('.api-mark-found');
-  check(foundState === 'ok' && /^(Your click on .+ reached DY from outside the browser: you found it|1 of 2 clicks was followed by SLOT_CLICK naming it; you found the other one) in DY’s API logs\.$/.test(foundText) && foundMark === '4/8', `QA: a click found in DY's API logs ticks the engagement step (${foundState}, ${foundMark}: ${foundText})`);
+  check(foundState === 'ok' && /^(Your click found in DY’s API logs|1 of 2 clicks followed by SLOT_CLICK; 1 found in DY’s API logs)\.$/.test(foundText) && foundMark === '4/8', `QA: a click found in DY's API logs ticks the engagement step (${foundState}, ${foundMark}: ${foundText})`);
   await markClick(null);
   const [goneState, goneText] = await markClick('.api-mark-missing');
-  check(goneState === 'differs' && goneText.includes('as not in DY’s API logs: DY never heard about it'), `QA: a click not in DY's API logs makes the step differ (${goneState}: ${goneText})`);
+  check(goneState === 'differs' && /^(Your click isn’t|1 of 2 clicks isn’t) in DY’s API logs\.$/.test(goneText), `QA: a click not in DY's API logs makes the step differ (${goneState}: ${goneText})`);
   // Shared, a click not in DY's API logs is a fix of its own.
   await panel.locator('main .share-btn').first().click();
   await panel.locator('.share-menu').getByRole('menuitem', { name: /^Copy fixes as tickets/ }).click();

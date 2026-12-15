@@ -38,6 +38,10 @@ export interface QaStep {
   optional: boolean;
   /** Worth knowing about the run, not a finding: "The run started with DY’s cookies already set…". */
   note?: string;
+  /** A word of its own beside the title, in place of the status's (from 0.7.35). */
+  word?: string;
+  /** The tab where the TAM checks it (from 0.7.35): QA links there rather than showing the evidence. */
+  goTo?: 'api';
 }
 
 export interface QaReport {
@@ -425,43 +429,37 @@ function engagementStep(j: Journey, r: Reports, logMark: LogMarkOf): QaStep {
   if (!picked) return step('engagement', 'todo', 'No Choose call has picked content on this journey yet. Open a page with an API campaign, or leave this step out: it’s optional.', checks);
   const pageAt = (t: number) => pageOf(loadOf(j, t)?.group);
   if (ids?.status === 'differs') return step('engagement', 'differs', ids.detail, checks, pageAt(a.calls.find((c) => c.kind === 'engagement')?.t ?? j.now));
-  // Wait 10 s after the last click: the Engagement call often leaves from the next page.
-  const waiting = a.clicks.filter((c) => !c.reported && j.now - c.t < ATTEMPT_WAIT_MS);
-  const unreported = a.clicks.filter((c) => !c.reported && j.now - c.t >= ATTEMPT_WAIT_MS);
-  // The TAM's marks from the API page, once they've looked in DY's API logs.
+  const api = (s: QaStep, word: string, link = true): QaStep => ({ ...s, word, ...(link ? { goTo: 'api' as const } : {}) });
+  // A click the TAM marked on the API page is settled at once; any other waits 10 s, as the
+  // Engagement call often leaves from the next page.
+  const unreported = a.clicks.filter((c) => !c.reported && (!!logMark(c.t) || j.now - c.t >= ATTEMPT_WAIT_MS));
+  const waiting = a.clicks.filter((c) => !c.reported && !unreported.includes(c));
   const found = unreported.filter((c) => logMark(c.t) === 'found');
   const notThere = unreported.filter((c) => logMark(c.t) === 'missing');
   const missed = unreported.filter((c) => !logMark(c.t));
-  const name = (c: (typeof a.clicks)[number]) => (c.opened ? `the product ${c.opened}` : `“${c.text.replace(/\s+/g, ' ').trim().slice(0, 40) || c.where}”`);
-  const more = (xs: unknown[]) => (xs.length > 1 ? ` (and ${xs.length - 1} more)` : '');
+  const n = a.clicks.length;
+  const of = (k: number) => (n === 1 ? 'Your click' : `${k} of ${n} clicks`);
   if (notThere.length) {
-    const c = notThere.at(-1)!;
-    return step('engagement', 'differs', `You marked your click on ${name(c)}${more(notThere)} as not in DY’s API logs: DY never heard about it. Report each click with a CLICK or SLOT_CLICK Engagement call, from the browser or the site’s server.`, checks, pageAt(c.t));
+    const s = step('engagement', 'differs', `${of(notThere.length)} ${notThere.length === 1 ? 'isn’t' : 'aren’t'} in DY’s API logs.`, checks, pageAt(notThere.at(-1)!.t));
+    return api(s, `${notThere.length} missing`);
   }
   if (missed.length) {
-    const c = missed.at(-1)!;
-    const server = missed.some((x) => x.server);
-    return step(
-      'engagement',
-      'missed',
-      `No CLICK or SLOT_CLICK left the browser within 10 s of your click on ${name(c)}${more(missed)}. ${server ? 'A Choose on the site’s server picked it, so the server may report the click: check' : 'If the site’s server reports clicks, check'} DY’s API logs for this visitor’s dyid, then mark it on the API page.`,
-      checks,
-      pageAt(c.t),
-    );
+    const text = found.length
+      ? `${found.length} of ${n} clicks found in DY’s API logs.`
+      : `${missed.length === 1 ? '1 click' : `${missed.length} clicks`} to check in DY’s API logs.`;
+    return api(step('engagement', 'missed', text, checks, pageAt(missed.at(-1)!.t)), `${missed.length} to check`);
   }
-  if (waiting.length) return step('engagement', 'todo', `Waiting up to 10 s for the Engagement call after your click on ${name(waiting.at(-1)!)}.`, checks, pageAt(waiting.at(-1)!.t));
-  if (a.clicks.length && a.clicks.every((c) => c.reported || found.includes(c))) {
-    const types = [...new Set(a.clicks.flatMap((c) => (c.reported ? [c.reported.type] : [])))];
+  if (waiting.length) return step('engagement', 'todo', 'Waiting up to 10 s for the Engagement call after your click.', checks, pageAt(waiting.at(-1)!.t));
+  if (n && a.clicks.every((c) => c.reported || found.includes(c))) {
     const c = a.clicks.at(-1)!;
+    const types = [...new Set(a.clicks.flatMap((x) => (x.reported ? [x.reported.type] : [])))];
     const text = !found.length
-      ? `${a.clicks.length === 1 ? `Your click on ${name(c)} was` : `All ${a.clicks.length} clicks on content Choose picked were`} followed by ${types.join(' and ')} naming it.`
-      : found.length === a.clicks.length
-        ? `${a.clicks.length === 1 ? `Your click on ${name(c)}` : `All ${a.clicks.length} clicks on content Choose picked`} reached DY from outside the browser: you found ${a.clicks.length === 1 ? 'it' : 'them'} in DY’s API logs.`
-        : (() => {
-            const n = a.clicks.length - found.length;
-            return `${n} of ${a.clicks.length} clicks ${n === 1 ? 'was' : 'were'} followed by ${types.join(' and ')} naming ${n === 1 ? 'it' : 'them'}; you found the other ${found.length === 1 ? 'one' : found.length} in DY’s API logs.`;
-          })();
-    return step('engagement', 'ok', text, checks, pageAt(c.t));
+      ? `${n === 1 ? 'Your click was' : `All ${n} clicks were`} followed by ${types.join(' and ')}.`
+      : found.length === n
+        ? `${n === 1 ? 'Your click' : `All ${n} clicks`} found in DY’s API logs.`
+        : `${n - found.length} of ${n} clicks followed by ${types.join(' and ')}; ${found.length} found in DY’s API logs.`;
+    const s = step('engagement', 'ok', text, checks, pageAt(c.t));
+    return found.length ? api(s, 'All found', false) : s;
   }
   return step('engagement', 'todo', 'Click a product or banner that a Choose call picked (the API page lists them). It ticks when a CLICK or SLOT_CLICK naming it reaches DY.', checks);
 }
@@ -471,14 +469,15 @@ function engagementStep(j: Journey, r: Reports, logMark: LogMarkOf): QaStep {
 export type LogMarkOf = (t: number) => 'found' | 'missing' | undefined;
 const NO_MARKS: LogMarkOf = () => undefined;
 
-export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = [], logMark: LogMarkOf = NO_MARKS): QaReport {
+export function qaReport(log: LogEntry[], since: number, skipped: QaStepId[] = [], logMark: LogMarkOf = NO_MARKS, clock = 0): QaReport {
   const journey = log.filter((e) => e.t >= since);
   const groups = groupByPage(journey);
   // Pages Chrome rendered ahead of a click that never came weren't visited: they aren't steps.
   const loads: Load[] = groups.filter((g) => g.page && seenLoad(g)).map((group) => ({ group, ctxs: contextsOf(group) }));
   const r = reportsOf(journey);
   const notes = journey.filter((e): e is NoteEntry => e.k === 'note').sort((a, b) => a.t - b.t);
-  const j: Journey = { loads, notes, now: journey.reduce((m, e) => Math.max(m, e.t), since) };
+  // Now: the panel's clock when given (a live tab), else the newest thing the journey logged.
+  const j: Journey = { loads, notes, now: journey.reduce((m, e) => Math.max(m, e.t), Math.max(since, clock)) };
   const steps = [
     homeStep(journey, loads, r),
     categoryStep(loads),
