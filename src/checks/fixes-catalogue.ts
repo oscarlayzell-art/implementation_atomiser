@@ -486,7 +486,7 @@ export function serverQuestion(f: ServerCallFacts, checks: string[]): FixQuestio
     developer: [
       `What we saw: the pages held ${plural(f.decisions, 'Choose decision')} (${plural(f.products, 'product')}) in the answer${from} that no Choose in the browser returned.${clicks}`,
       'Please confirm: which calls run on the server (Choose, events, engagement)? Does the server report SLOT_CLICK or CLICK when a visitor clicks what it served? Does every call pass dyid, dyid_server and the session (dy) from the visitor\'s cookies?',
-      `${list(checks)} stay unknown until this is answered.`,
+      'Until this is answered, the tool can\'t judge the calls your server makes.',
     ],
     ai: `The pages held ${plural(f.decisions, 'Choose decision')} (${plural(f.products, 'product')}) in the answer${from} that no Choose in the browser returned, so a server calls DY's Choose.${clicks} If that server code is in this codebase, report what you find: whether each call passes \`dyid\`, \`dyid_server\` and the session (\`dy\`) from the visitor's cookies, and whether clicks on what it served are reported with SLOT_CLICK or CLICK. Don't change it until a human confirms.`,
     ask: 'Which DY calls does the server make? Does each pass dyid, dyid_server and dy, and are clicks on what it served reported with SLOT_CLICK or CLICK?',

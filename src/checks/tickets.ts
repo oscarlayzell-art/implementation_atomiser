@@ -108,6 +108,8 @@ function doneOf(fix: FixItem, component: Component): string {
 }
 
 /** What was seen: at most two sentences, plus the pages. Lines that only say what's already right are left out. */
+const cap = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
+
 function sawOf(fix: FixItem): string[] {
   const lines = fix.developer.saw.filter((s) => !/^Already right/.test(s) && !/^\d+ more like it/.test(s));
   const pages = lines.filter((s) => s.startsWith('Pages:'));
@@ -145,7 +147,15 @@ export function ticketOf(fix: FixItem): Ticket {
   return {
     component,
     title,
-    saw: sawOf(fix),
+    saw: sawOf(fix).map((line) => {
+      // An event's row reads "Add to Cart: productId: Sent "": Empty": say it as a sentence.
+      const m = ep && fix.id.startsWith('event.') ? /^(?:.*?: )?Sent (.*?): (.*)$/.exec(line) : null;
+      if (!m) return cap(line);
+      const [, sent, why] = m;
+      if (sent === '""' || sent === '') return `${ep!.event} sent an empty ${ep!.prop}.`;
+      const reason = why.replace(new RegExp(`^${sent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: `), '').replace(/\.$/, '');
+      return `${ep!.event} sent ${ep!.prop} ${sent}: ${reason}.`;
+    }),
     evidence: d.evidence,
     rule: firstSentence(rule),
     docs,
@@ -235,7 +245,7 @@ export function itpTicket(f: ItpFacts): Ticket {
   return {
     component: 'ITP',
     title,
-    saw: saw.slice(0, 3),
+    saw: saw.slice(0, 3).map(cap),
     evidence: null,
     rule: "The site's server sets _dyid_server in a Set-Cookie header on every page response: a copy of _dyid, one year, root domain, after consent where Active Cookie Consent is on.",
     docs: COOKIE_DOCS,
