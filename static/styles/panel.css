@@ -888,6 +888,7 @@ a.fact-link:hover { border-color: var(--accent); }
 .api-page-path { margin-top: -4px; padding: 0 2px; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .api-where { display: block; margin-top: 2px; font-size: 11px; color: var(--ink-3); overflow-wrap: anywhere; }
 .api-where--name { font-size: 12px; }
+.qa-step-go { display: block; margin: -2px 0 0 34px; padding: 0 0 10px; font-size: 13px; }
 .api-page-head { flex-wrap: wrap; row-gap: 2px; }
 .api-page-head .api-load-meta { white-space: normal; overflow-wrap: anywhere; }
 .api-page-head .api-load-meta { flex: 0 1 auto; }

@@ -42,6 +42,7 @@ import { clearPageStorage, clearSite, siteOrigins, storeOfTab } from './reset.ts
 import { checksOf, readPack } from '../checks/report-pack.ts';
 import { isZip, unzip } from '../shared/zip.ts';
 import { changedChecks, mainClass, nowStatus, pageLabelOf, ReportBanner, ReportLayer, useReportedMark, useReportFlow, WrongIcon, type ReportContext } from './report.tsx';
+import { CLICK_WINDOW_MS } from '../checks/api.ts';
 import { SetupPage } from './setup-page.tsx';
 import { keepTabs, READY_WAIT_MS, shownTab } from './tabs.ts';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
@@ -1454,6 +1455,10 @@ function TabPanel(props: TabPanelProps) {
   // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
   const logMarks = useMemo(readLogMarks, [page]);
   const logMark = useMemo(() => logMarkOf(reports.api, logMarks), [reports, logMarks]);
+  // QA's API engagement step waits 10 s after a click for its Engagement call: wake when that's up,
+  // so a quiet page doesn't leave the step waiting until something else is logged.
+  const lastClick = reports.api.clicks.at(-1)?.t ?? 0;
+  const clickWake = useWakeAt(lastClick ? lastClick + CLICK_WINDOW_MS + 50 : 0);
   // A replay of a saved run on this site, going on in a window of its own: QA shows its tab's journey.
   const replay = useReplay(site, live);
   const replaying = !!replay && replay.phase !== 'done';
@@ -1461,8 +1466,8 @@ function TabPanel(props: TabPanelProps) {
   const replayLog = useMemo(() => (replaying ? alignNotes(replayRaw).filter((e) => e.t >= replay!.started) : null), [replaying, replayRaw, replay?.started]);
   const qaRun = useMemo(() => {
     if (replaying && replayLog) return qaReport(replayLog, replay!.started, replay!.skipped, logMark);
-    return qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMark) : null;
-  }, [log, qa, logMark, replaying, replayLog, replay?.started, replay?.skipped]);
+    return qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMark, clickWake) : null;
+  }, [log, qa, logMark, replaying, replayLog, replay?.started, replay?.skipped, clickWake]);
   // Runs kept for this site, and the account manager's choices on its fixes (src/checks/qa-runs.ts).
   const qaRuns = useStored<QaRun[]>('local', site ? qaRunsKey(site) : null) ?? NO_RUNS;
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;

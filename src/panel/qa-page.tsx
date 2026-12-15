@@ -128,7 +128,7 @@ function QaLogin({ site, tabId }: { site: string; tabId: number | null }) {
   );
 }
 
-function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaStatus; onSkip: ((skip: boolean) => void) | null; site?: string | null; tabId?: number | null; waiting?: boolean }) {
+function Step({ s, was, onSkip, site, tabId, waiting, onOpenApi }: { s: QaStep; was?: QaStatus; onSkip: ((skip: boolean) => void) | null; site?: string | null; tabId?: number | null; waiting?: boolean; onOpenApi?: () => void }) {
   const [open, setOpen] = useState(s.status === 'differs' || s.status === 'missed');
   const mask = useMask();
   // The test login stays in view on the Login step until the step passes.
@@ -140,11 +140,16 @@ function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaSta
         <span class="qa-step-body">
           <span class="qa-step-title">
             {s.title}
-            <span class={waiting ? 'qa-step-word qa-step-word--you' : 'qa-step-word'}>{waiting ? 'Waiting for you' : stepWord(s.status, was, s.optional)}</span>
+            <span class={waiting ? 'qa-step-word qa-step-word--you' : 'qa-step-word'}>{waiting ? 'Waiting for you' : (s.word ?? stepWord(s.status, was, s.optional))}</span>
           </span>
           <span class="qa-step-text">{mask.text(s.text)}</span>
         </span>
       </button>
+      {s.goTo === 'api' && onOpenApi && (
+        <button type="button" class="link qa-step-go" onClick={onOpenApi}>
+          Check on API calls ›
+        </button>
+      )}
       {login && <QaLogin site={site!} tabId={tabId ?? null} />}
       {open && (
         <div class="qa-step-detail">
@@ -822,7 +827,7 @@ export function QaPage(props: QaPageProps) {
         <ol class="qa-steps">
           {q
             ? q.steps.map((s) => (
-                <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={replaying ? null : (skip) => props.onSkip(s.id, skip)} site={file || replaying ? null : props.site} tabId={props.tabId ?? null} waiting={replaying && rp!.pause?.reason === 'order' && s.id === 'confirmation'} />
+                <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={replaying ? null : (skip) => props.onSkip(s.id, skip)} site={file || replaying ? null : props.site} tabId={props.tabId ?? null} waiting={replaying && rp!.pause?.reason === 'order' && s.id === 'confirmation'} onOpenApi={props.onOpenApi} />
               ))
             : saved!.steps.map((s) => <SavedStep key={s.id} s={s} was={c?.steps[s.id]} />)}
         </ol>
