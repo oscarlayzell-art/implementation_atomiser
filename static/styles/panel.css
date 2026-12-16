@@ -1656,3 +1656,6 @@ html { scroll-padding-top: 52px; }
 .usage-facts { padding: 10px 12px; }
 /* Buttons inside a one-line prompt are the small size, so the line stays one line high. */
 .acct-line-row .btn { min-height: 26px; }
+
+/* A test from the test catalogue that isn't merged yet (src/checks/new-tests.ts): a circle in the status colour. */
+.status-icon--new { cursor: help; }

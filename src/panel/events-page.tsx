@@ -275,7 +275,7 @@ function Prop({ p, event, load }: { p: PropRow; event: string; load: { url: stri
       <td>
         {p.status ? (
           <span class={`inline-check inline-check--${p.status}`}>
-            <StatusIcon status={p.status} size={11} />
+            <StatusIcon status={p.status} size={11} id={r?.id} />
             <span>{p.check}</span>
           </span>
         ) : (
