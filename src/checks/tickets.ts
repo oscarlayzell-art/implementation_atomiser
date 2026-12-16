@@ -213,6 +213,22 @@ function ticketBody(fix: FixItem, component: Component, ep: { event: string; pro
   };
 }
 
+// N9 (0.7.46): _dyid stays the same and isn't deleted, unless the visitor opts out. Its own ticket,
+// not part of the _dyid_server one: a consent flip is a Consent fix, a changed _dyid is problem only.
+CHOSEN.push((f) => (f.id !== 'identity.stable' ? null : f.developer.fix.some((p) => p.text?.startsWith('Set DY.userActiveConsent once per page')) ? {
+  component: 'Consent',
+  title: 'Keep _dyid the same, and only delete it when the visitor opts out',
+  rule: 'DY deletes _dyid whenever `DY.userActiveConsent` is set to `accepted: false` when api_static.js runs.',
+  fix: [{ text: 'Set `DY.userActiveConsent` once per page, before api_static.js runs, from the consent tool’s stored choice: never false first and then true.' }],
+  done: 'In the Console, `DY.userActiveConsent` is set once per page load, before api_static.js; in Application › Cookies, _dyid keeps one value all visit.',
+  docs: CONSENT_DOCS,
+} : {
+  title: '_dyid changes or is deleted during the visit',
+  rule: 'Only DY’s script writes _dyid, and it keeps one value all visit; only an opt-out removes it.',
+  fix: null,
+  done: 'In Application › Cookies, _dyid keeps one value all visit.',
+}));
+
 // ---- One cause, one ticket: Scripts and ITP ----------------------------------------------------------
 
 export interface ScriptsFacts {
