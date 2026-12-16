@@ -42,6 +42,23 @@ export function componentOf(id: string): Component {
   return 'Events';
 }
 
+/**
+ * Ticket wording the account manager chose for a fix on the test catalogue ("Use proposed"), by fix
+ * ID. It replaces the generic title, rule, fix and check line. Each entry is its own test change.
+ */
+interface Wording { title: string; rule: string; fix: Array<{ text?: string; code?: Code }>; done: string }
+const WORDING: Record<string, Wording> = {};
+/** Wording chosen for fixes found by what they say rather than by ID. */
+const CHOSEN: Array<(fix: FixItem) => Wording | null> = [(f) => WORDING[f.id] ?? null];
+
+// N2 (0.7.44): the API's consent matches the page's.
+WORDING['api.consent'] = {
+  title: 'Send Choose the same consent as the page',
+  rule: 'Every API call sends `user.active_consent_accepted` as the same true or false as `DY.userActiveConsent.accepted`; a call without it counts as not opted in.',
+  fix: [{ text: 'Send `user.active_consent_accepted` as the same true or false as `DY.userActiveConsent.accepted`, on every call.' }],
+  done: 'In Network, filter on choose: each call’s `user.active_consent_accepted` matches `DY.userActiveConsent.accepted` in the Console.',
+};
+
 /** Fixes whose wording the tool can write exactly: DY's own snippet, header, hosts, value or line of code. */
 const WRITTEN = new Set(['snippet', 'dyid-server', 'csp', 'add-to-cart-value', 'skus-as-numbers', 'consent.accept', 'qa.product', 'qa.login', 'qa.confirmation', 'qa.home', 'qa.category', 'qa.cart', 'qa.consent']);
 
@@ -64,6 +81,14 @@ const PROBLEM: Record<string, string> = {
   'errors.console': "DY's scripts logged errors",
 };
 
+// N10 (0.7.44): a hashed email (hashedEmail, or a cuid with cuidType "he") is the SHA-256 of the email.
+CHOSEN.push((f) => (f.id.startsWith('event.') && f.developer.fix.some((p) => p.text?.startsWith('Send hashedEmail as the SHA-256')) ? {
+  title: 'Hash the email with SHA-256 before sending it',
+  rule: '`hashedEmail`, or `cuid` with `cuidType: "he"`, is the SHA-256 of the lowercased, trimmed email: 64 lowercase hex characters.',
+  fix: [{ text: 'Hash it as DY’s own example does, after trimming spaces:' }, { code: { lang: 'js', text: 'DYO.dyhash.sha256(email.toLowerCase())' } }],
+  done: 'In Network, filter on dpx: the event’s hashed email is 64 lowercase hex characters, and the Atomiser matches it to the test login.',
+} : null));
+
 /** DY's rule, for a fix made from one check. */
 const RULE: Record<string, string> = {
   'event.views': 'One page view per page load, and one per route change on a single-page site.',
@@ -78,6 +103,14 @@ const RULE: Record<string, string> = {
   'context.before': "`DY.recommendationContext` is set before DY's scripts run.",
   'context.type': 'Every page context has a type; pages with no better type use OTHER.',
   'event.currency': 'Each revenue event carries a three-letter currency code.',
+};
+
+// N4 (0.7.44): Choose sends the page's own context.
+WORDING['api.context'] = {
+  title: 'Send Choose the page’s own context',
+  rule: 'Choose’s `context.page` carries the type and data the page set in `DY.recommendationContext`.',
+  fix: [{ text: 'Send `DY.recommendationContext`’s type and data as Choose’s `context.page`, read when the call goes out (on a single-page site, after the route changes).' }],
+  done: 'In Network, filter on choose: `context.page` matches `DY.recommendationContext` in the Console.',
 };
 
 const plainStop = (t: string): string => (/[.!?:]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`);
@@ -141,6 +174,13 @@ export function ticketOf(fix: FixItem): Ticket {
     else if (ep && fix.id.startsWith('event.')) rule = `${ep.event} sends ${ep.prop} as DY's schema for the event defines it.`;
     if (!docs) docs = component === 'Page context' ? CONTEXT_DOCS : component === 'Consent' ? CONSENT_DOCS : ep?.event === 'Add to Cart' ? CART_DOCS : null;
   }
+  const chosen = CHOSEN.map((f) => f(fix)).find((w) => !!w);
+  if (chosen) return { ...ticketBody(fix, component, ep, written, title, rule, docs), title: chosen.title, rule: chosen.rule, fix: chosen.fix, done: chosen.done };
+  return ticketBody(fix, component, ep, written, title, rule, docs);
+}
+
+function ticketBody(fix: FixItem, component: Component, ep: { event: string; prop: string } | null, written: boolean, title: string, rule: string, docs: Ticket['docs']): Ticket {
+  const d = fix.developer;
   return {
     component,
     title,

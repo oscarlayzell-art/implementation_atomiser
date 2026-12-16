@@ -581,6 +581,8 @@ export function setupReport(group: PageGroup): SetupReport {
     }
   }
 
+  if (dynamic) checks.push(timingCheck(dynamic, har, timeOrigin === null ? null : rel(timeOrigin), loadNote ? rel(loadNote.t) : null));
+
   const installed: SetupReport['installed'] = !watched && !scripts.length
     ? har ? 'no' : 'unknown'
     : scripts.length === 2 && scripts.every((s) => s.loaded)
@@ -592,6 +594,43 @@ export function setupReport(group: PageGroup): SetupReport {
           : 'unknown';
 
   return { watched, installed, sectionId, region, hosts: [...hosts].filter(isDyHost).sort(), scripts, position, timeline, checks };
+}
+
+/**
+ * The limit, from navigation start, by which api_dynamic.js should have run. None is agreed yet, so
+ * the check shows the time as a fact ('na') and gives no verdict. Set a number of ms to judge it.
+ */
+export const DYNAMIC_RUN_LIMIT_MS: number | null = null;
+
+const TIMING = "DY's scripts run in time";
+
+/**
+ * How long api_dynamic.js took to run, from the moment the page began (navigation start), split into
+ * waiting before the browser asked for it, downloading it, and running it. On the shared logs nearly
+ * all the time is the wait (median download 0 ms: the file comes from the browser's cache).
+ */
+export function timingCheck(s: ScriptRow, har: boolean, navAt: number | null, loadAt: number | null, limit = DYNAMIC_RUN_LIMIT_MS): Check {
+  if (har) return check('setup.timing', TIMING, 'unknown', HAR_ONLY);
+  if (navAt === null || s.start === null || s.end === null || s.ran === null) {
+    return check('setup.timing', TIMING, 'unknown', s.ran === null && s.loaded !== false
+      ? "api_dynamic.js hasn't run yet."
+      : "The watcher didn't record when api_dynamic.js was asked for and ran.");
+  }
+  const total = Math.max(0, s.ran - navAt);
+  const wait = Math.max(0, s.start - navAt);
+  const download = Math.max(0, s.end - s.start);
+  const run = Math.max(0, s.ran - s.end);
+  const cached = s.cache !== null ? ' from the cache' : '';
+  const load = loadAt === null ? '' : s.ran <= loadAt
+    ? ` Before the page's load event (${Math.round(loadAt - navAt).toLocaleString('en-GB')} ms).`
+    : ` After the page's load event (${Math.round(loadAt - navAt).toLocaleString('en-GB')} ms).`;
+  const n = (x: number) => `${Math.round(x).toLocaleString('en-GB')} ms`;
+  const detail = `api_dynamic.js ran ${n(total)} after the page began: ${n(wait)} waiting before the browser asked for it, ${n(download)} downloading it${cached}, ${n(run)} running it.${load}`;
+  if (limit === null) return check('setup.timing', TIMING, 'na', detail);
+  return total <= limit
+    ? check('setup.timing', TIMING, 'ok', detail)
+    : check('setup.timing', TIMING, 'differs', `${detail} The limit is ${n(limit)}.`,
+      wait > download + run ? 'Move the DY snippet higher in the <head>, as plain script tags, so the browser asks for it sooner' : 'Check what slows api_dynamic.js down once requested');
 }
 
 function loadSummary(s: ScriptRow): string {
