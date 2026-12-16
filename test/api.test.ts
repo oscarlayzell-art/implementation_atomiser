@@ -556,3 +556,32 @@ test('a differing dyid still says two visitors', () => {
   const r = apiReport(visit(choose(at(600), { ids: { dyid: '999', dyid_server: DYID, session: SESSION } })));
   assert.match(find(r, 'api.ids-match')!.detail, /see two visitors\.$/);
 });
+
+test('the API’s consent matches the page’s, allowing the page to settle after the call (0.7.39)', () => {
+  const sent = ['_dyid', '_dyid_server', '_dyjsession'];
+  const page = (o: Parameters<typeof load>[0], extra: LogEntry[]) => [...load({ sent, ...o }), known(), ...extra];
+  const ids = (consent: boolean | null) => ({ dyid: DYID, dyid_server: DYID, session: SESSION, consent });
+
+  const same = find(apiReport(page({}, choose(at(600), { ids: ids(true) }))), 'api.consent');
+  assert.deepEqual([same?.status, same?.detail], ['ok', 'The call sent the consent the page settled on (accepted: true).']);
+
+  // The call goes out before the page resolves consent, and the page sets the same value 300 ms later.
+  const caught = find(apiReport(page({ consentAt: 900 }, choose(at(600), { ids: ids(true) }))), 'api.consent');
+  assert.equal(caught?.status, 'ok');
+  assert.match(caught?.detail ?? '', /It went out before the page set its consent; the page set the same value \d+ ms later\.$/);
+
+  const opposite = find(apiReport(page({ consentValue: { accepted: false } }, choose(at(600), { ids: ids(true) }))), 'api.consent');
+  assert.equal(opposite?.status, 'differs');
+  assert.match(opposite?.detail ?? '', /sent active_consent_accepted: true, but the page’s DY\.userActiveConsent was accepted: false\.$/);
+  assert.match(opposite?.fix ?? '', /^Send user\.active_consent_accepted as the same true or false/);
+
+  // Left out while the page says true: DY counts the visitor as not opted in.
+  const omitted = find(apiReport(page({}, choose(at(600), { ids: ids(null) }))), 'api.consent');
+  assert.equal(omitted?.status, 'differs');
+  assert.match(omitted?.detail ?? '', /sent no active_consent_accepted, but .* accepted: true, and DY counts a call without it as not opted in\.$/);
+
+  // A site that doesn't use Active Consent: nothing on the page, nothing sent, no verdict.
+  assert.equal(find(apiReport(page({ consentAt: null }, choose(at(600), { ids: ids(null) }))), 'api.consent'), undefined);
+  // Sent, but the page never set a value on this load.
+  assert.equal(find(apiReport(page({ consentAt: null }, choose(at(600), { ids: ids(true) }))), 'api.consent')?.status, 'unknown');
+});
