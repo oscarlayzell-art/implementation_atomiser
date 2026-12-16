@@ -14,7 +14,7 @@ import type { LogEntry } from '../shared/log.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
 import { drawAtomise, LOOP_MS, SPIN_ENTER_MS, type AtomiseKind, type LogoLook } from './atomise.ts';
 
-export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
+export type PageId = 'accounts' | 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
 
 type StorageListener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => void;
 
@@ -117,6 +117,12 @@ export function OpenIcon({ size = 18 }: { size?: number }) {
 }
 
 const ICONS: Record<PageId, preact.JSX.Element> = {
+  accounts: (
+    <>
+      <rect x="3" y="7" width="18" height="13" rx="2" />
+      <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 12h18" />
+    </>
+  ),
   home: (
     <>
       <rect x="3" y="3" width="7" height="7" rx="1.5" />

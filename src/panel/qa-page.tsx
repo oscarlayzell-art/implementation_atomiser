@@ -811,6 +811,8 @@ export interface QaPageProps {
   onShow?: ((key: string, fix: FixItem) => void) | null;
   /** Opens a tab to validate a failed test there, at that test. */
   onValidate?: ((page: PageId, checks: string[]) => void) | null;
+  /** Opened from My accounts: Steps or Fixes, each time n changes. */
+  view?: { tab: 'steps' | 'fixes'; n: number } | null;
 }
 
 export function QaPage(props: QaPageProps) {
@@ -818,7 +820,10 @@ export function QaPage(props: QaPageProps) {
   const saved = q ? null : props.saved;
   const mask = useMask();
   const file = useFile();
-  const [tab, setTab] = useState<'steps' | 'fixes'>(props.focusFix ? 'fixes' : 'steps');
+  const [tab, setTab] = useState<'steps' | 'fixes'>(props.view?.tab ?? (props.focusFix ? 'fixes' : 'steps'));
+  useEffect(() => {
+    if (props.view) setTab(props.view.tab);
+  }, [props.view?.n]);
   // The saved test login goes into the validation ticket only, never the other outputs.
   const testLogin = useStored<TestLogin>('local', props.site ? loginKey(props.site) : null);
   const c = props.comparison;
