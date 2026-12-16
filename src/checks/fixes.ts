@@ -13,6 +13,7 @@ import {
   type ClickFacts, type CspDirective, type NoViewLoad, type ServerCookieFacts, type SnippetFacts, type ValueFacts,
 } from './fixes-catalogue.ts';
 import { CLICK_WINDOW_MS } from './api.ts';
+import { cookieEvents } from './identity.ts';
 import { itpTicket, scriptsTicket, ticketOf, type Ticket } from './tickets.ts';
 import type { QaReport, QaStep } from './qa.ts';
 import { isApiUrl } from '../shared/api.ts';
@@ -665,6 +666,12 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     fixes.splice(Math.min(at, fixes.length), 0, merged);
   };
   const setupIds = (members: FixItem[]) => Object.fromEntries(members.flatMap((f) => (f.id.startsWith('setup.') ? [[f.id, detailOf(f.id)]] : [])));
+  // A script that writes _dyid writes _dyid_server too, as a rule: removing it is one fix, so its
+  // _dyid finding joins the _dyid_server ticket under its own ID (N13, 0.7.57).
+  const siteWrites = cookieEvents(r.groups).filter((x) => !x.deleted && x.how === 'script' && !x.byDy);
+  const scriptOf = (by: string) => by.replace(/,? ?\(?line \d+\)?/, '');
+  const sharedWriter = siteWrites.some((a) => a.name === '_dyid' && siteWrites.some((b) => b.name === '_dyid_server' && b.load === a.load && Math.abs(b.t - a.t) <= 1000 && scriptOf(b.by) === scriptOf(a.by)));
+  for (const f of fixes) if (sharedWriter && f.id === 'identity.stable' && f.developer.fix.some((p) => p.text?.startsWith('Remove the code that writes _dyid'))) f.id = 'identity.writer';
   mergeGroup((f) => f.id === 'snippet' || f.id.startsWith('setup.'), 'snippet', 'scripts', (lead, members) => scriptsTicket({
     snippet: lead,
     adder: snippetFacts ? (snippetFacts.managerName === 'another script' ? snippetFacts.where?.split(' ')[0] ?? null : `${snippetFacts.managerName}${snippetFacts.container ? ` (${snippetFacts.container})` : ''}`) : null,

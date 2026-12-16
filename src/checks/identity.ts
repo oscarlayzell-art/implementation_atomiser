@@ -521,6 +521,7 @@ function sessionLifeCheck(log: LogEntry[], groups: PageGroup[], events: SetEvent
  * checks still have to say how the site set it); `before` says when, for the pages to say so.
  */
 const FIX_STABLE = 'Find what deletes or rewrites _dyid. Only DY’s script writes it, and only an opt-out should remove it';
+const FIX_WRITER = 'Remove the code that writes _dyid: DY’s script writes it';
 const FIX_FLIP = 'Set DY.userActiveConsent once per page, from the consent tool’s stored choice: never false first and then true';
 
 /**
@@ -529,7 +530,7 @@ const FIX_FLIP = 'Set DY.userActiveConsent once per page, from the consent tool�
  * page turns back to true on the same load with no click in between is the page flipping consent
  * by itself, not the visitor. After a real opt-out, a new _dyid on opting back in is expected.
  */
-function stableCheck(log: LogEntry[], groups: PageGroup[], steps: ConsentStep[]): Check | null {
+function stableCheck(log: LogEntry[], groups: PageGroup[], steps: ConsentStep[], events: SetEvent[] = []): Check | null {
   const LABEL = '_dyid stays the same all visit';
   const changes = log
     .filter((e): e is Extract<LogEntry, { k: 'cookie-change' }> => e.k === 'cookie-change' && e.cookie.name === '_dyid')
@@ -567,6 +568,16 @@ function stableCheck(log: LogEntry[], groups: PageGroup[], steps: ConsentStep[])
     }
     optOuts++;
     known = null;
+  }
+  // Only DY's script writes _dyid (N13, 0.7.57): a write by the site's code or server differs even
+  // when it keeps the value, as it sets the cookie's life and can leave a stale ID behind.
+  const bySite = events.filter((x) => x.name === '_dyid' && !x.deleted && ((x.how === 'script' && !x.byDy) || x.how === 'server'));
+  if (bySite.length) {
+    const w = bySite[0];
+    const who = w.how === 'server' ? 'by the site’s server (Set-Cookie)' : w.by;
+    const life = w.lifeMs === null ? ', as a session cookie' : w.lifeMs !== undefined ? `, with a life of ${lifeLabel(w.lifeMs)}` : '';
+    return check('identity.stable', LABEL, 'differs',
+      `_dyid was written ${who} ${where(w.t)}${life}. Only DY’s script writes _dyid; the site copies it into _dyid_server, never the other way${bySite.length > 1 ? ` (${bySite.length} writes like this)` : ''}.`, FIX_WRITER);
   }
   return check('identity.stable', LABEL, 'ok', `${known ? `One value all visit (${tail(known)}), written ${writes === 1 ? 'once' : `${writes} times`}` : 'Never rewritten with another value'}${optOuts ? `; deleted only when the visitor opted out${optOuts > 1 ? ` (${optOuts} times)` : ''}` : ', never deleted'}.`);
 }
@@ -840,7 +851,7 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
   // ---- Consent --------------------------------------------------------------------------------
   const used = allSteps.length > 0;
   // _dyid through the visit: judged here first, so consent.timing doesn't repeat its finding (R13).
-  const stable = har ? null : stableCheck(log, groups, allSteps);
+  const stable = har ? null : stableCheck(log, groups, allSteps, events);
   const consentChecks: Check[] = [];
   const latest = allSteps.at(-1);
   if (har) {
