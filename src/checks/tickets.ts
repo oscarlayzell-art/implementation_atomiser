@@ -35,7 +35,6 @@ export function componentOf(id: string): Component {
   if (id === 'dyid-server' || id.startsWith('identity.') || id === 'qa.identity') return 'ITP';
   if (id.startsWith('consent.') || id === 'qa.consent') return 'Consent';
   if (id === 'csp' || id === 'errors.csp') return 'Content security';
-  if (id === 'context.sku') return 'Events';
   if (id.startsWith('errors.')) return 'Scripts';
   if (id === 'api-clicks' || id === 'api.clicks' || id === 'api.engagement-ids' || id === 'qa.engagement') return 'Engagement API';
   if (id.startsWith('api.')) return 'Choose API';
@@ -54,7 +53,6 @@ const PROBLEM: Record<string, string> = {
   'consent.timing': "DY.userActiveConsent is set after DY's scripts run",
   'consent.value': "DY.userActiveConsent doesn't match the visitor's choice",
   'context.received': 'DY received a different page context from the one the page set',
-  'context.sku': "Add to Cart's productId doesn't match the page's product",
   'context.route': "The page context doesn't change with the URL",
   'context.cart': "The cart context and DY's cart events list different products",
   'context.steady': 'The page context switches while the page loads',
@@ -74,7 +72,6 @@ const RULE: Record<string, string> = {
   'consent.timing': "`DY.userActiveConsent` is set on every page before DY's api_static.js runs.",
   'consent.value': "`DY.userActiveConsent` holds the visitor's latest choice, `{ accepted: true }` or `{ accepted: false }`.",
   'context.received': "The page view carries the context the page set, set once by the page's own code.",
-  'context.sku': "Add to Cart's productId is the SKU of the product added, exactly as in the product feed.",
   'context.route': 'On a single-page site, the page context changes with every route change.',
   'context.cart': "The CART context lists the same products as DY's cart events.",
   'context.steady': 'The page context is set once per page load, not changed while the page loads.',

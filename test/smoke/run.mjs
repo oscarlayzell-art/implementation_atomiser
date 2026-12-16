@@ -323,8 +323,9 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const answer = (q) => answers.find(([x]) => x === q) ?? [];
   check(answers.map(([q]) => q).join(' | ') === 'Is DY installed? | Does DY know this page? | Is it tracking? | Is it personalising? | Is anything broken?', `Home: the five answers, in order (${answers.map(([q]) => q).join(' | ')})`);
   check(answer('Is DY installed?')[1] === 'Both scripts loaded' && answer('Is DY installed?')[2] === 'ok', `Home: installed (${answer('Is DY installed?').join(' / ')})`);
-  check(answer('Does DY know this page?')[1] === 'PRODUCT · SKU-123' && answer('Does DY know this page?')[2] === 'differs' && answer('Does DY know this page?')[3].startsWith('Differs: Same SKU as the Add to Cart on this page.'),
-    `Home: knows the page, and the SKU-2 adds differ (${answer('Does DY know this page?').join(' / ')})`);
+  // The SKU-2 adds are judged once, under tracking (Events' productId), from 0.7.37.
+  check(answer('Does DY know this page?')[1] === 'PRODUCT · SKU-123' && answer('Does DY know this page?')[2] === 'ok',
+    `Home: knows the page; the SKU-2 adds are judged under tracking (${answer('Does DY know this page?').join(' / ')})`);
   check(answer('Is it tracking?')[1] === 'Page view and 3 events' && answer('Is it tracking?')[2] === 'differs', `Home: tracking (${answer('Is it tracking?').join(' / ')})`);
   check(/^\d+ campaigns served$/.test(answer('Is it personalising?')[1] ?? '') && answer('Is it personalising?')[2] === 'ok', `Home: personalising (${answer('Is it personalising?').join(' / ')})`);
   check(answer('Is anything broken?')[1] === '1 error from DY' && answer('Is anything broken?')[2] === 'differs' && (answer('Is anything broken?')[3] ?? '').includes("Cannot read properties of null (reading 'appendChild')"),
@@ -340,14 +341,15 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   // Alert dots on the rail for findings not yet opened, and the same count on the toolbar icon.
   const dots1 = await dots();
   const total1 = Object.values(dots1).reduce((a, b) => a + b, 0);
-  check(['Context', 'Events', 'Identity', 'Errors'].every((p) => dots1[p] > 0) && !dots1.Setup && !dots1.API, `dots on the pages with findings (${JSON.stringify(dots1)})`);
+  // The SKU-2 adds are one finding, on Events (from 0.7.37): Context has none on the shop.
+  check(['Events', 'Identity', 'Errors'].every((p) => dots1[p] > 0) && !dots1.Setup && !dots1.API && !dots1.Context, `dots on the pages with findings (${JSON.stringify(dots1)})`);
   const badge1 = await badge();
   check(badge1 === String(total1), `the toolbar icon counts the same findings (${badge1} for ${total1})`);
-  await panel.locator('.answers .answer', { hasText: 'Does DY know this page?' }).click();
+  await panel.locator('.answers .answer', { hasText: 'Is it tracking?' }).click();
   await wait(400);
-  check((await panel.locator('main h1').innerText()) === 'Context' && !(await dots()).Context, 'an answer opens its page, which clears its dot');
+  check((await panel.locator('main h1').innerText()) === 'Events' && !(await dots()).Events, `an answer opens its page, which clears its dot (${await panel.locator('main h1').innerText()})`);
   const badge2 = await badge();
-  check(badge2 === String(total1 - dots1.Context), `the toolbar count drops by the findings opened (${badge2})`);
+  check(badge2 === String(total1 - dots1.Events), `the toolbar count drops by the findings opened (${badge2})`);
   await openPage('Home');
 
   // Masking: one click hides IDs and cookie values everywhere, and is remembered.
@@ -388,7 +390,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   text = await panel.locator('main').innerText();
   check((await panel.locator('.type-capsule').innerText().catch(() => '')) === 'PRODUCT', 'Context shows the type capsule');
   const siteCard = (await panel.locator('.site-card').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  check(/^Context on this site 2 page loads/i.test(siteCard) && siteCard.includes('Set well on 1 of 2 page types') && siteCard.includes('PRODUCT: 1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123')
+  check(/^Context on this site 2 page loads/i.test(siteCard) && siteCard.includes('Set well on all 2 page types')
     && siteCard.includes('Set by an inline script, on every page load') && /Timing Before api_dynamic\.js every time, \d+ (to \d+ )?ms ahead/.test(siteCard),
     `Context: the site's summary (${siteCard.slice(0, 400)})`);
   // Any lng is fine if it matches the product feed: en and en_GB are noted, never flagged.
@@ -396,7 +398,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     && !siteCard.includes('CATEGORY:'), `Context: lng noted on the site summary, not flagged (${siteCard.slice(0, 600)})`);
   const typeTiles = (await panel.locator('.type-grid .type-tile').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
   check(typeTiles.length === 4 && /^HOMEPAGE Not seen yet$/.test(typeTiles[0]) && /^CATEGORY ×1 Clothing › Socks \d\d:\d\d:\d\d · \/category\/socks$/.test(typeTiles[1])
-    && /^PRODUCT ×1 1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123 This page · \d\d:\d\d:\d\d$/.test(typeTiles[2]) && /^CART Not seen yet$/.test(typeTiles[3]),
+    && /^PRODUCT ×1 SKU SKU-123 This page · \d\d:\d\d:\d\d$/.test(typeTiles[2]) && /^CART Not seen yet$/.test(typeTiles[3]),
     `Context: the page-type tiles, latest of each (${typeTiles.join(' | ')})`);
   check(/Set \d+ ms before api_dynamic\.js, once\. One page view\./.test(text) && !text.includes('api_dynamic.js ran'), `Context: timing in one line, the run order folded (${(/Set \d+ ms[^\n]*/.exec(text) ?? ['none'])[0]})`);
   await panel.locator('.page-checks').getByRole('button', { name: 'Timeline' }).click();
@@ -406,8 +408,8 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(text.includes('DY.recommendationContext = {') && text.includes('type: "PRODUCT"') && text.includes('by an inline script (line 3)'), 'Context shows the code as set, and who set it');
   const ctxChecks = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', '')]));
   const ctxState = (label) => ctxChecks.find(([l]) => l === label)?.[1];
-  check(ctxState('Same SKU as the Add to Cart on this page') === 'differs' && text.includes('1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123.'),
-    `Context: the SKU-2 adds differ from the product page's SKU (${ctxChecks.map((c) => c.join('=')).join(', ')})`);
+  check(ctxState('Same SKU as the Add to Cart on this page') === undefined,
+    `Context: no second SKU verdict; Events judges the adds (${ctxChecks.map((c) => c.join('=')).join(', ')})`);
   check(ctxState('DY received the context the page set') === 'ok' && /Format: type, data and lng as DY expects/.test(text), `Context format and page view as expected (${(/Format:[^\n]*/.exec(text) ?? ['none'])[0]})`);
   // An ok check keeps its detail folded: read it from the row.
   const orderDetail = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).first().locator('.check-detail').textContent();

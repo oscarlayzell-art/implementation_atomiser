@@ -262,7 +262,7 @@ export function dashboardReport(r: Reports): DashboardReport {
 
   // ---- 2. Does DY know this page? ----
   const ctxChecks = [...r.context.timing, ...r.context.format, ...r.context.signals];
-  const okSignal = r.context.signals.find((c) => c.status === 'ok' && (c.id === 'context.sku' || c.id === 'context.cart'));
+  const okSignal = r.context.signals.find((c) => c.status === 'ok' && c.id === 'context.cart');
   const before = r.context.timing.find((c) => c.id === 'context.before');
   const steady = r.context.timing.find((c) => c.id === 'context.steady');
   const knowsSub = differsText(ctxChecks)

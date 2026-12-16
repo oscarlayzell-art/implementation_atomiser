@@ -23,13 +23,12 @@ test('a journey where everything matches has no findings', () => {
   assert.deepEqual(unseenByPage(findings([]), new Set()), NONE);
 });
 
-test('an Add to Cart with another SKU is a finding on Context and on Events', () => {
+test('an Add to Cart with another SKU is one finding, on Events', () => {
   const f = findings(wrongSku());
   assert.deepEqual(f.map((x) => [x.page, x.check.label]), [
-    ['context', 'Same SKU as the Add to Cart on this page'],
     ['events', 'Add to Cart: productId'],
   ]);
-  assert.deepEqual(unseenByPage(f, new Set()), { ...NONE, context: 1, events: 1 });
+  assert.deepEqual(unseenByPage(f, new Set()), { ...NONE, events: 1 });
 });
 
 test('a finding opened once stays opened while the problem stays the same', () => {

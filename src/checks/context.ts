@@ -25,7 +25,6 @@ import {
   pageFactsOf,
   pageViews,
   PAGE_TYPES,
-  productCtxAt,
   sameCtx,
   tabViews,
   type Ctx,
@@ -36,8 +35,6 @@ import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 const FIX_SET = "Set the context once, in the page's own code, above the DY scripts";
 const FIX_FORMAT = 'Send the type in capitals and data as an array of strings, with one SKU for a product page';
-const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
-const FIX_SKU_EMPTY = 'Send the SKU of the product added as productId';
 const FIX_CART = 'Build the cart context and Sync Cart from the same cart data';
 const FIX_SPA = 'Set the context on every route change, or enable context detection rules for the section';
 const FIX_CLEARED = 'Replace the context with the next one in a single step: never leave DY.recommendationContext empty, even for a moment between routes';
@@ -497,7 +494,6 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
   const out: Check[] = [];
   const events = group.entries.filter(isDpx).map((e) => ({ e, ev: dpxEvent(e) }));
   const views = pageViews(group);
-  const types = new Set([...moments.map((m) => m.ctx.type), ...views.map((x) => x.ctx?.type)]);
 
   // Each page view should carry a context the page set: anything else came from somewhere else.
   const set = moments.filter((m) => m.source !== 'dy');
@@ -512,26 +508,8 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
       : check('context.received', RECEIVED, 'ok', `${views.length === 1 ? 'The page view' : `All ${views.length} page views`} carried the context the page set.`));
   }
 
-  if (types.has('PRODUCT')) {
-    const SKU = 'Same SKU as the Add to Cart on this page';
-    // Against the product page's own context, even where the page switched to CART as it added.
-    const adds = events
-      .filter((x) => x.ev.dyType === 'add-to-cart-v1')
-      .map((x) => ({ t: x.e.t, id: x.ev.props?.productId, ctx: productCtxAt(moments, views, x.e.t) }))
-      .filter((x) => x.ctx !== null);
-    const off = adds.filter((x) => String(x.id ?? '') !== ctxData(x.ctx)[0]);
-    const skus = [...new Set(adds.map((x) => ctxData(x.ctx)[0]))];
-    const sent = (id: unknown) => (id === undefined || id === null ? 'no productId' : id === '' ? 'an empty productId ("")' : `productId ${String(id)}`);
-    const which = off.length === adds.length ? (adds.length === 1 ? 'Add to Cart' : `All ${adds.length} Add to Cart events`) : `${off.length} of ${adds.length} Add to Cart events`;
-    out.push(when(
-      !adds.length
-        ? check('context.sku', SKU, 'unknown', 'No Add to Cart on this page yet.')
-        : off.length
-          ? check('context.sku', SKU, 'differs', `${which} sent ${list([...new Set(off.map((x) => sent(x.id)))])}, but the context said ${list([...new Set(off.map((x) => ctxData(x.ctx)[0] ?? '(none)'))])}.`, off.every((x) => x.id === undefined || x.id === null || x.id === '') ? FIX_SKU_EMPTY : FIX_SKU)
-          : check('context.sku', SKU, 'ok', `Add to Cart sent productId ${list(skus)}, the same SKU as the context${adds.length > 1 ? `, ${adds.length} times` : ''}.`),
-    // With no Add to Cart yet, the check belongs to the product page.
-    (off[0] ?? adds[0])?.t ?? moments.find((m) => m.ctx.type === 'PRODUCT')?.t ?? views.find((v) => v.ctx?.type === 'PRODUCT')?.e.t));
-  }
+  // An Add to Cart's productId against the product page's SKU is the Events page's productId check
+  // (it was judged here too until 0.7.37); the page's summary line still reads it.
 
   // DY credits an Add to Cart to the campaigns of the page context it last received.
   const added = events.filter((x) => x.ev.dyType === 'add-to-cart-v1');
@@ -799,7 +777,7 @@ function statusOf(checks: Check[]): CheckStatus {
   return 'ok';
 }
 
-function lineOf(p: Omit<ContextPage, 'line'>): string {
+function lineOf(p: Omit<ContextPage, 'line'>, sameAdd = false): string {
   if (!p.ctx) return p.dyRan ? 'DY ran, the page set nothing' : 'No context';
   const bad = p.checks.find((c) => c.status === 'differs');
   if (bad) return shortOf(bad.detail);
@@ -808,7 +786,7 @@ function lineOf(p: Omit<ContextPage, 'line'>): string {
   const data = ctxData(p.ctx);
   const has = (id: string) => p.checks.some((c) => c.id === id && c.status === 'ok');
   if (p.ctx.type === 'CATEGORY' && data.length) return data.join(' › ');
-  if (p.ctx.type === 'PRODUCT' && data.length) return has('context.sku') ? `SKU ${data[0]}, the same as the Add to Cart` : `SKU ${data[0]}`;
+  if (p.ctx.type === 'PRODUCT' && data.length) return sameAdd ? `SKU ${data[0]}, the same as the Add to Cart` : `SKU ${data[0]}`;
   if (p.ctx.type === 'CART') return !data.length ? 'An empty cart' : `${data.length} SKU${data.length === 1 ? '' : 's'}${has('context.cart') ? ", the same as DY's cart events" : ''}`;
   if (p.index > 0) return 'Changed with the URL';
   return `Set before the scripts${p.views === 1 ? ', one page view' : p.views > 1 ? `, ${p.views} page views` : ''}`;
@@ -867,7 +845,10 @@ function pagesOfLoad(group: PageGroup, moments: CtxMoment[], timing: Check[], si
       views,
       dyRan,
     };
-    return { ...p, line: lineOf(p) };
+    // The Events page judges each Add to Cart's productId: every one on this page sent the page's SKU.
+    const sku = ctx?.type === 'PRODUCT' ? ctxData(ctx)[0] : undefined;
+    const adds = sku === undefined ? [] : group.entries.filter(isDpx).filter((e) => indexAt(e.t) === index).map(dpxEvent).filter((ev) => ev.dyType === 'add-to-cart-v1');
+    return { ...p, line: lineOf(p, adds.length > 0 && adds.every((ev) => ev.props?.productId === sku)) };
   });
 }
 

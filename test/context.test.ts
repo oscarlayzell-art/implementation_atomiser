@@ -34,7 +34,6 @@ test('a context set once by the page, before the scripts, passes', () => {
   ]);
   assert.equal(find(r, 'context.before')?.detail, 'Set at +20 ms, 70 ms before api_dynamic.js ran.');
   assert.equal(find(r, 'context.received')?.status, 'ok');
-  assert.equal(find(r, 'context.sku')?.status, 'unknown', 'no Add to Cart yet');
   assert.ok([...r.timing, ...r.format, ...r.signals].every((c) => c.status === 'differs' || !c.fix), 'fixes only on differs');
   assert.deepEqual(r.timeline.map((s) => s.text), [
     'Page request starts',
@@ -141,20 +140,16 @@ test("DY's format: capitals, an array of strings, one SKU on a product page, lng
   assert.equal(f({ type: 'HOMEPAGE' }).length, 2, 'no lng check when lng is not sent');
 });
 
-test('Add to Cart is checked against the product context in force when it fired', () => {
+test('Add to Cart SKU is judged once, on Events: Context only reads it into the page line', () => {
   const url = `${SITE}/p/sku-1`;
   const same = contextReport(one({ extra: [(t0) => dpx(t0 + 5000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: 'SKU-1', quantity: 1, value: 10 }, url)] }));
-  assert.equal(find(same, 'context.sku')?.status, 'ok');
-  assert.equal(find(same, 'context.sku')?.detail, 'Add to Cart sent productId SKU-1, the same SKU as the context.');
+  assert.equal(find(same, 'context.sku'), undefined, 'no second verdict on Context');
+  assert.equal(same.pages[0].line, 'SKU SKU-1, the same as the Add to Cart');
 
   const other = contextReport(one({ extra: [(t0) => dpx(t0 + 5000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: 'SKU-1-RED', quantity: 1, value: 10 }, url)] }));
-  assert.equal(find(other, 'context.sku')?.status, 'differs');
-  assert.equal(find(other, 'context.sku')?.detail, 'Add to Cart sent productId SKU-1-RED, but the context said SKU-1.');
-  assert.equal(find(other, 'context.sku')?.fix, 'Check both SKUs in the feed. Picking another variant before adding explains a difference');
-
-  const empty = contextReport(one({ extra: [(t0) => dpx(t0 + 5000, 'Add to Cart', { dyType: 'add-to-cart-v1', productId: '', quantity: 1, value: 10 }, url)] }));
-  assert.equal(find(empty, 'context.sku')?.detail, 'Add to Cart sent an empty productId (""), but the context said SKU-1.');
-  assert.equal(find(empty, 'context.sku')?.fix, 'Send the SKU of the product added as productId');
+  assert.equal(find(other, 'context.sku'), undefined);
+  assert.equal(other.pages[0].line, 'SKU SKU-1');
+  assert.equal(other.pages[0].status, 'ok', "Context's own checks pass: the Events page owns the SKU");
 });
 
 test('a cart context found by looking is dated from the page view that carried it, and checked against the adds', () => {
@@ -169,7 +164,6 @@ test('a cart context found by looking is dated from the page view that carried i
   assert.equal(moment.source, 'seen');
   assert.equal(moment.at, 5050, 'dated from the uia that carried it first');
   assert.equal(find(r, 'context.cart')?.status, 'ok');
-  assert.equal(find(r, 'context.sku')?.status, 'ok', 'the add fired while the context was still PRODUCT');
 
   const missing = contextReport(one({
     extra: [add, (t0) => ctxSeen(t0 + 5400, { type: 'CART', data: ['SKU-9'] }, t0 + 4900, url)],
@@ -216,13 +210,11 @@ test('an Add to Cart DY gets after the next page context differs, as DY credits 
 
   // In time, just: the page had switched to CART 1 ms before, but that page view left 135 ms after.
   const near = contextReport(one({ extra: [(t0) => ctxSeen(t0 + 4999, cart, t0 + 4950, url), add, (t0) => uia(t0 + 5135, cart, url)] }));
-  assert.equal(find(near, 'context.sku')?.status, 'ok', "checked against the product page's SKU, not the CART it switched to");
   assert.equal(find(near, 'context.order')?.status, 'ok');
   assert.equal(find(near, 'context.order')?.detail, 'Add to Cart: DY got it while PRODUCT · SKU-1 was the latest page context, 135 ms before the next page view (CART · 2 SKUs). The page itself switched to CART at about the same moment.');
 
   // Late: DY got the CART page view 40 ms before the Add to Cart.
   const late = contextReport(one({ extra: [(t0) => ctxSeen(t0 + 4980, cart, t0 + 4900, url), (t0) => uia(t0 + 4960, cart, url), add] }));
-  assert.equal(find(late, 'context.sku')?.status, 'ok');
   assert.equal(find(late, 'context.order')?.status, 'differs');
   assert.equal(find(late, 'context.order')?.detail, "DY got a new page context, CART · 2 SKUs, 40 ms before this Add to Cart, so DY credits it to that context's campaigns, not to PRODUCT · SKU-1's.");
   assert.equal(find(late, 'context.order')?.fix, 'Send the event on the page where it happened, before the page sets its next context');
@@ -369,7 +361,7 @@ test('each page of a single-page load is judged on its own, with the checks abou
   assert.equal(first.line, 'Men › Jackets');
   assert.equal(first.ahead, 70);
   assert.equal(product.line, 'data holds numbers, not only strings');
-  assert.deepEqual(product.checks.map((c) => [c.id, c.status]), [['context.route', 'ok'], ['context.type', 'ok'], ['context.data', 'differs'], ['context.sku', 'unknown']]);
+  assert.deepEqual(product.checks.map((c) => [c.id, c.status]), [['context.route', 'ok'], ['context.type', 'ok'], ['context.data', 'differs']]);
   // The context didn't follow the move to /c/women: DY kept the product's.
   assert.equal(women.checks[0].id, 'context.route');
   assert.equal(women.checks[0].detail, 'The URL changed to /c/women at +9.00 s, but the context stayed PRODUCT · 123.');
