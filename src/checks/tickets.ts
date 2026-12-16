@@ -81,6 +81,14 @@ const PROBLEM: Record<string, string> = {
   'errors.console': "DY's scripts logged errors",
 };
 
+// N10 (0.7.44): a hashed email (hashedEmail, or a cuid with cuidType "he") is the SHA-256 of the email.
+CHOSEN.push((f) => (f.id.startsWith('event.') && f.developer.fix.some((p) => p.text?.startsWith('Send hashedEmail as the SHA-256')) ? {
+  title: 'Hash the email with SHA-256 before sending it',
+  rule: '`hashedEmail`, or `cuid` with `cuidType: "he"`, is the SHA-256 of the lowercased, trimmed email: 64 lowercase hex characters.',
+  fix: [{ text: 'Hash it as DY’s own example does, after trimming spaces:' }, { code: { lang: 'js', text: 'DYO.dyhash.sha256(email.toLowerCase())' } }],
+  done: 'In Network, filter on dpx: the event’s hashed email is 64 lowercase hex characters, and the Atomiser matches it to the test login.',
+} : null));
+
 /** DY's rule, for a fix made from one check. */
 const RULE: Record<string, string> = {
   'event.views': 'One page view per page load, and one per route change on a single-page site.',
