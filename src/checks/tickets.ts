@@ -164,6 +164,15 @@ CHOSEN.push((f) => (f.id === 'event.value' && f.developer.saw.some((t) => t.incl
   docs: { title: 'Sync Cart', url: 'https://dy.dev/docs/sync-cart' },
 } : null));
 
+// N11 (0.7.55): opting out in the banner reaches DY on that same page.
+CHOSEN.push((f) => (f.id === 'consent.accept' && f.developer.fix.some((p) => p.text?.includes('set DY.userActiveConsent = { accepted: false }')) ? {
+  title: 'Tell DY straight away when the visitor opts out in the consent banner',
+  rule: 'When the visitor withdraws consent, the page sets `DY.userActiveConsent` to `accepted: false` on that same page.',
+  fix: [{ text: 'In the consent tool’s save callback (for OneTrust, the OneTrustGroupsUpdated event), set `DY.userActiveConsent = { accepted: false }` when DY’s group is switched off, the same way the Accept path already passes true.' }],
+  done: 'Switch DY’s group off and press Set Preferences. In Application › Cookies, _dyid and _dyjsession go at once, without opening another page.',
+  docs: CONSENT_DOCS,
+} : null));
+
 /** What was seen: at most two sentences, plus the pages. Lines that only say what's already right are left out. */
 const cap = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
 

@@ -103,6 +103,8 @@ export interface ConsentReport {
   /** Each value it took on the latest load that had one, in order. */
   steps: ConsentStep[];
   checks: Check[];
+  /** The banner row's Accept part on its own (consent.accept also judges an opt-out, N11). */
+  accept: Check | null;
 }
 
 /** DY's copy of an ID in local storage. */
@@ -886,10 +888,12 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
   // update it whenever consent changes), and later loads start with it. A site can show its banner,
   // store the choice and never tell DY, which then keeps the visitor opted out.
   const accept = har ? null : acceptCheck(log, loads, allSteps, now, !!dyid);
-  if (accept) {
+  // Opting out in the banner must reach DY on that page too (N11): the same row, one banner finding.
+  const banner = bannerCheck(accept, har ? null : withdrawCheck(log, loads, allSteps, now));
+  if (banner) {
     // It leads: it says why the other consent rows differ.
-    if (accept.status === 'differs') consentChecks.unshift(accept);
-    else consentChecks.push(accept);
+    if (banner.status === 'differs') consentChecks.unshift(banner);
+    else consentChecks.push(banner);
   }
 
   // ---- Other DY storage -----------------------------------------------------------------------
@@ -940,6 +944,7 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
       by: latest?.by ?? null,
       steps: consentLoads.at(-1) ?? [],
       checks: consentChecks,
+      accept,
     },
     local,
     storage,
@@ -1031,7 +1036,7 @@ export const ACCEPT_WAIT_MS = 10_000;
  * or DY's own request without noConsent). Null when the log has no such click.
  */
 function acceptCheck(log: LogEntry[], loads: Load[], allSteps: ConsentStep[], now: number, hasDyid: boolean): Check | null {
-  const LABEL = 'Accepting the cookie banner reaches DY';
+  const LABEL = BANNER_LABEL;
   const stateAt = (t: number) => allSteps.filter((x) => x.t <= t).at(-1)?.accepted ?? null;
   const seen = loads.filter((l) => seenLoad(l.group));
   // DY treats a load as not consented when its script said so, or the page never said true.
@@ -1083,4 +1088,89 @@ function acceptCheck(log: LogEntry[], loads: Load[], allSteps: ConsentStep[], no
     ? ` On ${out === later.length ? (later.length === 1 ? 'the page load' : `all ${later.length} page loads`) : `${out} of ${later.length} page loads`} after, DY’s own request still said noConsent=true, so DY kept the visitor opted out${!hasDyid && !views ? ': no _dyid, no page views' : !views ? ': no page views' : ''}.`
     : ` On the ${later.length === 1 ? 'page load' : `${later.length} page loads`} after, accepted never turned true.`;
   return check('consent.accept', LABEL, 'differs', `${what}, but DY was never told: ${stayed}, ${notCalled}.${evidence}`, FIX);
+}
+
+/** The banner row's label: Accept and opt-out are one finding about the banner (N11). */
+export const BANNER_LABEL = 'Banner choices reach DY on the same page';
+
+/** A banner button that saves the visitor's choices or turns optional cookies down. */
+const SAVE_WORDS = /reject|decline|refuse|deny|essential|necessary|\bonly\b|confirm|\bsave\b|set preferences|my choices|selection|ablehn|notwendig|speichern|auswahl|bestätig|refuser|enregistrer|rechaz|guardar|rifiut|salva|weiger|opslaan/i;
+/** A button that turns optional cookies down by itself. */
+const REFUSE_WORDS = /reject|decline|refuse|deny|essential|necessary|\bonly\b|ablehn|notwendig|refuser|rechaz|rifiut|weiger/i;
+
+/**
+ * The visitor withdrew consent in the site's banner while DY.userActiveConsent was true: was DY told
+ * accepted: false on that same page? DY's docs ask for an update whenever consent changes; until it
+ * comes, DY keeps its cookies and keeps counting the visitor. A withdrawal is a refusal button, or a
+ * saved choice whose switches all ended off, or a saved choice after which DY did get false. Null
+ * when the log has no such click.
+ */
+function withdrawCheck(log: LogEntry[], loads: Load[], allSteps: ConsentStep[], now: number): Check | null {
+  const stateAt = (t: number) => allSteps.filter((x) => x.t <= t).at(-1)?.accepted ?? null;
+  const notes = log.filter((e): e is NoteEntry => e.k === 'note' && (e.kind === 'user-click' || e.kind === 'user-choice')).sort((a, b) => a.t - b.t);
+  const saves = notes.filter((n) => n.kind === 'user-click' && CONSENT_UI.test(clickText(n)) && !isAcceptClick(n)
+    && SAVE_WORDS.test(clickLabel(n)) && stateAt(n.t) === true);
+  if (!saves.length) return null;
+  const click = saves.at(-1)!;
+  // The banner's switches the visitor changed before saving, by their final state: those turned after
+  // the first banner click of the minute before (the click that opened its settings), on that page.
+  // A switch's own name needn't say "cookie" (OneTrust's are ot-group-id-C0002).
+  const opened = notes.find((x) => x.kind === 'user-click' && x.url === click.url && x.t <= click.t && click.t - x.t <= 60_000 && CONSENT_UI.test(clickText(x)))?.t ?? click.t;
+  const switches = new Map<string, boolean>();
+  for (const n of notes.filter((x) => x.kind === 'user-choice' && x.t >= opened && x.t <= click.t && x.url === click.url)) {
+    const d = clickTargetOf(n);
+    const attrs = dataOf(d.attrs);
+    if (typeof d.checked !== 'boolean') continue;
+    switches.set(String(attrs.name ?? attrs.id ?? d.selector ?? ''), d.checked);
+  }
+  const offs = [...switches.values()].filter((x) => !x).length;
+  const refused = REFUSE_WORDS.test(clickLabel(click)) || (switches.size > 0 && offs === switches.size);
+  const mixed = offs > 0 && offs < switches.size;
+  // DY's answer: the first false after the click, before the visitor accepted again.
+  const reaccept = notes.find((n) => n.t > click.t && isAcceptClick(n))?.t ?? Infinity;
+  const told = allSteps.find((x) => x.accepted === false && x.t >= click.t - CONSENT_GRACE_MS && x.t < reaccept) ?? null;
+  if (!refused && !told && !mixed) return null;
+  const seen = loads.filter((l) => seenLoad(l.group));
+  const clickLoad = [...seen].reverse().find((l) => (l.group.page?.t ?? Infinity) <= click.t) ?? null;
+  const next = seen.find((l) => (l.group.page?.t ?? 0) > click.t) ?? null;
+  const pageEnd = next?.group.page?.t ?? Infinity;
+  const rel = clickLoad ? clockOf(clickLoad.group).rel : null;
+  let path = 'the page';
+  try {
+    path = new URL(clickLoad?.group.page?.url ?? '').pathname;
+  } catch { /* keeps "the page" */ }
+  const cmp = cmpOf(click);
+  const off = switches.size && offs ? `, with ${offs === switches.size ? (offs === 1 ? 'its group' : `all ${offs} groups you changed`) : `${offs} of ${switches.size} groups`} switched off` : '';
+  const what = `You pressed “${clickLabel(click)}” in the ${cmp ? `${cmp} ` : ''}consent banner${rel ? ` at ${formatMs(rel(click.t))} on ${path}` : ''}${off}`;
+  const FIX = `In the ${cmp ? `${cmp} ` : 'consent tool’s '}save callback${cmp === 'OneTrust' ? ' (the OneTrustGroupsUpdated event)' : ''}, set DY.userActiveConsent = { accepted: false } when DY’s group is switched off, the same way the Accept path passes true`;
+  if (told && told.t < pageEnd) {
+    const how = told.how === 'dyo' ? 'DY was told through DYO.ActiveConsent.updateConsentAcceptedStatus' : 'DY.userActiveConsent turned accepted: false';
+    return check('consent.accept', BANNER_LABEL, 'ok', `${what}; ${how} ${Math.max(0, Math.round(told.t - click.t)).toLocaleString('en-GB')} ms later.`);
+  }
+  if (told) {
+    // Told only once another page loaded: say how long DY kept going, and what it counted meanwhile.
+    const counted = log.filter((e) => e.k === 'dy' && (e.kind === 'pageview' || e.kind === 'event') && e.t > click.t && e.t < told.t).length;
+    const loadsAfter = seen.filter((l) => (l.group.page?.t ?? 0) > click.t && (l.group.page?.t ?? 0) <= told.t).length;
+    return check('consent.accept', BANNER_LABEL, 'differs',
+      `${what}, but DY wasn’t told on that page: DY.userActiveConsent stayed accepted: true. DY heard false only ${loadsAfter > 1 ? `${loadsAfter} page loads later` : 'on the next page load'}, ${(Math.round((told.t - click.t) / 100) / 10).toLocaleString('en-GB')} s later${counted ? `, and counted ${counted === 1 ? '1 request' : `${counted} requests`} in between` : ''}.`, FIX);
+  }
+  if (mixed && !refused) {
+    return check('consent.accept', BANNER_LABEL, 'unknown', `${what}. DY.userActiveConsent stayed accepted: true; the tool can’t tell whether DY’s group was one of those switched off.`);
+  }
+  const later = seen.filter((l) => (l.group.page?.t ?? 0) > click.t && consentSteps(l.group).length);
+  if (!later.length) {
+    if (now - click.t < ACCEPT_WAIT_MS) return check('consent.accept', BANNER_LABEL, 'unknown', `${what}. Waiting up to 10 s for DY to be told.`);
+    return check('consent.accept', BANNER_LABEL, 'differs', `${what}, but DY wasn’t told on that page: DY.userActiveConsent stayed accepted: true, so DY keeps its cookies and keeps counting the visitor. Load another page to see whether it starts with the stored choice.`, FIX);
+  }
+  return check('consent.accept', BANNER_LABEL, 'differs',
+    `${what}, but DY was never told: DY.userActiveConsent stayed accepted: true on that page and on the ${later.length === 1 ? 'page load' : `${later.length} page loads`} after.`, FIX);
+}
+
+/** Accept and opt-out in one banner row: whichever differs leads, and each fix that's needed is kept. */
+function bannerCheck(accept: Check | null, withdraw: Check | null): Check | null {
+  const rank: Record<string, number> = { differs: 0, unknown: 1, ok: 2, na: 3 };
+  const parts = [accept, withdraw].filter((c): c is Check => !!c).sort((a, b) => rank[a.status] - rank[b.status]);
+  if (!parts.length) return null;
+  const fixes = parts.filter((c) => c.status === 'differs' && c.fix).map((c) => c.fix!);
+  return check('consent.accept', BANNER_LABEL, parts[0].status, parts.map((c) => c.detail).join(' '), fixes.length ? fixes.join('; and ') : undefined);
 }

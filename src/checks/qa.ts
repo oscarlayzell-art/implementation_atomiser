@@ -379,7 +379,8 @@ function consentStep(j: Journey, r: Reports): QaStep {
   if (r.identity.har) return step('consent', 'todo', 'A HAR can’t show DY.userActiveConsent, so this step needs the live site.', checks);
   if (!consent.used) return step('consent', 'todo', 'DY.userActiveConsent hasn’t been set on a page in this journey. If the site doesn’t use it, skip this step.', checks);
   // The visitor accepted the banner and DY was never told: DY saw nothing of the journey after it.
-  const accept = consent.checks.find((c) => c.id === 'consent.accept');
+  // The banner row's Accept part on its own: an opt-out it also judges (N11) isn't a missed Accept.
+  const accept = consent.accept ?? null;
   if (accept?.status === 'differs' && !accept.detail.includes('DY was told only')) {
     const first = j.notes.filter((n) => n.kind === 'user-click' && accept.detail.includes(`“${clickLabel(n)}”`)).at(-1);
     return step('consent', 'missed', accept.detail, checks, pageOf(first ? loadOf(j, first.t)?.group : undefined));
