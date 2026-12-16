@@ -317,7 +317,9 @@ function cartValue(rows: PropRow[], kind: Kind, p: Record<string, unknown>): voi
   if (value === null || !items) return;
   const total = cartTotal(items);
   if (total === null) return;
-  if (Math.abs(value - total) <= CENT) refine(rows, 'value', `The items add up to it (${money(total)})`, 'ok');
+  // A cent's rounding is allowed on items, not on an empty cart: 0.01 there is a stand-in, not a total.
+  if (!items.length && value !== 0 && kind === 'sync') refine(rows, 'value', 'The cart is empty, so its value is 0', 'differs', FIX_CART_VALUE);
+  else if (Math.abs(value - total) <= (items.length ? CENT : 0)) refine(rows, 'value', `The items add up to it (${money(total)})`, 'ok');
   else if (kind === 'sync') refine(rows, 'value', `The items add up to ${money(total)}`, 'differs', FIX_CART_VALUE);
   else refine(rows, 'value', `The items add up to ${money(total)}. Shipping, tax or a discount explain a difference: compare with the order total on the page`, 'unknown');
 }

@@ -144,6 +144,16 @@ test('Sync Cart: the whole cart as value, SKUs from this visit, and on every pag
   assert.equal(wrong.fix, "Send the whole cart's value: price times quantity of every item");
 });
 
+test('an empty Sync Cart is worth exactly 0: the cent of rounding allowed on items is not allowed there (0.7.37)', () => {
+  const empty = (value: number) => row(eventsReport(productLoad([[150, 'Sync Cart', { dyType: 'sync-cart-v1', value, cart: [] }]])), 'Sync Cart');
+  assert.deepEqual([prop(empty(0.01), 'value')?.status, prop(empty(0.01), 'value')?.check], ['differs', 'The cart is empty, so its value is 0']);
+  assert.equal(empty(0.01).fix, "Send the whole cart's value: price times quantity of every item");
+  assert.equal(prop(empty(0), 'value')?.status, 'ok');
+  // With items, a cent of rounding still passes.
+  const one = row(eventsReport(productLoad([[150, 'Sync Cart', { dyType: 'sync-cart-v1', value: 10.01, cart: [{ productId: 'SKU-1', quantity: 1, itemPrice: 10 }] }]])), 'Sync Cart');
+  assert.equal(prop(one, 'value')?.status, 'ok');
+});
+
 test('Login, Signup, Newsletter and Identify need a CUID, with one CUID type', () => {
   const r = eventsReport(productLoad([
     [1000, 'Login', { dyType: 'login-v1', cuid: 'abc123', cuidType: 'he' }],
