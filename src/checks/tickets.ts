@@ -128,6 +128,14 @@ const firstSentence = (t: string): string => {
   return m ? m[1] : plainStop(t);
 };
 
+// R3 (0.7.46): Add to Cart's productId is the product page's SKU. Only for that finding, not an empty one.
+CHOSEN.push((f) => (f.id === 'event.productId' && f.developer.fix.some((p) => p.text?.startsWith('Check both SKUs in the feed')) ? {
+  title: 'Add to Cart sends a productId that isn’t the product page’s SKU',
+  rule: 'Add to Cart’s `productId` is the SKU the product page set in `DY.recommendationContext`’s data.',
+  fix: null,
+  done: 'Add the product to the cart: in Network, filter on dpx, and `productId` is the SKU in the product page’s context.',
+} : null));
+
 /** Its event and property from a row check's label: "Add to Cart: productId". */
 function eventProp(label: string | undefined): { event: string; prop: string } | null {
   const m = /^(.+?): (\w+)$/.exec(label ?? '');
