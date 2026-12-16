@@ -1,20 +1,28 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  accountOfHost,
   addAccount,
+  addCandidates,
   addUrl,
   agoText,
+  brandOf,
   buildAccounts,
+  colleaguesOf,
   countsOf,
   filterAccounts,
   guessLabel,
   hostsFromLog,
+  matchAccount,
   mergeAccounts,
+  moveOut,
   noteHost,
   readSection,
   readUrl,
   setMeta,
+  setOwner,
   sortAccounts,
+  sortColleagues,
   totalsOf,
   type AccountsInput,
   type HostsSeen,
@@ -190,4 +198,76 @@ test('a saved log gives the hosts DY’s script ran on, for sites saved before a
     { host: 'www.shop.com', section: '9876543', t: T0 + 10 },
     { host: 'checkout.shop.com', section: null, t: T0 + 100 },
   ]);
+});
+
+// ---- Whose it is (0.7.26) ---------------------------------------------------------------------
+
+const ASK = T0 + 25 * DAY;
+
+test('an account first seen since asking began is new until answered; older ones and ones added by hand are not', () => {
+  const store0 = addAccount({}, { name: 'Typed in', url: 'https://www.typed.com/', section: null }, NOW).store;
+  const list = buildAccounts(input({ hosts, store: store0, askFrom: ASK }));
+  const isNew = (id: string) => list.find((a) => a.id === id)!.isNew;
+  assert.equal(isNew('sec:9876543'), true); // first seen day 30
+  assert.equal(isNew('sec:8123456'), false); // day 10, before asking began
+  assert.equal(isNew('sec:9876545'), false); // day 20
+  assert.equal(list.find((a) => a.name === 'Typed in')!.isNew, false);
+  // No askFrom (not yet set): nothing is new.
+  assert.equal(buildAccounts(input({ hosts })).some((a) => a.isNew), false);
+  // Answered: not new; a colleague's carries the name and is never Due.
+  let store = setOwner({}, 'sec:9876543', 'colleague', ' Priya ', NOW);
+  const runs = { 'shop.com': [run('shop.com', 'www.shop.com', '9876543', T0, ['x'])] };
+  let shop = buildAccounts(input({ hosts, runs, store, askFrom: ASK })).find((a) => a.id === 'sec:9876543')!;
+  assert.deepEqual([shop.isNew, shop.owner, shop.colleague, shop.due], [false, 'colleague', 'Priya', false]);
+  store = setOwner(store, 'sec:9876543', 'mine', 'Priya', NOW);
+  shop = buildAccounts(input({ hosts, runs, store, askFrom: ASK })).find((a) => a.id === 'sec:9876543')!;
+  assert.deepEqual([shop.owner, shop.colleague, shop.due], ['mine', null, true]);
+});
+
+test('a new site whose name matches an account is offered that account; Part of… joins it and Move out undoes it', () => {
+  let h = noteHost({}, 'www.peak.com', '7000001', T0);
+  h = noteHost(h, 'www.peak.fr', '7000002', T0 + 30 * DAY);
+  h = noteHost(h, 'www.other.com', '7000003', T0 + 31 * DAY);
+  let list = buildAccounts(input({ hosts: h, askFrom: ASK }));
+  const fr = list.find((a) => a.id === 'sec:7000002')!;
+  assert.equal(brandOf('www.peak.co.uk'), 'peak');
+  assert.equal(fr.isNew, true);
+  assert.equal(matchAccount(fr, list)?.id, 'sec:7000001');
+  assert.equal(matchAccount(list.find((a) => a.id === 'sec:7000003')!, list), null);
+  // A name typed by the TAM counts too.
+  const named = setMeta({}, 'sec:7000003', { name: 'Peak' }, NOW);
+  assert.ok(matchAccount(fr, buildAccounts(input({ hosts: h, askFrom: ASK, store: named }))));
+  // Add a site: the matching account comes first.
+  const peak = list.find((a) => a.id === 'sec:7000001')!;
+  assert.deepEqual(addCandidates(peak, list, '').map((x) => [x.a.id, x.suggested]), [['sec:7000002', true], ['sec:7000003', false]]);
+  assert.deepEqual(addCandidates(peak, list, 'other').map((x) => x.a.id), ['sec:7000003']);
+  // Joined: one account, two sections, the joined one movable.
+  let store = setOwner({}, 'sec:7000001', 'mine', null, NOW);
+  store = mergeAccounts(store, fr, 'sec:7000001', NOW);
+  list = buildAccounts(input({ hosts: h, askFrom: ASK, store }));
+  const joined = list.find((a) => a.id === 'sec:7000001')!;
+  assert.deepEqual(joined.sections.map((s) => [s.id, s.movable]).sort(), [['7000001', false], ['7000002', true]]);
+  assert.equal(accountOfHost(list, 'WWW.PEAK.FR')?.id, 'sec:7000001');
+  assert.equal(list.some((a) => a.isNew && a.id === 'sec:7000002'), false);
+  // Moved out: its own account again, kept as the TAM's, not asked about again.
+  store = moveOut(store, joined, '7000002', h, NOW);
+  list = buildAccounts(input({ hosts: h, askFrom: ASK, store }));
+  const back = list.find((a) => a.id === 'sec:7000002')!;
+  assert.deepEqual([back.owner, back.isNew, back.sections.length], ['mine', false, 1]);
+  assert.deepEqual(list.find((a) => a.id === 'sec:7000001')!.sections.map((s) => s.id), ['7000001']);
+});
+
+test('accounts checked for colleagues: by colleague, newest first', () => {
+  const h: HostsSeen = {
+    'www.a.com': { site: 'a.com', section: '81', first: T0, last: T0 + 1 * DAY },
+    'www.b.com': { site: 'b.com', section: '82', first: T0, last: T0 + 3 * DAY },
+    'www.c.com': { site: 'c.com', section: '83', first: T0, last: T0 + 2 * DAY },
+  };
+  let store = setOwner({}, 'sec:81', 'colleague', 'Priya', NOW);
+  store = setOwner(store, 'sec:82', 'colleague', 'Priya', NOW);
+  store = setOwner(store, 'sec:83', 'colleague', '', NOW);
+  const list = buildAccounts(input({ hosts: h, store }));
+  assert.deepEqual(colleaguesOf(list), [{ name: 'Priya', n: 2 }, { name: null, n: 1 }]);
+  assert.deepEqual(sortColleagues(list).map((a) => a.name), ['b.com', 'c.com', 'a.com']);
+  assert.equal(totalsOf(list.filter((a) => a.owner === 'mine')).noRun, 0);
 });

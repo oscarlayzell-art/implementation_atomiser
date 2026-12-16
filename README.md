@@ -696,8 +696,23 @@ sections (region, a Production/Staging label you can change, the DY admin link, 
 open button) and its go-live QA runs. **Pin**, rename, **Hide** (until you look at the site again)
 and **Merge** are there too.
 
-Storage keys (`src/checks/accounts.ts`): `acctHosts` (hosts seen, with their section; 400 at most)
-and `accounts` (names, pins, notes, merges, hand-added URLs). Both are in **Back up**.
+**Whose each account is** (0.7.26). The first time the panel sees a section no account has, Home
+shows one quiet line under its header: **Mine** (keep it as its own account) and **More**. When the
+site's name matches an account (shop.fr next to shop.com) the line asks "Part of Shop?" with **Add**
+instead. More offers **A colleague's** (with their name, if you give one) and **Part of…** (any
+account, so two unrelated domains can share one). × leaves it for later. Every answer has **Undo**.
+Until answered, a new account counts as yours and waits under **New · is it yours?** at the top of My
+accounts, with the same buttons. Accounts first seen before 0.7.26 aren't asked about.
+
+A colleague's accounts sit on their own tab, **For colleagues**: a dated log, newest first, that you can
+filter by colleague. They don't count in Where your time goes and never show Due. **Move to Mine**
+and **Move to For colleagues**, at the foot of an account, swap it. On an account, **Add a site**
+lists the site with the same name first, then recent ones, and takes a pasted URL. **Move out of this
+account** makes a joined section its own account again.
+
+Storage keys (`src/checks/accounts.ts`): `acctHosts` (hosts seen, with their section; 400 at most),
+`accounts` (names, pins, notes, merges, hand-added URLs, whose it is) and `acctAskFrom` (when asking
+began). All are in **Back up**.
 
 ## Earlier visits
 
@@ -750,7 +765,7 @@ npm run smoke:file     # opening a HAR and a saved log in the panel
 npm run smoke:visits   # earlier visits: kept, ended, opened, restarted and deleted
 npm run smoke:report   # Wrong?: picking, the pack, and the pack opened again
 npm run smoke:tabs     # switching tabs: straight from one tab's view to the next, each tab's page and scroll kept
-npm run smoke:accounts # My accounts: built from visits, counts, order, add, notes, open fixes, merge
+npm run smoke:accounts # My accounts: built from visits, counts, order, add, notes, open fixes, merge, whose it is
 npm run guide          # render guides/record-a-har.html to static/guides/ (PDF and PNG)
 ```
 

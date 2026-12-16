@@ -48,6 +48,7 @@ import { keepTabs, READY_WAIT_MS, shownTab } from './tabs.ts';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
 import { SavedData } from './saved-data.tsx';
 import { AccountsPage, type OpenIntent, type OpenSite } from './accounts-page.tsx';
+import { NewSiteLine } from './accounts-ask.tsx';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
   CLICK_WAIT_MS,
@@ -1803,6 +1804,7 @@ function TabPanel(props: TabPanelProps) {
               qa={qaRun ? { done: qaRun.done, total: qaRun.total } : null}
               share={share}
               visitor={site && <NewVisitor site={site} tabId={tab.tabId} log={log} resetAt={resetAt} busy={replaying || !!resetting} onNewVisitor={() => newVisitor(tabOrigins())} />}
+              account={site && dash.url ? <NewSiteLine url={dash.url} /> : undefined}
             >
               {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={props.onOpenVisit} />}
               <SavedData />
