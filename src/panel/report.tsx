@@ -28,6 +28,8 @@ import {
   type ShouldSay,
 } from '../checks/report-pack.ts';
 import { zip, type ZipFile } from '../shared/zip.ts';
+import { readUsage, recentUsage, USAGE_KEY } from '../shared/usage.ts';
+import { flushUsage } from './usage-trail.ts';
 import { readLogMarks } from './log-marks.ts';
 import { CopyButton, FileIcon, StatusIcon, type PageId } from './parts.tsx';
 import { panelPicture, type PanelPicture } from './snapshot.ts';
@@ -607,8 +609,17 @@ async function makePack(ctx: ReportContext, f: ReportFormValue, target: ReportTa
   };
   const fileName = packName(ctx.site, madeAt);
   const html = reportHtml(pack, panelPng ? `data:image/png;base64,${toBase64(panelPng)}` : null);
+  // The last 30 minutes of the usage trail: how the panel was used just before (0.7.40).
+  let usage: unknown[] = [];
+  try {
+    await flushUsage();
+    usage = recentUsage(readUsage((await chrome.storage.local.get(USAGE_KEY))[USAGE_KEY]), madeAt.getTime()).map((e) => (e.s ? { ...e, s: `Site ${e.s}` } : e));
+  } catch {
+    usage = [];
+  }
   const entries: ZipFile[] = [
     { name: 'report.html', data: enc.encode(html), date: madeAt },
+    ...(usage.length ? [{ name: 'usage.json', data: enc.encode(JSON.stringify({ note: 'The panel used in the 30 minutes before this pack. Sites are numbered, never named.', events: usage }, null, 1)), date: madeAt }] : []),
     ...(panelPng ? [{ name: 'atomiser.png', data: panelPng, store: true, date: madeAt }] : []),
     { name: 'log.json', data: enc.encode(ctx.logText()), date: madeAt },
     { name: 'checks.json', data: enc.encode(JSON.stringify(pack, null, 2)), date: madeAt },
@@ -763,7 +774,7 @@ export { changedChecks };
 
 const PAGE_LABELS: Record<PageId, string> = {
   accounts: 'My accounts', home: 'Home', qa: 'Go-live QA', setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls',
-  experiences: 'Experiences', identity: 'Identity', errors: 'Errors', log: 'Log',
+  experiences: 'Experiences', identity: 'Identity', errors: 'Errors', log: 'Log', usage: 'Usage',
 };
 
 export const pageLabelOf = (p: PageId): string => PAGE_LABELS[p] ?? p;

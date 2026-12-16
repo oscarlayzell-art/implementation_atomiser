@@ -51,6 +51,8 @@ import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
 import { SavedData } from './saved-data.tsx';
 import { AccountsPage, useSiteAccount, type OpenIntent, type OpenSite } from './accounts-page.tsx';
 import { NewSiteLine } from './accounts-ask.tsx';
+import { UsagePage } from './usage-page.tsx';
+import { useUsageClicks, useUsageTrail } from './usage-trail.ts';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
   CLICK_WAIT_MS,
@@ -814,6 +816,12 @@ function Rail(props: {
           </span>
           Log
         </button>
+        <button type="button" class="dsi-rail-item rail-usage" aria-current={page === 'usage' ? 'page' : undefined} onClick={() => props.onPage('usage')} title="How the panel is used on this computer">
+          <span class="rail-icon">
+            <RailIcon id="usage" />
+          </span>
+          Usage
+        </button>
         <button
           type="button"
           class="dsi-rail-item rail-open"
@@ -1111,7 +1119,7 @@ function useFileDrop(onFiles: (files: File[]) => void): boolean {
 /** A report pack opens on the page it was made on; any other file on Home. */
 function openingPage(file: OpenedFile): PageId {
   const p = file.report?.where.panelPage as PageId | undefined;
-  return p && p !== 'accounts' && (PAGES.some((x) => x.id === p) || p === 'log') ? p : 'home';
+  return p && p !== 'accounts' && (PAGES.some((x) => x.id === p) || p === 'log' || p === 'usage') ? p : 'home';
 }
 
 /** Every page, read from an opened HAR or saved log instead of the tab, under a banner with Close. */
@@ -1141,6 +1149,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   const secrets = useMemo(() => secretsOf(log), [log]);
   const mask = useMemo(() => masker(masked, secrets), [masked, secrets]);
   const site = file.summary.site;
+  useUsageTrail(page, null, true, { file: true });
   const kindWord = file.summary.kind === 'har' ? 'a HAR' : 'a log';
   const noteBase = useMemo<NoteContext>(
     () => ({
@@ -1314,6 +1323,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} />}
         {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
         {page === 'errors' && <ErrorsPage r={reports.errors} />}
+        {page === 'usage' && <UsagePage />}
         {page === 'log' && (
           <>
             <PageHeader title="Log" where={`${file.name} · ${NAME} ${VERSION}`}>
@@ -1491,6 +1501,7 @@ function TabPanel(props: TabPanelProps) {
     if (replaying && replayLog) return qaReport(replayLog, replay!.started, replay!.skipped, logMark);
     return qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMark, clickWake) : null;
   }, [log, qa, logMark, replaying, replayLog, replay?.started, replay?.skipped, clickWake]);
+  useUsageTrail(page, site, shown, { qaDone: qaRun ? qaRun.done : null });
   // Runs kept for this site, and the account manager's choices on its fixes (src/checks/qa-runs.ts).
   const qaRuns = useStored<QaRun[]>('local', site ? qaRunsKey(site) : null) ?? NO_RUNS;
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
@@ -1900,6 +1911,7 @@ function TabPanel(props: TabPanelProps) {
           {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} tabId={tab.tabId} />}
           {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
           {page === 'errors' && <ErrorsPage r={reports.errors} />}
+          {page === 'usage' && <UsagePage />}
           {page === 'log' && (
             <>
               <PageHeader title="Log" where={site ? `${site} · ${NAME} ${VERSION}` : null}>
@@ -1994,6 +2006,8 @@ function App() {
   const followed = useActiveTab(windowId);
   const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
   useCondensedFrame();
+  // The usage trail: on for everyone, kept on this computer (src/shared/usage.ts).
+  useUsageClicks();
   // My accounts: sites opened in a new tab, and where each one's panel should land.
   const [intents, setIntents] = useState<ReadonlyMap<number, OpenIntent>>(new Map());
   const onIntentDone = useCallback((id: number) => {

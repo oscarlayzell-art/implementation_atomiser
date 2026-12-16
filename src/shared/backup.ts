@@ -7,6 +7,8 @@
 // (by id where items have one); objects are joined key by key; where both hold a plain value, the
 // browser's own wins.
 
+import { USAGE_KEY } from './usage.ts';
+
 export const BACKUP_TOOL = 'Implementation Atomiser';
 export const BACKUP_KIND = 'saved-data';
 
@@ -31,7 +33,9 @@ export const isPanelKey = (k: string): boolean => /^ia[.:]/.test(k);
 export function makeBackup(local: Record<string, unknown>, panel: Record<string, string>, version: string, now: number): Backup {
   const p: Record<string, string> = {};
   for (const [k, v] of Object.entries(panel)) if (isPanelKey(k)) p[k] = v;
-  return { tool: BACKUP_TOOL, kind: BACKUP_KIND, version, exportedAt: now, local, panel: p };
+  // The usage trail stays on this computer: it leaves only by Export usage (0.7.40).
+  const { [USAGE_KEY]: _usage, ...kept } = local;
+  return { tool: BACKUP_TOOL, kind: BACKUP_KIND, version, exportedAt: now, local: kept, panel: p };
 }
 
 export const backupFileName = (now: number): string => {
@@ -111,6 +115,8 @@ export function restorePlan(current: Record<string, unknown>, currentPanel: Reco
     if (DROPPED.some((re) => re.test(k))) continue;
     // Which visits were open is the old browser's business; its visits are ended below.
     if (k === 'openVisits') continue;
+    // Usage stays with the computer it was recorded on.
+    if (k === USAGE_KEY) continue;
     const theirs = endOpenVisits(k, raw);
     const merged = mergeValue(current[k], theirs);
     if (JSON.stringify(merged) !== JSON.stringify(current[k])) local[k] = merged;

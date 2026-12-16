@@ -1574,3 +1574,10 @@ html { scroll-padding-top: 52px; }
   .home-value { font-size: 15px; }
   .home-value > span:last-child { overflow-wrap: normal; }
 }
+
+/* 0.7.40 Usage page. */
+.usage-list { padding: 2px 12px; }
+.usage-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.usage-row:first-child { border-top: 0; }
+.usage-row > .dsi-mono { flex: none; font-size: 11.5px; color: var(--ink-2); }
+.usage-facts { padding: 10px 12px; }

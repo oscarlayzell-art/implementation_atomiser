@@ -167,7 +167,7 @@ try {
     `banner: the file's name, who saved it, when, page loads and DY requests (${banner})`);
   check((await panel.locator('.file-warn').count()) === 0, 'banner: no warning for a HAR saved with cookies and content');
   const rail = await flat('nav.rail');
-  check(/^Home (QA|\d+\/\d+) Setup Context Events API Experiences Identity Errors Log Open Wrong\?$/.test(rail) && !rail.includes('Re-check'), `rail: the pages, Log, Open and Wrong?, without Re-check (${rail})`);
+  check(/^Home (QA|\d+\/\d+) Setup Context Events API Experiences Identity Errors Log Usage Open Wrong\?$/.test(rail) && !rail.includes('Re-check'), `rail: the pages, Log, Usage, Open and Wrong?, without Re-check (${rail})`);
   check((await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0, 'rail: the logo carries the file badge, not the live dot');
   check((await panel.locator('main h1').first().innerText()) === 'localhost' && (await flat('.file-pill')) === 'HAR', 'Home: the site from the HAR, marked HAR');
   // Home from 0.7.25: four implementation answers, the verdict, and this page a line each.

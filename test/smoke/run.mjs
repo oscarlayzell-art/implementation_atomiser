@@ -961,6 +961,9 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const leaks = JSON.parse(zipText('print(json.dumps([n for n in z.namelist() if any(w in z.read(n) for w in (b"Smoke-Pass-77", b"qa-tester@example.com"))]))'));
   const liveChecks = JSON.parse(zipText('sys.stdout.write(z.read("checks.json").decode())'));
   const siteSaved = liveNames.includes('site.png');
+  // 0.7.40: the pack carries the last 30 minutes of the usage trail, sites numbered, never named.
+  const packUsage = liveNames.includes('usage.json') ? zipText('sys.stdout.write(z.read("usage.json").decode())') : '';
+  check(packUsage.includes('"k": "page"') && !packUsage.includes('localhost'), `Wrong? live: usage.json holds the panel's last 30 minutes and no site name (${packUsage.length} bytes)`);
   check(siteSaved || liveDone.includes('Chrome didn’t allow a picture of the site’s page'), `Wrong? live: the site picture saved, or the done card says Chrome refused it (${liveNames.join(', ')})`);
   check(leaks.length === 0, `Wrong? live: the test login is in none of the pack’s files${leaks.length ? ` (found in ${leaks.join(', ')})` : ''}`);
   check(liveChecks.where.source.kind === 'tab' && liveChecks.where.panelPage === 'qa' && liveChecks.target.kind === 'step' && liveChecks.qa?.steps?.length > 0 && liveChecks.where.url?.startsWith('http://localhost'),
@@ -1220,7 +1223,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.locator('input[type=file]').setInputFiles(savedLog);
   await panel.locator('.file-banner').waitFor({ timeout: 10000 });
   const fileRail = await panel.locator('nav.rail').innerText();
-  check(/Log\s+Open\s+Wrong\?\s*$/.test(fileRail) && (await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0 && (await panel.locator('.file-pill').innerText()).trim() === 'Log',
+  check(/Log\s+Usage\s+Open\s+Wrong\?\s*$/.test(fileRail) && (await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0 && (await panel.locator('.file-pill').innerText()).trim() === 'Log',
     'Open: a saved log replaces the live view, marked Log');
   check((await panel.locator('.file-banner').innerText()).includes('saved-log.json'), 'Open: the banner names the file');
   await panel.locator('.file-banner').getByRole('button', { name: 'Close' }).click();
@@ -1243,6 +1246,22 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(!tall.scrolls && short.scrolls && tall.main === short.main, `the page keeps its width when it starts to scroll (${tall.main}px fitting, ${short.main}px scrolling)`);
   check((await panel.locator('.home-tiles .home-tile').count()) === 4 && (await panel.locator('.home-lines .home-line').count()) === 5, 'Home keeps its four answers and five lines in place, with a dash until each is known');
   await panel.setViewportSize({ width: 440, height: 1100 });
+  // The usage trail (0.7.40): the Usage page lists the pages used here, and Export usage saves
+  // ia-usage-<day>.json with sites numbered, never named. Back up leaves it out.
+  await panel.locator('nav.rail').getByRole('button', { name: /^Usage/ }).click();
+  await panel.locator('.usage-row').first().waitFor({ timeout: 8000 });
+  const usageText = (await panel.locator('main').innerText()).replace(/\s+/g, ' ');
+  check((await panel.locator('main h1').first().innerText()) === 'Usage' && /Pages opened · time there/i.test(usageText) && /Home \d+ · \d/.test(usageText) && usageText.includes('Go-live QA') && usageText.includes('Events'),
+    `Usage: the pages used, with how often and how long (${usageText.slice(0, 220)})`);
+  const usageDownload = panel.waitForEvent('download', { timeout: 8000 });
+  await panel.getByRole('button', { name: 'Export usage' }).click();
+  const usageFile = await usageDownload;
+  const usageJson = readFileSync(await usageFile.path(), 'utf8');
+  const usage = JSON.parse(usageJson);
+  check(/^ia-usage-\d{4}-\d\d-\d\d\.json$/.test(usageFile.suggestedFilename()) && usage.kind === 'usage' && usage.summary.actions > 10 && usage.events.some((e) => e.s === 'Site 1'),
+    `Export usage: ${usageFile.suggestedFilename()}, ${usage.summary?.actions} actions, sites numbered`);
+  check(!usageJson.includes('localhost') && !usageJson.includes(DYID) && !usageJson.includes('SKU-'), 'Export usage: no site name, ID or product in it');
+  await openPage('Home');
   check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);
 } finally {
   // Leave every page while DY's hosts are still answered here, so beacons sent on the way out

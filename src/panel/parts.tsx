@@ -15,7 +15,7 @@ import { NO_MASK, type Masker } from '../shared/mask.ts';
 import { midCut } from '../shared/text.ts';
 import { drawAtomise, LOOP_MS, SPIN_ENTER_MS, type AtomiseKind, type LogoLook } from './atomise.ts';
 
-export type PageId = 'accounts' | 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
+export type PageId = 'accounts' | 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log' | 'usage';
 
 type StorageListener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => void;
 
@@ -162,6 +162,7 @@ const ICONS: Record<PageId, preact.JSX.Element> = {
     </>
   ),
   log: <path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />,
+  usage: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
 };
 
 export function RailIcon({ id }: { id: PageId }) {
