@@ -452,3 +452,33 @@ test('no cookie read at all says so rather than flagging the site', () => {
   assert.equal(v.dyid, null);
   assert.equal(noDyidText(v).status, 'unknown');
 });
+
+// ---- _dyid through the visit (0.7.41) ----------------------------------------------------------
+
+const gone = (t: number): LogEntry => ({ ...(cookieChange(t, '_dyid', DYID, YEAR_S) as Extract<LogEntry, { k: 'cookie-change' }>), removed: true, cause: 'expired_overwrite' });
+
+test('_dyid stays the same all visit: one value, deleted only on an opt-out, never by a consent flip', () => {
+  const steady = identityReport(journey({ extra: [cookieChange(T0 + 200, '_dyid', DYID, YEAR_S), cookieChange(LOAD2 + 200, '_dyid', DYID, YEAR_S)] }));
+  assert.deepEqual([status(steady, 'identity.stable'), detail(steady, 'identity.stable')], ['ok', `One value all visit (…${DYID.slice(-6)}), written 2 times, never deleted.`]);
+
+  // Another value with no opt-out before it: one visitor, two IDs.
+  const changed = identityReport(journey({ extra: [cookieChange(T0 + 200, '_dyid', DYID, YEAR_S), cookieChange(LOAD2 + 200, '_dyid', '9999999999999999999', YEAR_S)] }));
+  assert.equal(status(changed, 'identity.stable'), 'differs');
+  assert.match(detail(changed, 'identity.stable'), /^_dyid changed from …\w{6} to …999999 at \+200 ms on \/, and the visitor hadn’t opted out: one visitor, two IDs\.$/);
+
+  // The page turns consent off and back on by itself: DY deletes _dyid, then writes it back.
+  const flipped = identityReport(journey({ loads: [{}, { extra: [flip(300, false), flip(800, true)] }], extra: [cookieChange(T0 + 200, '_dyid', DYID, YEAR_S), gone(LOAD2 + 301), cookieChange(LOAD2 + 820, '_dyid', DYID, YEAR_S)] }));
+  assert.equal(status(flipped, 'identity.stable'), 'differs');
+  assert.equal(detail(flipped, 'identity.stable'), 'The page set DY.userActiveConsent to accepted: false at +300 ms on / (by banner.js from cdn.consent.example (line 1)), and back to true 500 ms later, with no click, so DY deleted _dyid. DY wrote it back 519 ms later with the same value.');
+  assert.match(fix(flipped, 'identity.stable') ?? '', /^Set DY\.userActiveConsent once per page/);
+
+  // The visitor opts out (a click, then false): as expected.
+  const optOut = identityReport(journey({ loads: [{}, { extra: [(t0) => note(t0 + 250, 'user-click', { selector: '#reject', tag: 'button', text: 'Reject all' }), flip(300, false)] }], extra: [cookieChange(T0 + 200, '_dyid', DYID, YEAR_S), gone(LOAD2 + 301)] }));
+  assert.equal(status(optOut, 'identity.stable'), 'ok');
+  assert.match(detail(optOut, 'identity.stable'), /deleted only when the visitor opted out\.$/);
+
+  // Deleted with consent still true.
+  const lost = identityReport(journey({ extra: [cookieChange(T0 + 200, '_dyid', DYID, YEAR_S), gone(LOAD2 + 400)] }));
+  assert.equal(status(lost, 'identity.stable'), 'differs');
+  assert.match(detail(lost, 'identity.stable'), /^_dyid was deleted at \+400 ms on \/, and the visitor hadn’t opted out\.$/);
+});
