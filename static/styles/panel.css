@@ -262,7 +262,12 @@ button { font: inherit; }
 .lt-key-line { display: inline-block; width: 0; height: 12px; position: static; }
 
 /* Scripts: same clock as the timeline. */
-.dsi-table.scripts .num { text-align: right; }
+.dsi-table.scripts { table-layout: fixed; width: 100%; }
+.dsi-table.scripts th, .dsi-table.scripts td { white-space: normal; }
+.dsi-table.scripts thead th:nth-child(1) { width: 30%; }
+.dsi-table.scripts thead th.num { width: 15%; }
+.dsi-table.scripts thead th:nth-child(4) { width: 18%; }
+.dsi-table.scripts .num { text-align: right; white-space: nowrap; }
 .dsi-table.scripts .from { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .from-tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--surface-raised); border: 1px solid var(--line-strong); color: var(--ink-2); }
 .script-size { display: block; font-size: 11px; color: var(--ink-3); }
