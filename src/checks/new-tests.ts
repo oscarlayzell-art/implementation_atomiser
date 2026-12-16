@@ -24,6 +24,7 @@ const NEW_TESTS: Record<string, NewTest> = {
   'event.views': { ref: 'R4', version: '0.7.37', kind: 'changed', what: 'a page-view burst is judged here, once per page load' },
   'errors.csp': { ref: 'R5', version: '0.7.37', kind: 'changed', what: 'a report-only policy is a note, not a failure' },
   'errors.failed': { ref: 'R5', version: '0.7.37', kind: 'changed', what: 'a report-only policy’s reports are not failed requests' },
+  'consent.timing': { ref: 'R13', version: '0.7.54', kind: 'changed', what: 'says “Can’t tell” when there’s no true or false value, and leaves a consent flip to identity.stable' },
   'event.value': { ref: 'R8', version: '0.7.37', kind: 'changed', what: 'an empty Sync Cart must be worth exactly 0; new ticket wording (0.7.46)' },
 };
 

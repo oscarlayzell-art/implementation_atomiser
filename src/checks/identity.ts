@@ -774,6 +774,8 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
 
   // ---- Consent --------------------------------------------------------------------------------
   const used = allSteps.length > 0;
+  // _dyid through the visit: judged here first, so consent.timing doesn't repeat its finding (R13).
+  const stable = har ? null : stableCheck(log, groups, allSteps);
   const consentChecks: Check[] = [];
   const latest = allSteps.at(-1);
   if (har) {
@@ -805,12 +807,18 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
     const last = timed.at(-1);
     const changedOn = timed.filter((x) => x.changed);
     const lastChange = changedOn.at(-1)?.changed;
-    const then = lastChange
+    // A page turning consent false and back by itself is identity.stable's finding, with its own
+    // ticket: consent.timing doesn't say it again (R13, 0.7.54).
+    const flipOwned = stable?.status === 'differs' && lastChange?.accepted === false && /back to true/.test(stable.detail);
+    const then = lastChange && !flipOwned
       ? ` ${changedOn.length === timed.length ? (timed.length > 1 ? 'On every load it' : 'It') : `On ${changedOn.length} of ${timed.length} loads it`} then changed to ${lastChange.accepted} after api_static.js ran${changedOn.length > 1 ? ` (${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)} on the last)` : `, ${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)}`}.`
       : '';
     consentChecks.push(
       !timed.length
         ? check('consent.timing', TIMING, 'unknown', "api_static.js hasn't run on a watched page yet.")
+        // No true or false at all: consent.value already says so, so the timing can't be judged (R13).
+        : late.length && accepted(value) === null && timed.every((x) => x.set === null)
+          ? check('consent.timing', TIMING, 'unknown', 'No true or false value to time yet: see “Has a true or false value”.')
         : late.length
           ? check('consent.timing', TIMING, 'differs',
             `${late.every((x) => x.set === null) && allSteps.some((x) => x.accepted === null) ? 'No true or false accepted' : 'Not set'} before api_static.js ran on ${late.length} of ${plural(timed.length, 'load')}${late.at(-1)!.set !== null ? `: set at ${formatMs(late.at(-1)!.set!)}, after it ran at ${formatMs(late.at(-1)!.ran)}` : ''}.${then}`,
@@ -913,10 +921,7 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
   }
   storage.sort((a, b) => a.where.localeCompare(b.where) || a.name.localeCompare(b.name));
 
-  if (!har) {
-    const stable = stableCheck(log, groups, allSteps);
-    if (stable) checks.push(stable);
-  }
+  if (stable) checks.push(stable);
 
   return {
     site,

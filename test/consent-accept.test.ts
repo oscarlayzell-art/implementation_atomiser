@@ -40,7 +40,10 @@ test('accepting the banner while DY is never told differs, leads, and says DY ke
   assert.match(c.detail, /DY’s own request still said noConsent=true, so DY kept the visitor opted out: no _dyid, no page views\./);
   assert.match(c.fix ?? '', /^In the Usercentrics accept callback, set DY.userActiveConsent = \{ accepted: true \}/);
   assert.match(r.checks.find((x) => x.id === 'identity.present')!.detail, /noConsent=true, so it stores no ID/);
-  assert.match(r.consent.checks.find((x) => x.id === 'consent.timing')!.detail, /^No true or false accepted before api_static.js ran on 2 of 2 loads/);
+  // No true or false at all: consent.value says so, and timing can't be judged (R13, 0.7.54).
+  const timing = r.consent.checks.find((x) => x.id === 'consent.timing')!;
+  assert.equal(timing.status, 'unknown');
+  assert.match(timing.detail, /see “Has a true or false value”/);
 
   // Go-live QA: tried, DY saw nothing.
   const q = qaReport(log, T0 - 1);
@@ -118,6 +121,6 @@ test('the fix list has one consent fix for an accept DY never heard, with or wit
     const consent = fixList(log, { version: 'test', qa }).fixes.filter((f) => f.page === 'identity');
     assert.deepEqual(consent.map((f) => f.id), ['consent.accept']);
     assert.equal(consent[0].business.title, 'Accepting cookies in your banner doesn’t reach DY');
-    assert.ok(consent[0].checks.includes('consent.timing'));
+    assert.ok(consent[0].checks.includes('consent.value'));
   }
 });
