@@ -676,7 +676,10 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   for (const f of fixes) {
     if (f.paths) continue;
     const closes = closesOf(f);
-    const paths = differs.filter((o) => o.path && closes.some((c) => c.id === o.check.id && (!c.label || c.label === o.check.label))).map((o) => o.path!);
+    // A fix made from one check lists only its own loads: one another fix already covers, such as a
+    // page-view burst, isn't listed on this one too (R9, 0.7.54).
+    const own = (o: Occurrence) => !f.checkLabel || !absorbed.has(o);
+    const paths = differs.filter((o) => o.path && own(o) && closes.some((c) => c.id === o.check.id && (!c.label || c.label === o.check.label))).map((o) => o.path!);
     f.paths = [...new Set(paths)].slice(0, 10);
   }
 
