@@ -871,6 +871,12 @@ function pagesOfLoad(group: PageGroup, moments: CtxMoment[], timing: Check[], si
   });
 }
 
+/** The Context page's "Set before the scripts run" for one load: Setup shows the same verdict. */
+export function contextBeforeCheck(group: PageGroup): Check {
+  const timing = timingChecks(group, ctxMoments(group));
+  return timing.find((c) => c.id === 'context.before') ?? check('context.before', 'Set before the scripts run', 'unknown', unwatchedText(group));
+}
+
 /** One load's own checks and its pages, without the tab-wide parts (map, history). */
 function judgeLoad(log: LogEntry[], groups: PageGroup[], group: PageGroup) {
   const moments = ctxMoments(group);

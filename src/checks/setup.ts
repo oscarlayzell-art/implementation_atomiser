@@ -6,6 +6,8 @@ import { classifyDyUrl, isDyHost, regionOfHost, regionOfSection, sectionIdFromSc
 import { fromPageClock, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { callerLabel, formatMs, hostText, sizeLabel } from '../shared/text.ts';
 import { check, dataOf, type Check } from './types.ts';
+// A cycle with context.ts, used only when a report is built, after both modules have loaded.
+import { contextBeforeCheck } from './context.ts';
 
 export type ScriptFile = 'api_dynamic.js' | 'api_static.js';
 export const SCRIPT_FILES: ScriptFile[] = ['api_dynamic.js', 'api_static.js'];
@@ -383,7 +385,6 @@ export function setupReport(group: PageGroup): SetupReport {
     }
   }
   const dynamic = scripts.find((s) => s.file === 'api_dynamic.js') ?? null;
-  const firstRun = scripts.map((s) => s.ran ?? s.end).filter((n): n is number => n !== null).sort((a, b) => a - b)[0] ?? null;
 
   // ---- Section, data centre and hosts ---------------------------------------------------------
   const sections = new Set<string>();
@@ -542,33 +543,13 @@ export function setupReport(group: PageGroup): SetupReport {
     );
   }
 
-  if (dynamic && har) {
-    // From the HTML alone: an inline script that sets the context, above DY's script tags.
-    const CTX = 'Context set before the scripts run';
-    const first = html && mainTags.length ? Math.min(...mainTags.map((x) => x.index)) : null;
-    const at = html?.context ?? null;
-    checks.push(
-      !html
-        ? check('setup.context-first', CTX, 'unknown', HAR_NO_HTML)
-        : at !== null && first !== null && at < first
-          ? check('setup.context-first', CTX, 'ok', `An inline script sets it in the page's HTML, at tag ${at + 1} of the head, above DY's scripts at tag ${first + 1}.`)
-          : check('setup.context-first', CTX, 'unknown', `${at !== null ? `The page's HTML sets it at tag ${at + 1} of the head, below DY's scripts` : "The page's HTML doesn't set it above DY's scripts"}, and a HAR can't show whether another script set it sooner.`),
-    );
-  } else if (dynamic) {
-    const CTX = 'Context set before the scripts run';
-    const ranAt = dynamic.ran ?? firstRun;
-    const ctxAt = context ? rel(context.t) : null;
-    const auto = notesOf(entries, 'context').find((n) => !setByPage(n));
-    checks.push(
-      ranAt === null
-        ? check('setup.context-first', CTX, 'unknown', "api_dynamic.js hasn't run yet.")
-        : ctxAt === null
-          ? check('setup.context-first', CTX, 'differs',
-            `The page set no context before api_dynamic.js ran at ${ms(ranAt)}${auto ? `, so DY used ${contextType(auto)}` : ''}.`, FIX_ORDER)
-          : ctxAt <= ranAt
-            ? check('setup.context-first', CTX, 'ok', `Set at ${ms(ctxAt)}, before api_dynamic.js ran at ${ms(ranAt)}.`)
-            : check('setup.context-first', CTX, 'differs', `Set at ${ms(ctxAt)}, after api_dynamic.js ran at ${ms(ranAt)}.`, FIX_ORDER),
-    );
+  if (dynamic) {
+    // One rule for "context before the scripts": the Context page's. Setup shows its verdict, so the
+    // two pages can never disagree (they did on 12 of 202 real page loads before 0.7.37).
+    const before = contextBeforeCheck(group);
+    checks.push(before.fix
+      ? { ...before, id: 'setup.context-first', label: 'Context set before the scripts run' }
+      : check('setup.context-first', 'Context set before the scripts run', before.status, before.detail));
   }
 
   // DY and DYO as the watcher last saw them once DY's scripts had run: at the page's load event, and
@@ -611,11 +592,6 @@ export function setupReport(group: PageGroup): SetupReport {
           : 'unknown';
 
   return { watched, installed, sectionId, region, hosts: [...hosts].filter(isDyHost).sort(), scripts, position, timeline, checks };
-}
-
-function contextType(n: NoteEntry): string {
-  const type = dataOf(dataOf(n.data).value).type;
-  return typeof type === 'string' ? type : 'its own default';
 }
 
 function loadSummary(s: ScriptRow): string {
