@@ -4,7 +4,7 @@
 import { useMemo, useState } from 'preact/hooks';
 import { eventsReport, isCustom, shows, type EventFilter, type EventGroup, type EventRow, type EventsReport, type EventStatus, type PropRow } from '../checks/events.ts';
 import type { LogEntry } from '../shared/log.ts';
-import { CheckRow, CopyNote, PageHeader, reportAttrs, StatusIcon, useFile, useMask, useRemembered } from './parts.tsx';
+import { Capsule, CheckRow, CopyNote, PageHeader, reportAttrs, StatusIcon, useFile, useMask, useRemembered } from './parts.tsx';
 import { eventPropCheck, eventRowCheck } from '../checks/report-pack.ts';
 import { clock, detailText } from './view.ts';
 
@@ -37,7 +37,8 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
     <>
       <PageHeader
         title="Events"
-        aside={
+        aside={r.counts.differs > 0 ? <Capsule kind="differs">{r.counts.differs} differ</Capsule> : r.counts.all > 0 ? <Capsule kind="ok">All pass</Capsule> : undefined}
+        action={
           !file && (
             <button type="button" class="icon-btn" aria-label="Clear the log" title="Clear the log" onClick={onClear}>
               <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -47,7 +48,7 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
           )
         }
       >
-        Every dpx event and uia page view in this tab, newest first, kept across pages until you clear it.
+        Every dpx event and uia page view in this tab, newest first.
       </PageHeader>
 
       <div class="filters" role="group" aria-label="Show">

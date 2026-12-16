@@ -2,7 +2,7 @@
 // check rows and page headers.
 
 import { createContext, type ComponentChildren } from 'preact';
-import { useCallback, useContext, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { noteText, type Evidence, type NoteContext } from '../checks/notes.ts';
 import { fixForCheck, type FixList } from '../checks/fixes.ts';
 import { ticketMarkdown } from '../checks/share.ts';
@@ -423,15 +423,61 @@ export function CheckResult({ c, evidence }: { c: Check; evidence?: Evidence | n
   );
 }
 
-export function PageHeader(props: { title: string; where?: string | null; aside?: ComponentChildren; children?: ComponentChildren }) {
+/** Where a page was opened from, when its eyebrow takes you back there (0.7.38): Go-live QA's
+ *  "Validate on <page>", or a fix on its Fixes tab. */
+export interface BackTo {
+  label: string;
+  onBack: () => void;
+}
+export const BackContext = createContext<BackTo | null>(null);
+
+function BackIcon() {
   return (
-    <header class="page-header">
-      {props.where && <span class="where">{props.where}</span>}
-      <div class="title-row">
+    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M15 6l-6 6 6 6" />
+    </svg>
+  );
+}
+
+/**
+ * Every page's frame (0.7.38): the same 112 px on every page, so nothing hops as you switch. An
+ * eyebrow (where you are, or the way back), the page's name in one line with one status chip and
+ * one action, then a summary of up to two lines. Once the page scrolls past it, a 44 px bar keeps
+ * the name, the chip and the way back in view (the panel sets html.ia-condensed).
+ */
+export function PageHeader(props: { title: string; where?: ComponentChildren; aside?: ComponentChildren; action?: ComponentChildren; children?: ComponentChildren }) {
+  const back = useContext(BackContext);
+  const backBtn = back && (
+    <button type="button" class="frame-back" onClick={back.onBack}>
+      <BackIcon />
+      Back to {back.label}
+    </button>
+  );
+  return (
+    <header class="page-header frame">
+      <div class="frame-eyebrow">{backBtn ?? <span class="where">{props.where}</span>}</div>
+      <div class="title-row frame-row">
         <h1>{props.title}</h1>
-        {props.aside}
+        {props.aside && <span class="frame-chip">{props.aside}</span>}
+        <span class="frame-grow" />
+        {props.action && <span class="frame-action">{props.action}</span>}
       </div>
-      {props.children && <p class="lead">{props.children}</p>}
+      <p class="lead frame-sum">{props.children}</p>
+      <div class="frame-mini">
+        {back ? (
+          <button type="button" class="frame-back" tabIndex={-1} onClick={back.onBack}>
+            <BackIcon />
+            {back.label}
+          </button>
+        ) : (
+          <span class="frame-mini-title">{props.title}</span>
+        )}
+        {props.aside && (
+          <span class="frame-chip" aria-hidden="true">
+            {props.aside}
+          </span>
+        )}
+      </div>
     </header>
   );
 }
@@ -549,41 +595,48 @@ export function useRemembered<T extends string | boolean>(key: string, initial: 
   return [value, set];
 }
 
-/** Scrolls a page to a check a fix closes, the one that differs first, and marks it for a moment. */
+/**
+ * Lands a page on a check (0.7.38): the check that differs first among `ids`, centred before the
+ * page's 120 ms fade has shown anything, then outlined once for 1.5 s. Waits a few frames for a page
+ * that is still drawing; gives up quietly when the check isn't on it.
+ */
 export function focusCheck(ids: string[]): void {
-  setTimeout(() => {
+  let tries = 0;
+  const find = (): void => {
     const els = [...document.querySelectorAll<HTMLElement>('[data-report-kind="check"]')].filter((e) => e.offsetParent !== null && ids.includes(e.dataset.reportId ?? ''));
     const el = els.find((e) => e.dataset.reportStatus === 'differs') ?? els[0];
-    if (!el) return;
-    el.scrollIntoView({ block: 'center' });
+    if (!el) {
+      if (++tries < 30) requestAnimationFrame(find);
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    window.scrollTo({ top: Math.max(0, window.scrollY + r.top + r.height / 2 - window.innerHeight / 2), behavior: 'instant' as ScrollBehavior });
+    el.classList.remove('check--focus');
+    void el.offsetWidth;
     el.classList.add('check--focus');
-    setTimeout(() => el.classList.remove('check--focus'), 2400);
-  }, 250);
+    setTimeout(() => el.classList.remove('check--focus'), 1600);
+  };
+  requestAnimationFrame(find);
 }
 
-/** The bar on a page opened from a fix: back to that fix on Go-live QA's Fixes tab. */
-export function BackToFixes(props: { title: string; onBack: () => void }) {
-  return (
-    <div class="back-bar" role="region" aria-label="Opened from a fix">
-      <span class="back-bar-text">From the fix: {props.title}</span>
-      <button type="button" class="btn btn--small" onClick={props.onBack}>
-        ← Back to Fixes
-      </button>
-    </div>
-  );
-}
-
-/** Where a page opened from a fix goes back to, and the account manager's edits to fixes (this panel session only). */
+/**
+ * The way back from a page opened from Go-live QA (0.7.38): from a fix (back to Fixes) or from a
+ * failed test's "Validate on <page>" (back to the steps), shown in that page's eyebrow. Also the
+ * account manager's edits to fixes (this panel session only).
+ */
 export function useFixBack(page: PageId, setPage: (p: PageId) => void) {
-  const [back, setBack] = useState<{ key: string; title: string; on: PageId } | null>(null);
+  const [back, setBack] = useState<{ key: string | null; label: string; on: PageId } | null>(null);
   const [edits, setEdits] = useState<Record<string, string>>({});
-  // Leaving for any other page than the one the fix opened drops the way back.
+  const [focusFix, setFocusFix] = useState<string | null>(null);
+  // Leaving for any other page than the one opened drops the way back.
   useEffect(() => {
     if (back && page !== 'qa' && page !== back.on) setBack(null);
+    if (back && page === 'qa') setBack(null);
+    if (page !== 'qa' && (!back || page !== back.on)) setFocusFix(null);
   }, [page]);
   return {
-    focusFix: page === 'qa' ? back?.key ?? null : null,
-    bar: back && page !== 'qa' ? <BackToFixes title={back.title} onBack={() => setPage('qa')} /> : null,
+    focusFix: page === 'qa' ? focusFix : null,
+    back: back && page === back.on ? { label: back.label, onBack: () => setPage('qa') } : null,
     edits,
     onEdit: (key: string, text: string | null) =>
       setEdits((e) => {
@@ -594,9 +647,51 @@ export function useFixBack(page: PageId, setPage: (p: PageId) => void) {
       }),
     onShow: (key: string, fix: { page: string; checks: string[]; ticket?: { title: string }; business: { title: string } }) => {
       const to = fix.page as PageId;
-      setBack({ key, title: fix.ticket?.title ?? fix.business.title, on: to });
+      setFocusFix(key);
+      setBack({ key, label: 'Fixes', on: to });
       setPage(to);
       focusCheck(fix.checks);
     },
+    onValidate: (to: PageId, checks: string[]) => {
+      setFocusFix(null);
+      setBack({ key: null, label: 'Go-live QA', on: to });
+      setPage(to);
+      focusCheck(checks);
+    },
   };
+}
+
+/**
+ * Each page keeps its own scroll (0.7.38): leave Events far down, open Home and it starts at its
+ * top; come back to Events and it is where you left it. `active`: this panel is the one on screen.
+ */
+export function usePageScroll(page: PageId, active: boolean): void {
+  const ys = useRef(new Map<PageId, number>());
+  const cur = useRef(page);
+  useEffect(() => {
+    if (!active) return;
+    const on = (): void => {
+      ys.current.set(cur.current, window.scrollY);
+    };
+    window.addEventListener('scroll', on, { passive: true });
+    return () => window.removeEventListener('scroll', on);
+  }, [active]);
+  useLayoutEffect(() => {
+    if (cur.current === page) return;
+    cur.current = page;
+    if (active) window.scrollTo({ top: ys.current.get(page) ?? 0, behavior: 'instant' as ScrollBehavior });
+  }, [page]);
+}
+
+/** html.ia-condensed once a page has scrolled past its frame: the 44 px bar shows. */
+export function useCondensedFrame(): void {
+  useEffect(() => {
+    const root = document.documentElement;
+    const on = (): void => {
+      root.classList.toggle('ia-condensed', window.scrollY > 104);
+    };
+    on();
+    window.addEventListener('scroll', on, { passive: true });
+    return () => window.removeEventListener('scroll', on);
+  }, []);
 }

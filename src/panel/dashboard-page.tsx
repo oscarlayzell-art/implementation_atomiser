@@ -14,7 +14,7 @@ import type { CheckStatus } from '../checks/types.ts';
 import { adminUrl, apiLogsUrl, regionOfSection } from '../shared/dy.ts';
 import { stampOf } from '../checks/notes.ts';
 import type { FixList } from '../checks/fixes.ts';
-import { CopyButton, ExternalIcon, FileIcon, Led, MaskButton, RailIcon, reportAttrs, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
+import { CopyButton, ExternalIcon, FileIcon, Led, PageHeader, RailIcon, reportAttrs, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
 import { ShareMenu } from './share-menu.tsx';
 import { pathOf } from './view.ts';
 
@@ -276,43 +276,40 @@ export function DashboardPage(props: {
   const loaded = d.loadedAt === null ? null : file ? stampOf(d.loadedAt) : ago(now - d.loadedAt);
   return (
     <>
-      <header class="dash-head">
-        <div class="dash-site">
-          <span class="dash-initial" aria-hidden="true">
-            {(props.site ?? '?').charAt(0).toUpperCase()}
-          </span>
-          <div class="site">
-            <h1>{props.site ?? 'This tab'}</h1>
-            {path && <span title={path}>{mask.text(path)}</span>}
-          </div>
-          {file ? (
+      <PageHeader
+        title="Home"
+        where={
+          <>
+            {props.site ?? 'This tab'}
+            {path && <span title={path}> · {mask.text(path)}</span>}
+          </>
+        }
+        aside={
+          file ? (
             <span class="file-pill" title={file.name}>
               <FileIcon size={12} />
               {file.visit ? 'Visit' : file.summary.kind === 'har' ? 'HAR' : 'Log'}
             </span>
           ) : (
             <span class="dsi-live">Live</span>
-          )}
-          <MaskButton on={props.masked} onToggle={props.onMask} />
+          )
+        }
+        action={props.visitor && <span class="dash-visitor">{props.visitor}</span>}
+      >
+        DY on this site at a glance. Tap any row to open its page.
+      </PageHeader>
+      {props.inAccount && (
+        <div class="home-under-site">
+          <button type="button" class="home-account" onClick={props.inAccount.onOpen} title="Open this account in My accounts">
+            <RailIcon id="accounts" />
+            <span>
+              {props.inAccount.name}
+              {props.inAccount.sites > 1 ? ` · ${props.inAccount.sites} sites` : ''}
+            </span>
+            <Chevron />
+          </button>
         </div>
-        {(props.inAccount || props.visitor) && (
-          <div class="home-under-site">
-            {props.inAccount ? (
-              <button type="button" class="home-account" onClick={props.inAccount.onOpen} title="Open this account in My accounts">
-                <RailIcon id="accounts" />
-                <span>
-                  {props.inAccount.name}
-                  {props.inAccount.sites > 1 ? ` · ${props.inAccount.sites} sites` : ''}
-                </span>
-                <Chevron />
-              </button>
-            ) : (
-              <span class="home-account home-account--none" />
-            )}
-            {props.visitor && <div class="dash-visitor">{props.visitor}</div>}
-          </div>
-        )}
-      </header>
+      )}
       {props.account}
 
       <section class="block home-impl" aria-label="Implementation">

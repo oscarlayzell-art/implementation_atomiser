@@ -128,7 +128,9 @@ export function ApiPage({ log, report, onNavigate, tabId, now }: { log: LogEntry
   }, [opened, newest, all.length, log]);
   return (
     <LiveContext.Provider value={live}>
-      <PageHeader title="API calls" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} ${loadsWord(file)}` : null} aside={<span class="dsi-tag dsi-tag--api api-setup-tag" title={r.setup.detail}>{r.setup.label}</span>} />
+      <PageHeader title="API" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} ${loadsWord(file)}` : null} aside={<span class="dsi-tag dsi-tag--api api-setup-tag" title={r.setup.detail}>{r.setup.label}</span>}>
+        Choose and engagement calls, checked against the cookies.
+      </PageHeader>
 
       <VisitCard r={r} onNavigate={onNavigate} />
 

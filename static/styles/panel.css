@@ -1448,3 +1448,77 @@ html.report-shooting, html.report-shooting * { cursor: progress !important; }
 .acct-line-ok { display: inline-flex; color: #8fe3b0; }
 .acct-line-x { width: 26px; height: 26px; color: var(--ink-3); }
 .acct-line-more { display: flex; flex-direction: column; gap: 8px; }
+
+/* ==== 0.7.38: a steadier, sleeker panel ==========================================================
+   One frame on every page, one set of timings, one set of parts. Only position, opacity and an
+   opening part's height ever move; with reduced motion on, nothing does. */
+:root {
+  --t-page: 120ms; --t-open: 200ms; --t-close: 150ms; --t-row: 240ms; --t-fade: 180ms; --t-wait: 160ms; --t-chip: 150ms; --t-glow: 1500ms;
+  --out: cubic-bezier(.2, 0, 0, 1); --in: cubic-bezier(.4, 0, 1, 1); --glide: cubic-bezier(.4, 0, .2, 1);
+  --r-sm: 6px; --r-md: 10px; --r-pill: 999px;
+  --differs-ink: #ffc27a; --ok-ink: #8fe3b0; --accent-ink: #c4c3ff;
+  interpolate-size: allow-keywords;
+}
+
+/* The frame: 112 px on every page, title on one line, one chip, one action, two lines of summary. */
+.main { padding-top: 0; }
+.page-fade { display: flex; flex-direction: column; gap: 16px; min-width: 0; animation: ia-page-in var(--t-page) var(--out); }
+@keyframes ia-page-in { from { opacity: 0; } }
+.frame { position: relative; height: 112px; flex: none; display: grid; grid-template-rows: 16px 32px 36px; row-gap: 4px; padding: 12px 0 8px; gap: 4px 0; }
+.frame-eyebrow { min-width: 0; display: flex; align-items: center; }
+.frame .where { display: block; min-width: 0; font-family: var(--font-mono); font-size: 11.5px; line-height: 16px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frame-back { display: inline-flex; align-items: center; gap: 4px; height: 16px; padding: 0; border: 0; background: none; color: var(--accent); font: 500 11.5px/16px var(--font-mono); cursor: pointer; white-space: nowrap; }
+.frame-back:hover { color: var(--accent-ink); }
+.frame-row { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: nowrap !important; }
+.frame-row h1 { flex: 0 0 auto !important; min-width: 0; max-width: 70%; margin: 0; font-size: 20px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frame-chip { flex: 0 1 auto; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; overflow: hidden; }
+.frame-chip > * { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frame-grow { flex: 1 1 0; }
+.frame-action { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.frame-action .btn, .frame-action .icon-btn { min-height: 32px; height: 32px; }
+.frame-sum { margin: 0; min-height: 36px; font-size: 12.5px; line-height: 18px; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* New visitor's question and status open under the frame, over the page, never pushing it. */
+.frame-action .dash-visitor { display: contents; }
+.frame-action .nv-confirm, .frame-action .nv-status { position: absolute; left: 0; right: 0; top: 108px; z-index: 6; margin: 0; box-shadow: 0 12px 32px rgba(0, 0, 0, .55); }
+.frame-action .nv-status { padding: 8px 10px; border-radius: var(--r-md); background: var(--surface-raised); border: 1px solid var(--line-strong); }
+/* At 300 px of content or less, the action keeps its icon only. */
+@container (max-width: 300px) { .frame-action .btn { width: 32px; padding: 0; font-size: 0; gap: 0; } }
+.main { container-type: inline-size; }
+
+/* The condensed bar: once the page scrolls past its frame, 44 px with the name, chip and way back. */
+.frame-mini { position: fixed; top: 0; left: var(--rail-width, 72px); right: 0; z-index: 30; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 14px 0 16px;
+  background: var(--bg); border-bottom: 1px solid var(--line); opacity: 0; visibility: hidden; transform: translateY(-6px);
+  transition: opacity var(--t-chip) var(--out), transform var(--t-chip) var(--out), visibility 0s linear var(--t-chip); }
+html.ia-condensed .frame-mini { opacity: 1; visibility: visible; transform: none; transition: opacity var(--t-chip) var(--out), transform var(--t-chip) var(--out), visibility 0s; }
+.frame-mini-title { min-width: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frame-mini .frame-back { font-size: 12px; }
+.main.reporting .frame-mini { display: none; }
+/* Pages below a frame that is condensed keep their anchors clear of the bar. */
+html { scroll-padding-top: 52px; }
+
+/* Home: the account line under the frame, quiet. */
+.home-under-site { min-height: 0; margin-top: -8px; }
+
+/* Landing from Validate or a fix: outlined once, then fading out over 1.5 s. */
+.check--focus { outline: none !important; animation: ia-glow var(--t-glow) var(--out); border-radius: 8px; }
+@keyframes ia-glow {
+  0% { box-shadow: inset 0 0 0 2px rgba(255, 176, 84, 0); background-color: transparent; }
+  12% { box-shadow: inset 0 0 0 2px rgba(255, 176, 84, .95); background-color: rgba(255, 176, 84, .07); }
+  65% { box-shadow: inset 0 0 0 2px rgba(255, 176, 84, .7); background-color: rgba(255, 176, 84, .05); }
+  100% { box-shadow: inset 0 0 0 2px rgba(255, 176, 84, 0); background-color: transparent; }
+}
+
+/* Folds open over 200 ms (height and fade); chevrons turn in 150 ms. */
+.ev-detail, .qa-step-body, .fold-body, .api-fold-body, .dash-fold-body, .ctx-fold-body, .detail, .home-values-body, .acct-open {
+  animation: ia-fold-open var(--t-open) var(--out); overflow: clip; }
+@keyframes ia-fold-open { from { height: 0; opacity: 0; } }
+.page-head .chevron, .fold-chevron, .qa-step-head .qa-chev, .dsi-card__chevron { transition: transform var(--t-chip) var(--out) !important; }
+
+/* Chips, counts, the pill: colour and opacity only. */
+.dsi-capsule, .dsi-filter, .dsi-led { transition: background-color var(--t-chip) var(--out), color var(--t-chip) var(--out), border-color var(--t-chip) var(--out); }
+.dsi-mono, .dsi-filter .dsi-mono { font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fade, .ev-detail, .qa-step-body, .fold-body, .api-fold-body, .dash-fold-body, .ctx-fold-body, .detail, .home-values-body, .acct-open, .check--focus, .ev-fresh { animation: none !important; }
+  .frame-mini, .ev-group, .ev-group::before, .ev-row-wrap, .newpill { transition: none !important; }
+}

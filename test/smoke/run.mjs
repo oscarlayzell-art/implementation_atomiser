@@ -311,8 +311,9 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(/Home[\s\S]*QA[\s\S]*Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Errors[\s\S]*Log[\s\S]*Open\s*Wrong\?\s*$/.test(rail) && !rail.includes('Re-check') && (await panel.locator('.live-dot').count()) === 1,
     'rail shows Home, QA, Setup, Context, Events, API, Experiences, Identity, Errors, Log, Open and Wrong? (no Re-check since 0.7.8), with the live dot');
   let text = await panel.locator('main').innerText();
-  const head = (await panel.locator('.dash-head').innerText()).replace(/\s+/g, ' ');
-  check((await panel.locator('main h1').innerText()) === 'localhost' && head.includes('/product/socks') && head.includes('Live') && head.includes('New visitor'),
+  // From 0.7.40 every page has the same frame: the title is the rail's name, the site and page above it.
+  const head = (await panel.locator('main .frame').first().innerText()).replace(/\s+/g, ' ');
+  check((await panel.locator('main h1').first().innerText()) === 'Home' && head.includes('localhost') && head.includes('/product/socks') && head.includes('Live') && head.includes('New visitor'),
     `Home: the header names the site and the page, with New visitor (${head.slice(0, 200)})`);
   // Home from 0.7.25: the implementation first, in four large answers. Labels are set in capitals
   // by the stylesheet, which innerText follows.
@@ -361,7 +362,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(typeBoxes.length === 4 && typeBoxes.map((x) => x.replace(/^– /, '').split(' ')[0]).join(' | ') === 'HOMEPAGE | CATEGORY | PRODUCT | CART' && typeBoxes[3].endsWith('Not seen'), `Home: the visit by page type (${typeBoxes.join(' | ')})`);
   const homeQaCard = (await panel.locator('section[aria-label="Go-live QA"]').innerText()).replace(/\s+/g, ' ');
   check(/No run on this site yet Start Go-live QA$/.test(homeQaCard), `Home: Go-live QA with no run yet (${homeQaCard})`);
-  check(!(await panel.locator('.dash-counts, .dash-pair, .answers, .dash-head .facts').count()), 'Home: no count tiles, chips or tall answer cards any more');
+  check(!(await panel.locator('.dash-counts, .dash-pair, .answers, .frame .facts').count()), 'Home: no count tiles, chips or tall answer cards any more');
   check(text.includes('Watching only. Nothing leaves this browser.'), 'Home: says it only watches');
   await shots('dashboard');
 
@@ -380,7 +381,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await openPage('Home');
 
   // Masking: one click hides IDs and cookie values everywhere, and is remembered.
-  await panel.locator('main').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
+  await panel.locator('nav.rail').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
   await wait(200);
   const shown = [];
   for (const name of ['Home', 'API', 'Events', 'Identity', 'Log']) {
@@ -599,7 +600,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(text.includes('DY cookies were written after consent.'), 'DY cookies judged by the consent at the time');
   check(text.includes('Also in local storage, same value'), "Identity shows DY's copy of _dyid in local storage");
   await shots('identity');
-  await panel.locator('main').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
+  await panel.locator('nav.rail').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
   await wait(200);
   text = await panel.locator('main').innerText();
   check(!text.includes(DYID) && text.includes('Show IDs'), 'Mask IDs hides both IDs');

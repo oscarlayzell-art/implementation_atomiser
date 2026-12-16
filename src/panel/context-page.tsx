@@ -69,7 +69,9 @@ export function ContextPage({ log, report, now = Infinity, starting = null }: {
         title="Context"
         where={shownPage ? whereOf(shownPage.url) : shownReport.url ? whereOf(shownReport.url) : null}
         aside={ctx?.type ? <span class="type-capsule dsi-mono">{ctx.type}</span> : <Capsule kind="none">{settled ? 'No context' : 'No context yet'}</Capsule>}
-      />
+      >
+        The page context DY was told on each page type.
+      </PageHeader>
 
       {loading && (
         <div class="ctx-checking" role="status">

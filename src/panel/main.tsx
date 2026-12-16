@@ -33,7 +33,7 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { Atomise, FileContext, FileIcon, focusCheck, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useFixBack, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
+import { Atomise, BackContext, FileContext, useCondensedFrame, usePageScroll, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useFixBack, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
 import { PANEL_LOGO } from './atomise.ts';
@@ -1122,6 +1122,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   // A report pack opens on the page it was made on.
   const [page, setPage] = useState<PageId>(() => openingPage(file));
   const fixBack = useFixBack(page, setPage);
+  usePageScroll(page, true);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
@@ -1277,10 +1278,11 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         ) : (
           <FileBanner file={file} onClose={props.onClose} />
         )}
+        <BackContext.Provider value={fixBack.back}>
+        <div class="page-fade" key={page}>
         {page === 'home' && (
           <DashboardPage d={dash} site={site} now={now} masked={masked} onMask={setMasked} onNavigate={setPage} qa={{ done: qaRun.done, total: qaRun.total }} share={share} />
         )}
-        {fixBack.bar}
         {page === 'qa' && (
           <QaPage
             report={qaRun}
@@ -1302,10 +1304,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             edits={fixBack.edits}
             onEdit={fixBack.onEdit}
             onShow={fixBack.onShow}
-            onValidate={(to, ids) => {
-              setPage(to);
-              focusCheck(ids);
-            }}
+            onValidate={fixBack.onValidate}
           />
         )}
         {page === 'setup' && (current ? <SetupPage group={current} report={reports.setup} /> : empty)}
@@ -1337,6 +1336,8 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             />
           </>
         )}
+        </div>
+        </BackContext.Provider>
       </main>
     </div>
     </ShareContext.Provider>
@@ -1423,6 +1424,7 @@ function TabPanel(props: TabPanelProps) {
   const [page, setPage] = useState<PageId>(props.initialPage);
   useEffect(() => props.onPage(tab.tabId, page), [page]);
   const fixBack = useFixBack(page, setPage);
+  usePageScroll(page, shown);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
@@ -1817,6 +1819,8 @@ function TabPanel(props: TabPanelProps) {
           {missed && !missed.starting && missed.group.page && (
             <MissedNotice path={pathOf(missed.group.page.url)} shown={current?.page ? pathOf(current.page.url) : null} onReload={() => void reload()} />
           )}
+          <BackContext.Provider value={fixBack.back}>
+          <div class="page-fade" key={page}>
           {page === 'home' && (
             <DashboardPage
               d={dash}
@@ -1849,7 +1853,6 @@ function TabPanel(props: TabPanelProps) {
               <SavedData />
             </DashboardPage>
           )}
-          {fixBack.bar}
           {page === 'qa' && (
             <QaPage
               report={qaRun}
@@ -1873,10 +1876,7 @@ function TabPanel(props: TabPanelProps) {
               edits={fixBack.edits}
               onEdit={fixBack.onEdit}
               onShow={fixBack.onShow}
-            onValidate={(to, ids) => {
-              setPage(to);
-              focusCheck(ids);
-            }}
+            onValidate={fixBack.onValidate}
               tabId={qa ? tab.tabId : null}
               onDeleteRun={site ? (id) => void deleteRun(site, id).then(() => setShownRun((s) => (s === id ? null : s))) : null}
               view={qaView}
@@ -1902,6 +1902,8 @@ function TabPanel(props: TabPanelProps) {
               {footer}
             </>
           )}
+          </div>
+          </BackContext.Provider>
         </main>
       </div>
       </ShareContext.Provider>
@@ -1982,6 +1984,7 @@ function App() {
   const windowId = useWindowId();
   const followed = useActiveTab(windowId);
   const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
+  useCondensedFrame();
   // My accounts: sites opened in a new tab, and where each one's panel should land.
   const [intents, setIntents] = useState<ReadonlyMap<number, OpenIntent>>(new Map());
   const onIntentDone = useCallback((id: number) => {

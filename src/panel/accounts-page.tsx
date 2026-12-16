@@ -45,7 +45,7 @@ import {
 import { adminUrl } from '../shared/dy.ts';
 import { AnsweredLine, Ask, type Answered } from './accounts-ask.tsx';
 import { saveStore, useAccounts, useAccountsInput } from './accounts-data.ts';
-import { useRemembered } from './parts.tsx';
+import { PageHeader, useRemembered } from './parts.tsx';
 
 /** Where opening a site lands: QA, on a saved run, on its Steps or Fixes. */
 export interface OpenIntent {
@@ -401,30 +401,39 @@ function List(props: { accounts: AccountView[]; now: number; onOpen: OpenSite; o
   const onTab: Tab = tab === 'colleagues' && anyTheirs ? 'colleagues' : 'mine';
   return (
     <>
-      <header class="page-header">
-        <span class="where">
-          {onTab === 'mine' ? `${plural(visible.length, 'account')} · ${plural(sections, 'section')}` : `${plural(theirs.length, 'account')} checked for colleagues`}
-        </span>
-        <div class="title-row">
-          {props.compact ? <h2 class="acct-h">My accounts</h2> : <h1>My accounts</h1>}
-          {!adding && (
+      {props.compact ? (
+        <header class="page-header">
+          <span class="where">{onTab === 'mine' ? `${plural(visible.length, 'account')} · ${plural(sections, 'section')}` : `${plural(theirs.length, 'account')} checked for colleagues`}</span>
+          <div class="title-row">
+            <h2 class="acct-h">My accounts</h2>
+            {!adding && (
             <button type="button" class="btn btn--primary btn--small" onClick={() => setAdding(true)}>
               <Icon d={PLUS_D} />
               Add account
             </button>
           )}
-        </div>
-        {anyTheirs && (
-          <div class="acct-tabs" role="tablist" aria-label="Whose accounts">
-            <button type="button" role="tab" aria-selected={onTab === 'mine'} onClick={() => setTab('mine')}>
-              Mine <span class="muted">{visible.length}</span>
-            </button>
-            <button type="button" role="tab" aria-selected={onTab === 'colleagues'} onClick={() => setTab('colleagues')}>
-              For colleagues <span class="muted">{theirs.length}</span>
-            </button>
           </div>
-        )}
-      </header>
+        </header>
+      ) : (
+        <PageHeader title="Accounts" where={onTab === 'mine' ? `${plural(visible.length, 'account')} · ${plural(sections, 'section')}` : `${plural(theirs.length, 'account')} checked for colleagues`} action={!adding && (
+            <button type="button" class="btn btn--primary btn--small" onClick={() => setAdding(true)}>
+              <Icon d={PLUS_D} />
+              Add account
+            </button>
+          )}>
+          Sites grouped by DY section ID: where to spend your time.
+        </PageHeader>
+      )}
+      {anyTheirs && (
+        <div class="acct-tabs" role="tablist" aria-label="Whose accounts">
+          <button type="button" role="tab" aria-selected={onTab === 'mine'} onClick={() => setTab('mine')}>
+            Mine <span class="muted">{visible.length}</span>
+          </button>
+          <button type="button" role="tab" aria-selected={onTab === 'colleagues'} onClick={() => setTab('colleagues')}>
+            For colleagues <span class="muted">{theirs.length}</span>
+          </button>
+        </div>
+      )}
       {adding && (
         <AddForm
           onDone={(id) => {

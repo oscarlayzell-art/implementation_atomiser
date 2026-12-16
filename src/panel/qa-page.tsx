@@ -887,18 +887,18 @@ export function QaPage(props: QaPageProps) {
         title="Go-live QA"
         where={where}
         aside={
-          <span class="title-aside">
-            <Capsule kind={statuses.some((s) => s === 'differs' || s === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{done} of {total}</Capsule>
-            {props.share && <ShareMenu list={props.share} edits={props.edits} plainText={checklist} plainLabel="Copy the checklist as plain text" ticket={props.ticket ?? null} ticketLogin={testLogin} />}
-          </span>
+          <Capsule kind={statuses.some((s) => s === 'differs' || s === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{done} of {total}</Capsule>
+        }
+        action={
+          props.share ? <ShareMenu list={props.share} edits={props.edits} plainText={checklist} plainLabel="Copy the checklist as plain text" ticket={props.ticket ?? null} ticketLogin={testLogin} /> : undefined
         }
       >
         {file
-          ? 'The journey in this file, step by step. A step it doesn’t cover says what to do when recording one.'
+          ? 'The journey in this file, step by step.'
           : replaying
             ? null
             : q
-            ? 'Browse the journey: home, a category, a product with an Add to Cart, the cart, a test order, and a login. Each step ticks once the tool has seen it pass.'
+            ? 'Browse the journey. Each step ticks once the tool has seen it pass.'
             : null}
       </PageHeader>
       {replaying && <ReplayRunning run={rp!} />}

@@ -2,7 +2,9 @@
 // keeps the tab's own panel behind an opened file (0.7.14). The smoke tests look at what's on
 // screen: every CSS locator on the panel leaves out what's inside a panel kept hidden (class
 // tab-view--kept). It stays a plain CSS selector, so it also works inside filter({ has }).
-const KEPT = ':not(.tab-view--kept *)';
+// From 0.7.40 the slim bar shown once a page scrolls (frame-mini) repeats the title's chip; it is
+// left out too, so each locator finds the page's own copy.
+const KEPT = ':not(.tab-view--kept *):not(.frame-mini *)';
 
 /** Each selector of a comma list, with the kept panels left out. */
 export function notKept(selector) {
