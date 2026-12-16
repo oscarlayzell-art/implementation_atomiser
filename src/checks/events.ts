@@ -21,8 +21,10 @@ const FIX_CART_VALUE = "Send the whole cart's value: price times quantity of eve
 const FIX_SKUS = "Use the feed's SKU in every event. Items left in the cart from an earlier visit also explain a difference";
 const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
 const FIX_TXN = 'Send the order number as uniqueTransactionId';
-const FIX_CURRENCY = 'Add currency to every revenue event';
-const FIX_SYNC = 'Fire sync-cart-v1 on every page load';
+// A section takes several currencies (each event's currency says which), and an event without one
+// counts in the section's primary currency (Oscar, 14 Dec 2026). Only a malformed code is a fault.
+const FIX_CURRENCY = 'Send currency as a three-letter code such as EUR, or leave it out so DY uses the section’s primary currency';
+const FIX_SYNCED = 'Send the same SKU in Add to Cart and in the cart: the product feed’s SKU in both';
 const FIX_TWICE = 'Look for a duplicate listener or a second tag';
 const FIX_CUID = 'Send the CUID (or hashedEmail), with one CUID type across the section';
 const FIX_HASHED_EMAIL = 'Send hashedEmail as the SHA-256 of the lowercased, trimmed email: 64 lowercase hex characters';
@@ -348,6 +350,22 @@ function addedBy(events: Array<{ e: LogEntry; t: number; dyType: string | null; 
   return { skus, adds, listed };
 }
 
+/** SKUs an Add to Cart sent since the last Sync Cart or Purchase before an event (less removals), with when. */
+function addedSince(events: Array<{ e: LogEntry; t: number; dyType: string | null; id: unknown }>, upTo: LogEntry): Map<string, number> {
+  const added = new Map<string, number>();
+  for (const ev of events) {
+    if (ev.e === upTo || ev.t > upTo.t) break;
+    if (ev.dyType === 'sync-cart-v1' || ev.dyType === 'purchase-v1') added.clear();
+    if (isMissing(ev.id) || ev.id === '') continue;
+    if (ev.dyType === 'add-to-cart-v1') added.set(String(ev.id), ev.t);
+    else if (ev.dyType === 'remove-from-cart-v1') added.delete(String(ev.id));
+  }
+  return added;
+}
+
+/** "13:43:23", in the browser's time zone. */
+const clock = (t: number): string => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
 function finish(r: Omit<EventRow, 'status' | 'differs' | 'checked' | 'fix'>, custom: boolean): EventRow {
   const all: Array<{ status: CheckStatus | null; fix?: string }> = [...r.props, ...r.checks];
   const ran = all.filter((x) => x.status !== null && x.status !== 'na');
@@ -486,6 +504,16 @@ export function eventsReport(log: LogEntry[]): EventsReport {
               : never.length ? check('event.skus', label, 'differs', `${list(never)} ${never.length === 1 ? 'is' : 'are'} in the cart, but no Add to Cart in this visit sent ${never.length === 1 ? 'it' : 'them'}, and no earlier cart listed ${never.length === 1 ? 'it' : 'them'}.`, FIX_SKUS)
                 : check('event.skus', label, 'ok', `${items.length === 1 ? 'The SKU matches' : `All ${plural(items.length, 'SKU')} match`} an Add to Cart${listed ? ' or an earlier cart' : ''}.`));
           }
+          if (std.kind === 'sync' && items) {
+            const added = addedSince(timeline, e);
+            if (added.size) {
+              const inCart = new Set(items.map((x) => x.productId));
+              const left = [...added.keys()].filter((sku) => !inCart.has(sku));
+              checks.push(check('event.synced', 'Lists what was just added', left.length ? 'differs' : 'ok', left.length
+                ? `${list(left)} ${left.length === 1 ? 'was' : 'were'} added at ${list(left.map((sku) => clock(added.get(sku)!)))}, but ${left.length === 1 ? 'isn’t' : 'aren’t'} in this cart.`
+                : `${added.size === 1 ? 'The SKU' : `All ${plural(added.size, 'SKU')}`} added since the last cart ${added.size === 1 ? 'is' : 'are'} in it.`, left.length ? FIX_SYNCED : undefined));
+            }
+          }
           if (std.kind === 'purchase') {
             const id = isMissing(p.uniqueTransactionId) || p.uniqueTransactionId === '' ? null : String(p.uniqueTransactionId);
             const before = purchases.length;
@@ -587,13 +615,15 @@ export function eventsReport(log: LogEntry[]): EventsReport {
 
   // Across the tab.
   const tabChecks: Check[] = [];
-  if (syncLoads.some((x) => x.has)) {
-    const SYNC = 'Sync Cart on every page load';
-    const without = syncLoads.filter((x) => !x.has);
-    for (const x of without) x.group.checks.push(check('event.sync', SYNC, 'differs', 'No Sync Cart on this page load, though the site sends it on others.', FIX_SYNC));
-    tabChecks.push(without.length
-      ? check('event.sync', SYNC, 'differs', `Sent on ${syncLoads.length - without.length} of ${plural(syncLoads.length, 'page load')}. Missing on ${list([...new Set(without.map((x) => x.group.path))].slice(0, 4))}.`, FIX_SYNC)
-      : check('event.sync', SYNC, 'ok', `Sent on all ${plural(syncLoads.length, 'page load')}.`));
+  // Sync Cart is optional (Oscar, 14 Dec 2026): some sites send it on every page load, some after
+  // each cart change, some never. Whether and when it's sent is a note; its values are what's checked.
+  if (syncLoads.length) {
+    const SYNC = 'Sync Cart (optional)';
+    const sent = syncLoads.filter((x) => x.has).length;
+    const syncs = dpxAll.filter((e) => decoded.get(e)!.dyType === 'sync-cart-v1').length;
+    tabChecks.push(check('event.sync', SYNC, 'na', syncs
+      ? `Sent ${plural(syncs, 'time')}, on ${sent} of ${plural(syncLoads.length, 'page load')}. Not every site needs it, and some send it after each cart change instead; its values are checked on each event.`
+      : 'Not sent in this visit. Not every site needs it, and some send it only after a cart change.'));
   }
   if (orders.length) {
     const late = orders.filter((o) => o.status === 'differs').length;
@@ -606,17 +636,23 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   }
   const revenue = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && REVENUE.has(ev.dyType));
   if (revenue.length) {
-    const CUR = 'The same currency on every revenue event';
+    const CUR = 'Currency on revenue events';
     const codes = revenue.map((ev) => (isMissing(ev.props?.currency) ? null : String(ev.props!.currency)));
     const sent = [...new Set(codes.filter((x): x is string => x !== null))];
     const none = codes.filter((x) => x === null).length;
-    tabChecks.push(sent.length > 1
-      ? check('event.currency', CUR, 'differs', `${list(sent)} on different events.`, FIX_CURRENCY)
-      : sent.length && none
-        ? check('event.currency', CUR, 'differs', `${sent[0]} on ${codes.length - none} of ${plural(codes.length, 'revenue event')}; the others send no currency.`, FIX_CURRENCY)
-        : sent.length
-          ? check('event.currency', CUR, 'ok', `${sent[0]} on every revenue event.`)
-          : check('event.currency', CUR, 'ok', 'No currency sent, so DY uses the section\'s. Only sites with more than one currency need it.'));
+    const count = (c: string) => codes.filter((x) => x === c).length;
+    const seen = sent.length === 1
+      ? `${sent[0]} on ${none ? `${codes.length - none} of ${plural(codes.length, 'revenue event')}` : codes.length === 1 ? 'the revenue event' : `all ${codes.length} revenue events`}`
+      : `${list(sent.map((c) => `${c} on ${count(c)}`))} of ${plural(codes.length, 'revenue event')}`;
+    // Several currencies are fine. A basket that changes currency mid-visit (a market switch, say)
+    // is shown as a note, not a fault: DY takes each event in the currency it names.
+    const order = codes.filter((x): x is string => x !== null);
+    const switches = order.filter((c, i) => i > 0 && c !== order[i - 1]).length;
+    const path = switches ? ` The basket changed currency ${switches === 1 ? 'once' : `${switches} times`} (${order.filter((c, i) => i === 0 || c !== order[i - 1]).join(' → ')}).` : '';
+    const missing = none ? ` ${plural(none, 'other')} ${none === 1 ? 'sends' : 'send'} no currency, so DY counts ${none === 1 ? 'it' : 'them'} in the section’s primary currency, which this tool can’t see.` : '';
+    tabChecks.push(sent.length
+      ? check('event.currency', CUR, none ? 'na' : 'ok', `${seen}.${sent.length > 1 ? ' A section takes several currencies: each event’s currency says which.' : ''}${path}${missing}`)
+      : check('event.currency', CUR, 'na', `No currency sent, so DY counts ${codes.length === 1 ? 'the revenue event' : `all ${codes.length} revenue events`} in the section’s primary currency, which this tool can’t see.`));
   }
   const ids = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && STANDARD[ev.dyType]?.kind === 'identify');
   if (ids.length) {

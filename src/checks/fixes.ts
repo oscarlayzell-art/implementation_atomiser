@@ -715,7 +715,9 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   if (typesOk.length) working.push(WORKING.types(typesOk));
   const consent = r.identity.consent.checks;
   if (consent.some((c) => c.id === 'consent.timing' && c.status === 'ok') && consent.some((c) => c.id === 'consent.wait' && c.status === 'ok')) working.push(WORKING.consent);
-  const basketOk = carts.length > 0 && carts.every((x) => ['productId', 'quantity', 'currency'].every((k) => x.row.props.some((p) => p.key === k && p.status === 'ok')));
+  // currency may be left out (DY then uses the section's primary currency); when sent, it must be a code.
+  const basketOk = carts.length > 0 && carts.every((x) => ['productId', 'quantity'].every((k) => x.row.props.some((p) => p.key === k && p.status === 'ok'))
+    && x.row.props.every((p) => p.key !== 'currency' || p.status === 'ok'));
   if (basketOk) working.push(WORKING.basket);
   if (tested.length && unreported.length === found.length) working.push(WORKING.clicks(tested.length, [...new Set(tested.flatMap((c) => (c.reported ? [c.reported.type] : [])))], found.length));
 

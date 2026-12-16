@@ -122,7 +122,7 @@ test('Purchase: an order number, sent once, with SKUs this visit added', () => {
   assert.equal(stranger.checks.find((c) => c.id === 'event.skus')?.detail, 'SKU-OLD is in the cart, but no Add to Cart in this visit sent it, and no earlier cart listed it.');
 });
 
-test('Sync Cart: the whole cart as value, SKUs from this visit, and on every page load once the site uses it', () => {
+test('Sync Cart: optional, so only its values are judged', () => {
   const cart = [{ productId: 'SKU-1', quantity: 2, itemPrice: 10 }, { productId: 'SKU-OLD', quantity: 1, itemPrice: 5 }];
   const sync = { dyType: 'sync-cart-v1', value: 25, cart };
   const log = [
@@ -133,11 +133,23 @@ test('Sync Cart: the whole cart as value, SKUs from this visit, and on every pag
   const s = row(r, 'Sync Cart');
   assert.equal(prop(s, 'value')?.status, 'ok');
   assert.equal(s.checks.find((c) => c.id === 'event.skus')?.status, 'unknown', 'Sync Cart fired before this visit added anything');
+  // Some sites send it after each cart change, some never (Oscar, 14 Dec 2026): a note, never a fault.
   const tab = r.checks.find((c) => c.id === 'event.sync');
-  assert.equal(tab?.status, 'differs');
-  assert.equal(tab?.detail, 'Sent on 1 of 2 page loads. Missing on /.');
-  assert.equal(tab?.fix, 'Fire sync-cart-v1 on every page load');
-  assert.equal(r.groups[0].checks.find((c) => c.id === 'event.sync')?.status, 'differs', 'the home page load is marked');
+  assert.equal(tab?.status, 'na');
+  assert.equal(tab?.label, 'Sync Cart (optional)');
+  assert.equal(tab?.detail, 'Sent 1 time, on 1 of 2 page loads. Not every site needs it, and some send it after each cart change instead; its values are checked on each event.');
+  assert.equal(r.groups[0].checks.find((c) => c.id === 'event.sync'), undefined, 'a page load without it is not marked');
+  assert.equal(eventsReport(productLoad([[5000, 'Add to Cart', ADD]])).checks.find((c) => c.id === 'event.sync')?.status, 'na');
+
+  // A Sync Cart after an Add to Cart should list the SKU just added.
+  const after = (items: typeof cart) => row(eventsReport(productLoad([[5000, 'Add to Cart', ADD], [7000, 'Sync Cart', { ...sync, value: 25, cart: items }]])), 'Sync Cart')
+    .checks.find((c) => c.id === 'event.synced');
+  assert.equal(after(cart)?.status, 'ok');
+  assert.equal(after(cart)?.detail, 'The SKU added since the last cart is in it.');
+  const lost = after([{ productId: 'SKU-7', quantity: 2, itemPrice: 10 }, { productId: 'SKU-OLD', quantity: 1, itemPrice: 5 }]);
+  assert.equal(lost?.status, 'differs');
+  assert.match(lost!.detail, /^SKU-1 was added at \d\d:\d\d:\d\d, but isn’t in this cart\.$/);
+  assert.equal(lost?.fix, 'Send the same SKU in Add to Cart and in the cart: the product feed’s SKU in both');
 
   const wrong = row(eventsReport(productLoad([[150, 'Sync Cart', { ...sync, value: 20 }]])), 'Sync Cart');
   assert.equal(prop(wrong, 'value')?.check, 'The items add up to 25');
@@ -241,11 +253,28 @@ test('page views: one per page load and context, none missing', () => {
   assert.equal(replaced.groups.length, 1);
 });
 
-test('mixed currencies across revenue events differ', () => {
-  const r = eventsReport(productLoad([[5000, 'Add to Cart', ADD], [9000, 'Add to Cart', { ...ADD, currency: undefined, quantity: 1, value: 10 }]]));
-  const cur = r.checks.find((c) => c.id === 'event.currency');
-  assert.equal(cur?.status, 'differs');
-  assert.equal(cur?.detail, 'GBP on 1 of 2 revenue events; the others send no currency.');
+test('several currencies and a missing currency are notes, not faults', () => {
+  const cur = (adds: Array<Record<string, unknown>>) =>
+    eventsReport(productLoad(adds.map((p, i) => [5000 + i * 2000, 'Add to Cart', { ...ADD, ...p }] as [number, string, Record<string, unknown>]))).checks.find((c) => c.id === 'event.currency');
+
+  // A section takes several currencies: each event's currency says which (Oscar, 14 Dec 2026).
+  const mixed = cur([{}, { currency: 'EUR' }, {}]);
+  assert.equal(mixed?.status, 'ok');
+  assert.equal(mixed?.label, 'Currency on revenue events');
+  assert.equal(mixed?.detail, 'GBP on 2 and EUR on 1 of 3 revenue events. A section takes several currencies: each event’s currency says which. The basket changed currency 2 times (GBP → EUR → GBP).');
+  assert.equal(mixed?.fix, undefined);
+
+  const one = cur([{}, {}]);
+  assert.equal(one?.status, 'ok');
+  assert.equal(one?.detail, 'GBP on all 2 revenue events.');
+
+  // Without a currency DY uses the section's primary one, which the log doesn't show: info only.
+  const some = cur([{}, { currency: undefined }]);
+  assert.equal(some?.status, 'na');
+  assert.equal(some?.detail, 'GBP on 1 of 2 revenue events. 1 other sends no currency, so DY counts it in the section’s primary currency, which this tool can’t see.');
+  const noneSent = cur([{ currency: undefined }]);
+  assert.equal(noneSent?.status, 'na');
+  assert.equal(noneSent?.detail, 'No currency sent, so DY counts the revenue event in the section’s primary currency, which this tool can’t see.');
 });
 
 test('rows are newest first, in page loads newest first', () => {
