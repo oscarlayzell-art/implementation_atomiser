@@ -25,7 +25,7 @@ import {
 import { parseSetCookie } from '../shared/decode.ts';
 import { decisionHash, findDyIds, type DyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
-import { blindCookieReads, groupByPage, pageIndexAt, pagesOf, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
+import { blindCookieReads, groupByPage, pageIndexAt, pagesOf, type CookieChangeEntry, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
 import { clockOf, HAR_ONLY, isKnownLoad, notesOf, scriptFileOf } from './setup.ts';
 import { ctxData, ctxMoments, ctxText, type Ctx } from './signals.ts';
@@ -315,6 +315,39 @@ function idRow(field: string, cookie: IdCookieName, sent: string | null, at: Coo
   return at.value === null
     ? { ...base, status: 'ok', text: `Not sent, and no ${cookie} on the page yet: fine on a first visit` }
     : { ...base, status: 'differs', text: `Not sent, though ${cookie} was on the page` };
+}
+
+/** Minutes, rounded, for "18 min". */
+const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
+
+/**
+ * Why a call sent a session other than the page's _dyjsession, when the log shows it: the value is
+ * a session that had already expired (DY's script ends one after 30 minutes without activity), and
+ * which other cookies on the page still held it (a site keeping its own copy reads that stale copy).
+ */
+function staleSessionRow(row: IdRow, log: LogEntry[], t: number): IdRow {
+  if (row.cookie !== '_dyjsession' || row.status !== 'differs' || !row.sent) return row;
+  const sent = row.sent;
+  const ended = log.filter((e): e is CookieChangeEntry => e.k === 'cookie-change' && e.t <= t && e.removed && e.cookie.name === '_dyjsession' && e.cookie.value === sent && /expired/.test(e.cause) && e.cause !== 'expired_overwrite').at(-1);
+  // Other cookies whose value at t was the session sent.
+  const held = new Map<string, string | null>();
+  const unread = blindCookieReads(log);
+  for (const e of [...log].sort((a, b) => a.t - b.t)) {
+    if (e.t > t) break;
+    if (e.k === 'cookies' && !unread.has(e.t)) {
+      for (const name of [...held.keys()]) if (!e.cookies.some((c) => c.name === name)) held.set(name, null);
+      for (const c of e.cookies) if (!TRACKED.includes(c.name)) held.set(c.name, c.value);
+    } else if (e.k === 'cookie-change' && !TRACKED.includes(e.cookie.name)) {
+      held.set(e.cookie.name, e.removed ? null : e.cookie.value);
+    }
+  }
+  const copies = [...held].filter(([, v]) => v === sent).map(([name]) => name);
+  const parts: string[] = [];
+  const endedAt = ended ? (ended.cookie.expirationDate ? Math.min(ended.t, ended.cookie.expirationDate * 1000) : ended.t) : 0;
+  if (ended) parts.push(`${idTail(sent)} is the session that expired ${minutes(t - endedAt)} before, after 30 minutes without activity, and DY’s script had started ${idTail(row.onPage ?? '')}`);
+  if (copies.length) parts.push(`the site’s own cookie ${list(copies)} still held ${idTail(sent)}`);
+  if (!parts.length) return row;
+  return { ...row, text: `${row.text}: ${parts.join('; ')}` };
 }
 
 /**
@@ -900,7 +933,7 @@ export function apiReport(log: LogEntry[]): ApiReport {
       ? ID_FIELDS.map((f) => {
         const at = timeline.at(f.cookie, e.t);
         const row = idRow(f.field, f.cookie, ids[f.key], at);
-        return timeline.har ? harIdRow(row, timeline, e.t) : row;
+        return timeline.har ? harIdRow(row, timeline, e.t) : staleSessionRow(row, log, e.t);
       })
       : ID_FIELDS.map((f) => ({ field: f.field, cookie: f.cookie, sent: null, onPage: null, known: false, status: 'unknown' as const, text: 'The request body was too long to read' }));
     return {
@@ -1163,6 +1196,14 @@ function oneDevice(calls: ApiCall[], loads: ApiLoad[]): Check | null {
   );
 }
 
+/** A line for the visit check when a call sent a session that had expired. */
+function staleNote(differ: ApiCall[]): string {
+  const stale = differ.flatMap((c) => c.idRows.filter((r) => r.cookie === '_dyjsession' && r.status === 'differs' && /expired/.test(r.text)));
+  if (!stale.length) return '';
+  const copy = stale.map((r) => /cookie (\S+(?: and \S+)*) still held/.exec(r.text)?.[1]).find(Boolean);
+  return ` ${stale.length === 1 ? 'It' : `${stale.length} of them`} sent a session that had expired after 30 minutes without activity${copy ? `, kept in the site’s own cookie ${copy}` : ''}. Read _dyjsession fresh for each call, after DY’s script has run.`;
+}
+
 function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeline: CookieTimeline, device: Check | null, server: ServerChoice[], clicks: DyClick[]): Check[] {
   const out: Check[] = [];
   const chooses = calls.filter((c) => c.kind === 'choose');
@@ -1185,7 +1226,7 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
     const label2 = 'IDs sent match the DY cookies on the page';
     if (differ.length) {
       const fields = [...new Set(differ.flatMap((c) => c.idRows.filter((r) => r.sent && r.status === 'differs').map((r) => `${r.field} (against ${r.cookie})`)))];
-      out.push(check('api.ids-match', label2, 'differs', `${differ.length} of ${plural(identified.length, 'call')} sent ${list(fields)} with another value than the page’s cookie, so the API and the script see two visitors.`, FIX_IDS_MATCH));
+      out.push(check('api.ids-match', label2, 'differs', `${differ.length} of ${plural(identified.length, 'call')} sent ${list(fields)} with another value than the page’s cookie, so the API and the script ${differ.every((c) => c.idRows.every((r) => !(r.sent && r.status === 'differs') || r.cookie === '_dyjsession')) ? 'count two sessions for one visitor' : 'see two visitors'}.${staleNote(differ)}`, FIX_IDS_MATCH));
     } else {
       const sent = identified.filter((c) => c.idRows.some((r) => r.sent));
       const compared = sent.filter((c) => c.idRows.some((r) => r.sent && r.status === 'ok'));
