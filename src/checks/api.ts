@@ -28,10 +28,11 @@ import { hash53 } from '../shared/hash.ts';
 import { blindCookieReads, groupByPage, pageIndexAt, pagesOf, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
 import { clockOf, HAR_ONLY, isKnownLoad, notesOf, scriptFileOf } from './setup.ts';
-import { ctxData, ctxMoments } from './signals.ts';
+import { ctxData, ctxMoments, ctxText, type Ctx } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 // The catalogue's next steps.
+const FIX_CONTEXT = 'Send DY.recommendationContext’s type and data as Choose’s context.page, read when the call goes out (on a single-page site, after the route changes)';
 export const FIX_IDS_SENT = 'Send dyid, dyid_server and the session dy whenever the cookies exist';
 export const FIX_IDS_MATCH = 'Pass _dyid and _dyid_server as dyid and dyid_server, and _dyjsession as the session’s dy';
 export const FIX_ONE_DEVICE = 'Pass the same IDs in every later call, from the cookies or the first Choose response';
@@ -1067,6 +1068,9 @@ function loadChecks(load: ApiLoad, timeline: CookieTimeline, bucket: Bucket | nu
     }
   }
 
+  const sameContext = contextCheck(load, chooses);
+  if (sameContext) out.push(sameContext);
+
   // Only the first Choose goes out without IDs: every call without IDs makes a new visitor.
   const bare = chooses.filter((c) => c.readable && !c.ids.dyid && !c.ids.dyidServer && !c.ids.session);
   if (bare.length > 1) {
@@ -1092,6 +1096,33 @@ function loadChecks(load: ApiLoad, timeline: CookieTimeline, bucket: Bucket | nu
     else out.push(check('api.decisions', label, 'differs', `${what}${bucket ? ` ${bucketText(bucket)}` : ''}`, FIX_DECISIONS));
   }
   return out;
+}
+
+/**
+ * Each Choose's context.page against DY.recommendationContext on the page when the call went out
+ * (0.7.37, from 11 real calls). A single-page site whose API call keeps the last page's context
+ * would show here. A Choose before the page set any context has nothing to compare with.
+ */
+function contextCheck(load: ApiLoad, chooses: ApiCall[]): Check | null {
+  const LABEL = 'Choose sends the page’s own context';
+  const moments = ctxMoments(load.group).filter((m) => m.source !== 'dy');
+  const sent = chooses.filter((c) => c.readable && c.request?.pageType);
+  if (!sent.length) return null;
+  const rel = clockOf(load.group).rel;
+  const pairs = sent.map((c) => ({ c, page: moments.filter((m) => m.t <= c.t).at(-1)?.ctx ?? null }));
+  const compared = pairs.filter((x): x is { c: ApiCall; page: Ctx } => x.page !== null);
+  const early = pairs.length - compared.length;
+  const earlyText = early ? ` ${early === 1 ? 'One call' : `${early} calls`} went out before the page set any context.` : '';
+  if (!compared.length) return check('api.context', LABEL, 'na', `${sent.length === 1 ? 'The Choose call' : `All ${sent.length} Choose calls`} went out before the page set DY.recommendationContext, so there’s nothing to compare with.`);
+  const same = (c: ApiCall, page: Ctx) => c.request!.pageType === page.type && JSON.stringify(c.request!.pageData) === JSON.stringify(ctxData(page));
+  const off = compared.filter((x) => !same(x.c, x.page));
+  const sentText = (c: ApiCall) => ctxText({ type: c.request!.pageType, data: c.request!.pageData } as Ctx);
+  if (off.length) {
+    const o = off[0];
+    return check('api.context', LABEL, 'differs',
+      `${off.length > 1 ? `${off.length} of ${compared.length} calls. ` : ''}The Choose at ${formatMs(rel(o.c.t))} sent ${sentText(o.c)}, but the page’s context was ${ctxText(o.page)}.${earlyText}`, FIX_CONTEXT);
+  }
+  return check('api.context', LABEL, 'ok', `${compared.length === 1 ? 'The Choose call sent' : `All ${compared.length} Choose calls sent`} the context the page had set (${[...new Set(compared.map((x) => ctxText(x.page)))].join('; ')}).${earlyText}`);
 }
 
 // ---- Checks across the visit ---------------------------------------------------------------------

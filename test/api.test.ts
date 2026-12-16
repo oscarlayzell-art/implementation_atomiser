@@ -503,3 +503,20 @@ test('QA’s API engagement step: a click marked on the API page settles it at o
   // The panel's clock ends the 10 s wait even when nothing else is logged.
   assert.deepEqual([eng(undefined, t + 10_500).status, eng(undefined, t + 10_500).text, eng(undefined, t + 10_500).word], ['missed', '1 click to check in DY’s API logs.', '1 to check']);
 });
+
+test('Choose sends the page’s own context: ok when it matches, differs when it kept another page’s (0.7.37)', () => {
+  const product = { type: 'PRODUCT', data: ['SKU-1'] };
+  const page = (extra: LogEntry[]) => [...load({ sent: ['_dyid', '_dyid_server', '_dyjsession'], contextValue: product }), known(), ...extra];
+  const ok = find(apiReport(page(choose(at(600), { pageType: 'PRODUCT', pageData: ['SKU-1'] }))), 'api.context');
+  assert.deepEqual([ok?.status, ok?.detail], ['ok', 'The Choose call sent the context the page had set (PRODUCT · SKU-1).']);
+
+  // A single-page site's API call that still sends the last page's context.
+  const stale = find(apiReport(page(choose(at(600), { pageType: 'CATEGORY', pageData: ['Men', 'Jackets'] }))), 'api.context');
+  assert.equal(stale?.status, 'differs');
+  assert.match(stale?.detail ?? '', /^The Choose at \+?[\d.,]+ ?m?s sent CATEGORY · Men › Jackets, but the page’s context was PRODUCT · SKU-1\.$/);
+  assert.match(stale?.fix ?? '', /^Send DY\.recommendationContext’s type and data as Choose’s context\.page/);
+
+  // Before the page set any context, there's nothing to compare with.
+  const early = find(apiReport(page(choose(at(5), { pageType: 'PRODUCT', pageData: ['SKU-1'] }))), 'api.context');
+  assert.equal(early?.status, 'na');
+});

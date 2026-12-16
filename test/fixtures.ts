@@ -256,6 +256,7 @@ export interface ChooseCall {
   ids?: Ids | null;
   names?: string[];
   pageType?: string;
+  pageData?: string[];
   answer?: unknown;
   status?: number;
   /** ms the call took. */
@@ -271,7 +272,7 @@ export interface ChooseCall {
 export function choose(t: number, o: ChooseCall = {}): LogEntry[] {
   const body = {
     ...idBody(o.ids === undefined ? IDS : o.ids),
-    context: { page: { type: o.pageType ?? 'HOMEPAGE', data: [], location: o.url ?? `${SITE}/`, locale: 'en_GB' }, device: { userAgent: 'test' } },
+    context: { page: { type: o.pageType ?? 'HOMEPAGE', data: o.pageData ?? [], location: o.url ?? `${SITE}/`, locale: 'en_GB' }, device: { userAgent: 'test' } },
     selector: { names: o.names ?? ['Hero banner'] },
   };
   const text = JSON.stringify(body);
