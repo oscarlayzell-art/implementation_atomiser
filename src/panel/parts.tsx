@@ -7,6 +7,7 @@ import { noteText, type Evidence, type NoteContext } from '../checks/notes.ts';
 import { fixForCheck, type FixList } from '../checks/fixes.ts';
 import { ticketMarkdown } from '../checks/share.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
+import { newTestOf, newTestTitle } from '../checks/new-tests.ts';
 import type { FileSummary } from '../shared/har.ts';
 import type { VisitMeta } from '../shared/visits.ts';
 import type { ReportPack } from '../checks/report-pack.ts';
@@ -287,7 +288,17 @@ export function CopyTicket({ c }: { c: Check }) {
 const STATUS_WORDS: Record<CheckStatus, string> = { ok: 'As expected', differs: 'Differs', unknown: 'Not known yet', na: "Doesn't apply" };
 
 /** ✓ as expected, ✕ differs, ? not known yet, – doesn't apply. */
-export function StatusIcon({ status, size = 12 }: { status: CheckStatus; size?: number }) {
+export function StatusIcon({ status, size = 12, id }: { status: CheckStatus; size?: number; /** The check's ID: a test not merged yet shows a circle. */ id?: string }) {
+  const test = id ? newTestOf(id) : null;
+  if (test) {
+    // A test from the test catalogue that isn't merged yet: a circle in the status colour, not a tick or cross.
+    return (
+      <svg class={`status-icon status-icon--${status} status-icon--new`} role="img" aria-label={`${STATUS_WORDS[status]}. ${newTestTitle(test)}`} width={size} height={size} viewBox="0 0 24 24">
+        <title>{`${STATUS_WORDS[status]}. ${newTestTitle(test)}`}</title>
+        <circle cx="12" cy="12" r="6.5" fill="currentColor" />
+      </svg>
+    );
+  }
   const path =
     status === 'ok' ? 'M5 12.5l4.5 4.5L19 7.5'
     : status === 'differs' ? 'M7 7l10 10M17 7L7 17'
@@ -343,6 +354,8 @@ export function reportAttrs(t: {
 }): Record<string, string> {
   const a: Record<string, string> = { 'data-report-id': t.id, 'data-report-kind': t.kind, 'data-report-label': t.label };
   if (t.status) a['data-report-status'] = t.status;
+  const nt = newTestOf(t.id);
+  if (nt) a['data-report-test'] = `${nt.ref} (${nt.version})`;
   if (t.detail) a['data-report-detail'] = t.detail;
   if (t.fix) a['data-report-fix'] = t.fix;
   if (t.load) {
@@ -373,7 +386,7 @@ export function CheckRow({ c, label, evidence, value, before, extra }: {
     <li class={`check check--${c.status}`} {...reportAttrs({ kind: 'check', id: c.id, label: c.label, status: c.status, detail: c.detail, fix: c.fix, load: evidence ?? base.evidence ?? base.page })}>
       <details open={c.status === 'differs'}>
         <summary>
-          <StatusIcon status={c.status} />
+          <StatusIcon status={c.status} id={c.id} />
           <span class="check-label">{label ?? c.label}</span>
           {value && <span class="check-value">{mask.text(value)}</span>}
         </summary>
@@ -403,7 +416,7 @@ export function CheckResult({ c, evidence }: { c: Check; evidence?: Evidence | n
   return (
     <div class={`result result--${c.status}`} {...reportAttrs({ kind: 'check', id: c.id, label: c.label, status: c.status, detail: c.detail, fix: c.fix, load: evidence ?? base.evidence ?? base.page })}>
       <span class="result-line">
-        <StatusIcon status={c.status} />
+        <StatusIcon status={c.status} id={c.id} />
         <span>{mask.text(c.detail)}</span>
       </span>
       {c.fix && <span class="result-fix">{c.fix}</span>}

@@ -1255,3 +1255,6 @@ html.report-shooting, html.report-shooting * { cursor: progress !important; }
 .check-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .qa-step-note { display: flex; gap: 8px; align-self: stretch; margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-sunken); border: 1px solid var(--line); font-size: 12px; line-height: 1.45; color: var(--ink-2); }
 .qa-step-note svg { flex: none; margin-top: 2px; color: var(--accent); }
+
+/* A test from the test catalogue that isn't merged yet (src/checks/new-tests.ts): a circle in the status colour. */
+.status-icon--new { cursor: help; }
