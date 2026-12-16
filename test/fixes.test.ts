@@ -152,8 +152,8 @@ test('several page views at once: one fix with the count, the time and the conte
   assert.ok(fix, l.fixes.map((f) => `${f.id}: ${f.developer.title}`).join(' | '));
   assert.match(fix.developer.title, /^Send one page view per page load: 3 went out within \d+ ms on \/$/);
   assert.equal(fix.business.title, 'Some pages count as several page views in DY');
-  // One change closes the rows' "One page view at a time" and Context's "Doesn't switch while the page loads" too.
-  assert.deepEqual(fix.checks, ['event.views', 'event.burst', 'context.steady']);
+  // One change closes Context's "Doesn't switch while the page loads" too.
+  assert.deepEqual(fix.checks, ['event.views', 'context.steady']);
   assert.deepEqual(l.fixes.map((f) => f.id), ['page-views-burst']);
 });
 

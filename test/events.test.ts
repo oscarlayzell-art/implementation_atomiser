@@ -291,7 +291,7 @@ test('an Add to Cart of no items differs', () => {
   assert.equal(add.fix, 'Send how many items were added or removed: 1 or more');
 });
 
-test('page views in a burst differ, each after the first, and the page load says how many', () => {
+test('page views in a burst: the page load says how many, once', () => {
   const url = `${SITE}/`;
   const log = load({ contextValue: { type: 'HOMEPAGE' }, url, extra: [
     (t0) => note(t0 + 1200, 'context', { value: { type: 'OTHER' }, by: [`${SITE}/app.js:1:500`] }, url),
@@ -304,9 +304,9 @@ test('page views in a burst differ, each after the first, and the page load says
   assert.equal(views.status, 'differs');
   assert.equal(views.detail, '3 page views within 750 ms at +1.00 s, with no click between them: HOMEPAGE, OTHER and HOMEPAGE. DY counts each one.');
   assert.match(views.fix!, /^Set the context once per page or route/);
-  // Newest first: the last two are the burst's extras.
-  assert.deepEqual(g.rows.map((r) => [r.summary, r.status]), [['HOMEPAGE', 'differs'], ['OTHER', 'differs'], ['HOMEPAGE', 'ok']]);
-  assert.equal(g.rows[1].checks.find((c) => c.id === 'event.burst')?.detail, 'Sent 250 ms after the page view before it (HOMEPAGE), with no click between: one of 3 page views in 750 ms. DY counts each one.');
+  // Judged once, for the load: the rows carry no second verdict ("One page view at a time" went in 0.7.37).
+  assert.ok(g.rows.every((r) => !r.checks.some((c) => c.id === 'event.burst')));
+  assert.deepEqual(g.rows.map((r) => r.status), ['ok', 'ok', 'ok']);
 });
 
 test('a page view the visitor clicked for is no burst', () => {
@@ -333,7 +333,7 @@ test('a page that loads itself again right after its page view counts twice, unl
   assert.equal(views.status, 'differs');
   assert.equal(views.detail, 'This page load began 600 ms after the page before sent its page view, with no click between: the page loaded itself again, and DY counted a page view on each.');
   assert.match(views.fix!, /^Find what loads the page again/);
-  assert.equal(again.groups[0].rows[0].status, 'differs');
+  assert.equal(again.groups[0].rows[0].status, 'ok', 'the load says it, not the row too');
   assert.equal(again.groups[1].checks.find((c) => c.id === 'event.views')?.status, 'ok');
   // A click on a link at +700 ms: the visitor moved on.
   const click = (t0: number) => note(t0 + 700, 'user-click', { selector: 'a', tag: 'a', text: 'Home' }, url);

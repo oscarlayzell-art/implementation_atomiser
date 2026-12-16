@@ -9,7 +9,7 @@ import { formatGap, formatOffset } from '../shared/text.ts';
 import { formatChecks } from './context.ts';
 import { consentSteps, dyNoConsent } from './identity.ts';
 import { clockOf, isFullLoad, isHarLoad, notesOf } from './setup.ts';
-import { BURST_MS, burstsOf, clickedBetween, ctxData, ctxList, FIX_BURST, ctxMoments, ctxShort, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type EventOrder, type PageView } from './signals.ts';
+import { BURST_MS, burstsOf, clickedBetween, ctxData, ctxList, FIX_BURST, ctxMoments, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type EventOrder, type PageView } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 const FIX_NUMBERS = 'Send numbers without quotes';
@@ -406,8 +406,6 @@ export function eventsReport(log: LogEntry[]): EventsReport {
     const rows: EventRow[] = [];
     // Page views that came in a burst: each after the first, and the run it belongs to.
     const bursts = burstsOf(group, views, (v) => v.e.t);
-    const inBurst = new Map<PageView, { prev: PageView; run: PageView[] }>();
-    for (const run of bursts) run.forEach((v, i) => i && inBurst.set(v, { prev: run[i - 1], run }));
     // This load began right after the last load's page view, with no click of the visitor's: the
     // page loaded itself again (a reload or a script's redirect), and DY counted both. A page Chrome
     // loaded ahead of a click isn't judged: its page view came before the visitor chose it.
@@ -427,19 +425,7 @@ export function eventsReport(log: LogEntry[]): EventsReport {
     for (const v of views) {
       const ctx = v.ctx;
       const checks: Check[] = [];
-      const burst = inBurst.get(v);
-      if (reload && v === views[0]) {
-        checks.push(check('event.burst', 'One page view at a time', 'differs',
-          `Sent ${formatGap(v.e.t - reload.prev.e.t)} after the page before sent its own (${ctxShort(reload.prev.ctx)}): this page loaded ${formatGap(reload.gap)} after that, with no click between, so the page loaded itself again and DY counted both.`, FIX_RELOAD));
-      }
-      if (burst) {
-        const span = burst.run.at(-1)!.e.t - burst.run[0].e.t;
-        checks.push(har
-          ? check('event.burst', 'One page view at a time', 'unknown',
-            `Sent ${formatGap(v.e.t - burst.prev.e.t)} after the page view before it (${ctxShort(burst.prev.ctx)}): one of ${burst.run.length} page views in ${formatGap(span)}. A HAR doesn’t show clicks, so whether the visitor clicked between them isn’t known. With no click between, DY counts each one.`, FIX_BURST)
-          : check('event.burst', 'One page view at a time', 'differs',
-            `Sent ${formatGap(v.e.t - burst.prev.e.t)} after the page view before it (${ctxShort(burst.prev.ctx)}), with no click between: one of ${burst.run.length} page views in ${formatGap(span)}. DY counts each one.`, FIX_BURST));
-      }
+      // A burst or a reload is judged once, for the load, by event.views (it names the page views).
       const props = ctx ? keyRows(ctx.raw) : [];
       if (ctx) {
         // Each format check sits on the property it is about.

@@ -523,16 +523,14 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     const n = Number(/(\d+) page views/.exec(d)?.[1] ?? 2);
     const time = /within ([\d.,]+ ?(?:ms|s))/.exec(d)?.[1] ?? 'a moment';
     const types = /with no click between them: (.+?)(?:, and \d+ more bursts? later)?\. DY counts/.exec(d)?.[1] ?? null;
-    // Each page view of a burst also differs on its own row ("One page view at a time"): the same fix.
-    const rowsToo = differs.filter((o) => o.page === 'events' && o.check.id === 'event.burst' && !absorbed.has(o));
     // On the load Context shows, one change (the context set once per page or route) also closes
     // "Doesn't switch while the page loads", and the OTHER DY used after the page emptied the context.
     const ctxToo = differs.filter((o) => o.page === 'context' && !absorbed.has(o) && bursts.some((b) => b.load === o.load)
       && (o.check.id === 'context.steady' || (o.check.id === 'context.own' && /emptied the context/.test(o.check.detail))));
     const fix = burstFix({ n, time, path: bursts[0].path ?? '/', types, loads: bursts.length });
-    const closes = [...fix.checks, ...(rowsToo.length ? ['event.burst'] : []), ...new Set(ctxToo.map((o) => o.check.id))];
+    const closes = [...fix.checks, ...new Set(ctxToo.map((o) => o.check.id))];
     fixes.push({ ...fix, checks: closes, paths: [...new Set(bursts.map((o) => o.path).filter((p): p is string => !!p))], page: 'events' });
-    for (const o of [...bursts, ...rowsToo, ...ctxToo]) absorbed.add(o);
+    for (const o of [...bursts, ...ctxToo]) absorbed.add(o);
   }
 
   // ---- Fix 5: the site's security policy ----------------------------------------------------------
