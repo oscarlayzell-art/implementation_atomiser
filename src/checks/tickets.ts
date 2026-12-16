@@ -46,7 +46,16 @@ export function componentOf(id: string): Component {
  * Ticket wording the account manager chose for a fix on the test catalogue ("Use proposed"), by fix
  * ID. It replaces the generic title, rule, fix and check line. Each entry is its own test change.
  */
-interface Wording { title: string; rule: string; fix: Array<{ text?: string; code?: Code }>; done: string }
+interface Wording {
+  title: string;
+  rule: string;
+  /** null: problem only, the fix is left to the developer. */
+  fix: Array<{ text?: string; code?: Code }> | null;
+  done: string;
+  /** When the chosen wording moves the fix to another core component. */
+  component?: Component;
+  docs?: { title: string; url: string };
+}
 const WORDING: Record<string, Wording> = {};
 /** Wording chosen for fixes found by what they say rather than by ID. */
 const CHOSEN: Array<(fix: FixItem) => Wording | null> = [(f) => WORDING[f.id] ?? null];
@@ -83,7 +92,8 @@ const PROBLEM: Record<string, string> = {
 
 // N10 (0.7.44): a hashed email (hashedEmail, or a cuid with cuidType "he") is the SHA-256 of the email.
 CHOSEN.push((f) => (f.id.startsWith('event.') && f.developer.fix.some((p) => p.text?.startsWith('Send hashedEmail as the SHA-256')) ? {
-  title: 'Hash the email with SHA-256 before sending it',
+  title: 'Send the hashed email identifier as a SHA-256 hash',
+  docs: { title: 'Login', url: 'https://dy.dev/docs/login' },
   rule: '`hashedEmail`, or `cuid` with `cuidType: "he"`, is the SHA-256 of the lowercased, trimmed email: 64 lowercase hex characters.',
   fix: [{ text: 'Hash it as DY’s own example does, after trimming spaces:' }, { code: { lang: 'js', text: 'DYO.dyhash.sha256(email.toLowerCase())' } }],
   done: 'In Network, filter on dpx: the event’s hashed email is 64 lowercase hex characters, and the Atomiser matches it to the test login.',
@@ -119,6 +129,14 @@ const firstSentence = (t: string): string => {
   return m ? m[1] : plainStop(t);
 };
 
+// R3 (0.7.46): Add to Cart's productId is the product page's SKU. Only for that finding, not an empty one.
+CHOSEN.push((f) => (f.id === 'event.productId' && f.developer.fix.some((p) => p.text?.startsWith('Check both SKUs in the feed')) ? {
+  title: 'Add to Cart sends a productId that isn’t the product page’s SKU',
+  rule: 'Add to Cart’s `productId` is the SKU the product page set in `DY.recommendationContext`’s data.',
+  fix: null,
+  done: 'Add the product to the cart: in Network, filter on dpx, and `productId` is the SKU in the product page’s context.',
+} : null));
+
 /** Its event and property from a row check's label: "Add to Cart: productId". */
 function eventProp(label: string | undefined): { event: string; prop: string } | null {
   const m = /^(.+?): (\w+)$/.exec(label ?? '');
@@ -136,6 +154,15 @@ function doneOf(fix: FixItem, component: Component): string {
   if (component === 'Consent') return "In the Console, `DY.userActiveConsent` is as DY's rule says on every page.";
   return "Repeat the visit: in Network, DY's requests are as DY's rule says.";
 }
+
+// R8 (0.7.46): an empty cart's Sync Cart is worth 0.
+CHOSEN.push((f) => (f.id === 'event.value' && f.developer.saw.some((t) => t.includes('The cart is empty, so its value is 0')) ? {
+  title: 'Send Sync Cart with value 0 when the cart is empty',
+  rule: 'Sync Cart’s `value` is the total of the items in the cart, so an empty cart sends `value: 0` and an empty `cart` list.',
+  fix: [{ text: 'When the cart is empty, send Sync Cart with `value: 0` and `cart: []`.' }],
+  done: 'Empty the cart: in Network, filter on dpx, and Sync Cart sends `value: 0`.',
+  docs: { title: 'Sync Cart', url: 'https://dy.dev/docs/sync-cart' },
+} : null));
 
 /** What was seen: at most two sentences, plus the pages. Lines that only say what's already right are left out. */
 const cap = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
@@ -175,7 +202,10 @@ export function ticketOf(fix: FixItem): Ticket {
     if (!docs) docs = component === 'Page context' ? CONTEXT_DOCS : component === 'Consent' ? CONSENT_DOCS : ep?.event === 'Add to Cart' ? CART_DOCS : null;
   }
   const chosen = CHOSEN.map((f) => f(fix)).find((w) => !!w);
-  if (chosen) return { ...ticketBody(fix, component, ep, written, title, rule, docs), title: chosen.title, rule: chosen.rule, fix: chosen.fix, done: chosen.done };
+  if (chosen) {
+    const body = ticketBody(fix, chosen.component ?? component, ep, written, title, rule, docs);
+    return { ...body, title: chosen.title, rule: chosen.rule, fix: chosen.fix, done: chosen.done, docs: chosen.docs ?? body.docs };
+  }
   return ticketBody(fix, component, ep, written, title, rule, docs);
 }
 
@@ -200,6 +230,22 @@ function ticketBody(fix: FixItem, component: Component, ep: { event: string; pro
     done: doneOf(fix, component),
   };
 }
+
+// N9 (0.7.46): _dyid stays the same and isn't deleted, unless the visitor opts out. Its own ticket,
+// not part of the _dyid_server one: a consent flip is a Consent fix, a changed _dyid is problem only.
+CHOSEN.push((f) => (f.id !== 'identity.stable' ? null : f.developer.fix.some((p) => p.text?.startsWith('Set DY.userActiveConsent once per page')) ? {
+  component: 'Consent',
+  title: 'Keep _dyid the same, and only delete it when the visitor opts out',
+  rule: 'DY deletes _dyid whenever `DY.userActiveConsent` is set to `accepted: false` when api_static.js runs.',
+  fix: [{ text: 'Set `DY.userActiveConsent` once per page, before api_static.js runs, from the consent tool’s stored choice: never false first and then true.' }],
+  done: 'In the Console, `DY.userActiveConsent` is set once per page load, before api_static.js; in Application › Cookies, _dyid keeps one value all visit.',
+  docs: CONSENT_DOCS,
+} : {
+  title: '_dyid changes or is deleted during the visit',
+  rule: 'Only DY’s script writes _dyid, and it keeps one value all visit; only an opt-out removes it.',
+  fix: null,
+  done: 'In Application › Cookies, _dyid keeps one value all visit.',
+}));
 
 // ---- One cause, one ticket: Scripts and ITP ----------------------------------------------------------
 
