@@ -97,6 +97,14 @@ const RULE: Record<string, string> = {
   'event.currency': 'Each revenue event carries a three-letter currency code.',
 };
 
+// N4 (0.7.44): Choose sends the page's own context.
+WORDING['api.context'] = {
+  title: 'Send Choose the page’s own context',
+  rule: 'Choose’s `context.page` carries the type and data the page set in `DY.recommendationContext`.',
+  fix: [{ text: 'Send `DY.recommendationContext`’s type and data as Choose’s `context.page`, read when the call goes out (on a single-page site, after the route changes).' }],
+  done: 'In Network, filter on choose: `context.page` matches `DY.recommendationContext` in the Console.',
+};
+
 const plainStop = (t: string): string => (/[.!?:]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`);
 const firstSentence = (t: string): string => {
   const m = /^(.+?[.!?])(\s|$)/.exec(t.replace(/\s+/g, ' ').trim());
