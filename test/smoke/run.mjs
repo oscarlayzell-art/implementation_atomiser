@@ -378,7 +378,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(text.includes('Installed') && text.includes('8765432') && text.includes('Open in admin'), 'Setup shows Installed and the section with its admin link');
   check(text.includes('Match the US data centre') && /High in the head|Middle of the head|Low in the head/.test(text), 'Setup shows the data centre and the snippet position');
   const setupStates = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => el.className));
-  check(setupStates.length === 9 && setupStates.every((c) => c.includes('check--ok')), `every How it loads check passes on the shop (${setupStates.map((c) => c.replace('check check--', '')).join(', ')})`);
+  check(setupStates.length === 10 && setupStates.slice(0, 9).every((c) => c.includes('check--ok')) && setupStates[9].includes('check--na'), `every How it loads check passes on the shop, and the script timing shows as a fact (${setupStates.map((c) => c.replace('check check--', '')).join(', ')})`);
   check(text.includes('api_dynamic.js') && /load timeline/i.test(text), 'Setup shows the timeline and the scripts');
   await shots('setup');
 
