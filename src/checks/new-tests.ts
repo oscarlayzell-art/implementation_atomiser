@@ -21,6 +21,8 @@ const NEW_TESTS: Record<string, NewTest> = {
   'event.cuid': { ref: 'N10', version: '0.7.41', kind: 'changed', what: 'a cuid with cuidType "he" must be SHA-256 and match the test login; new ticket wording (0.7.46)' },
   'setup.context-first': { ref: 'R1', version: '0.7.37', kind: 'changed', what: 'shows the Context page’s verdict, so the two never disagree' },
   'event.productId': { ref: 'R3', version: '0.7.37', kind: 'changed', what: 'judges Add to Cart’s SKU against the product page, once; new ticket wording (0.7.46)' },
+  'event.order': { ref: 'R10', version: '0.7.55', kind: 'changed', what: 'one row per Add to Cart (no second row for the tab), and one ticket with Context’s row, with the fix' },
+  'context.order': { ref: 'R10', version: '0.7.55', kind: 'changed', what: 'its ticket is the Events row’s: one ticket for a late Add to Cart' },
   'event.views': { ref: 'R4', version: '0.7.37', kind: 'changed', what: 'a page-view burst is judged here, once per page load' },
   'errors.csp': { ref: 'R5', version: '0.7.37', kind: 'changed', what: 'a report-only policy is a note, not a failure' },
   'errors.failed': { ref: 'R5', version: '0.7.37', kind: 'changed', what: 'a report-only policy’s reports are not failed requests' },

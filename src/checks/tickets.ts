@@ -256,6 +256,15 @@ CHOSEN.push((f) => (f.id !== 'identity.stable' ? null : f.developer.fix.some((p)
   done: 'In Application › Cookies, _dyid keeps one value all visit.',
 }));
 
+// R10 (0.7.55): an Add to Cart that reached DY after the next page view: one ticket, with the fix.
+CHOSEN.push((f) => ((f.id === 'event.order' || f.id === 'context.order') && f.developer.fix.some((p) => p.text?.startsWith('Send the event on the page where it happened')) ? {
+  title: 'Send Add to Cart before the next page view',
+  rule: 'An Add to Cart reaches DY before the next page view. Otherwise DY credits it to that next view’s campaigns, not to the product page’s.',
+  fix: [{ text: 'In the add-to-cart handler, send DY’s Add to Cart event first, before any code that sets a new `DY.recommendationContext` or leads to the next page view.' }],
+  done: 'In Network, filter on dpx and uia: the Add to Cart request leaves before the next uia page view.',
+  docs: CART_DOCS,
+} : null));
+
 // ---- One cause, one ticket: Scripts and ITP ----------------------------------------------------------
 
 export interface ScriptsFacts {

@@ -561,13 +561,21 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   }
 
   // ---- Every other check that differs: a fix of its own --------------------------------------------
+  // An Add to Cart that reached DY late shows on Context and on its Events row: one finding, so the
+  // Events row's fix closes Context's row too (R10, 0.7.55).
+  const lateCart = differs.some((o) => !absorbed.has(o) && o.check.id === 'event.order');
+  const cartOrder = lateCart ? differs.filter((o) => !absorbed.has(o) && o.check.id === 'context.order') : [];
   const byKey = new Map<string, Occurrence[]>();
   for (const o of differs) {
-    if (absorbed.has(o)) continue;
+    if (absorbed.has(o) || cartOrder.includes(o)) continue;
     const key = `${o.page}:${o.check.id}:${o.check.label}`;
     byKey.set(key, [...(byKey.get(key) ?? []), o]);
   }
   for (const same of byKey.values()) fixes.push(genericFix(same[0].page, same, withScripts.length || groups.length));
+  if (cartOrder.length) {
+    const f = fixes.find((x) => x.id === 'event.order')!;
+    f.checks = [...f.checks, 'context.order'];
+  }
 
   // ---- Clicks on content Choose returned (Go-live QA's API engagement step) ----------------------
   // A click is tested once its Engagement call had 10 s to leave. One with none is a fix when the
@@ -783,7 +791,8 @@ export function qaSeen(q: Pick<QaReport, 'steps'>): CheckSeen[] {
 
 /** The checks a fix closes, by ID and, where one ID covers several things, by label. The first leads. */
 export function closesOf(f: Pick<FixItem, 'id' | 'checks' | 'checkLabel'>): Array<{ id: string; label?: string }> {
-  if (f.checkLabel) return [{ id: f.checks[0] ?? f.id, label: f.checkLabel }];
+  // A fix made from one check's row closes that row, and any other check folded into it (R10).
+  if (f.checkLabel) return [{ id: f.checks[0] ?? f.id, label: f.checkLabel }, ...f.checks.slice(1).map((id) => ({ id }))];
   // event.value is every event's value: this fix is Add to Cart's.
   if (f.id === 'add-to-cart-value') return [{ id: 'event.value', label: 'Add to Cart: value' }];
   return f.checks.map((id) => ({ id }));
