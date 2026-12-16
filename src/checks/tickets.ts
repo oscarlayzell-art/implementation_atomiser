@@ -46,7 +46,16 @@ export function componentOf(id: string): Component {
  * Ticket wording the account manager chose for a fix on the test catalogue ("Use proposed"), by fix
  * ID. It replaces the generic title, rule, fix and check line. Each entry is its own test change.
  */
-interface Wording { title: string; rule: string; fix: Array<{ text?: string; code?: Code }>; done: string }
+interface Wording {
+  title: string;
+  rule: string;
+  /** null: problem only, the fix is left to the developer. */
+  fix: Array<{ text?: string; code?: Code }> | null;
+  done: string;
+  /** When the chosen wording moves the fix to another core component. */
+  component?: Component;
+  docs?: { title: string; url: string };
+}
 const WORDING: Record<string, Wording> = {};
 /** Wording chosen for fixes found by what they say rather than by ID. */
 const CHOSEN: Array<(fix: FixItem) => Wording | null> = [(f) => WORDING[f.id] ?? null];
@@ -175,7 +184,10 @@ export function ticketOf(fix: FixItem): Ticket {
     if (!docs) docs = component === 'Page context' ? CONTEXT_DOCS : component === 'Consent' ? CONSENT_DOCS : ep?.event === 'Add to Cart' ? CART_DOCS : null;
   }
   const chosen = CHOSEN.map((f) => f(fix)).find((w) => !!w);
-  if (chosen) return { ...ticketBody(fix, component, ep, written, title, rule, docs), title: chosen.title, rule: chosen.rule, fix: chosen.fix, done: chosen.done };
+  if (chosen) {
+    const body = ticketBody(fix, chosen.component ?? component, ep, written, title, rule, docs);
+    return { ...body, title: chosen.title, rule: chosen.rule, fix: chosen.fix, done: chosen.done, docs: chosen.docs ?? body.docs };
+  }
   return ticketBody(fix, component, ep, written, title, rule, docs);
 }
 
