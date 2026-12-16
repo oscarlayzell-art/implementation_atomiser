@@ -154,6 +154,15 @@ function doneOf(fix: FixItem, component: Component): string {
   return "Repeat the visit: in Network, DY's requests are as DY's rule says.";
 }
 
+// R8 (0.7.46): an empty cart's Sync Cart is worth 0.
+CHOSEN.push((f) => (f.id === 'event.value' && f.developer.saw.some((t) => t.includes('The cart is empty, so its value is 0')) ? {
+  title: 'Send Sync Cart with value 0 when the cart is empty',
+  rule: 'Sync Cart’s `value` is the total of the items in the cart, so an empty cart sends `value: 0` and an empty `cart` list.',
+  fix: [{ text: 'When the cart is empty, send Sync Cart with `value: 0` and `cart: []`.' }],
+  done: 'Empty the cart: in Network, filter on dpx, and Sync Cart sends `value: 0`.',
+  docs: { title: 'Sync Cart', url: 'https://dy.dev/docs/sync-cart' },
+} : null));
+
 /** What was seen: at most two sentences, plus the pages. Lines that only say what's already right are left out. */
 const cap = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
 
