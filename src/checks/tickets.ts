@@ -42,6 +42,15 @@ export function componentOf(id: string): Component {
   return 'Events';
 }
 
+/**
+ * Ticket wording the account manager chose for a fix on the test catalogue ("Use proposed"), by fix
+ * ID. It replaces the generic title, rule, fix and check line. Each entry is its own test change.
+ */
+interface Wording { title: string; rule: string; fix: Array<{ text?: string; code?: Code }>; done: string }
+const WORDING: Record<string, Wording> = {};
+/** Wording chosen for fixes found by what they say rather than by ID. */
+const CHOSEN: Array<(fix: FixItem) => Wording | null> = [(f) => WORDING[f.id] ?? null];
+
 /** Fixes whose wording the tool can write exactly: DY's own snippet, header, hosts, value or line of code. */
 const WRITTEN = new Set(['snippet', 'dyid-server', 'csp', 'add-to-cart-value', 'skus-as-numbers', 'consent.accept', 'qa.product', 'qa.login', 'qa.confirmation', 'qa.home', 'qa.category', 'qa.cart', 'qa.consent']);
 
@@ -141,6 +150,13 @@ export function ticketOf(fix: FixItem): Ticket {
     else if (ep && fix.id.startsWith('event.')) rule = `${ep.event} sends ${ep.prop} as DY's schema for the event defines it.`;
     if (!docs) docs = component === 'Page context' ? CONTEXT_DOCS : component === 'Consent' ? CONSENT_DOCS : ep?.event === 'Add to Cart' ? CART_DOCS : null;
   }
+  const chosen = CHOSEN.map((f) => f(fix)).find((w) => !!w);
+  if (chosen) return { ...ticketBody(fix, component, ep, written, title, rule, docs), title: chosen.title, rule: chosen.rule, fix: chosen.fix, done: chosen.done };
+  return ticketBody(fix, component, ep, written, title, rule, docs);
+}
+
+function ticketBody(fix: FixItem, component: Component, ep: { event: string; prop: string } | null, written: boolean, title: string, rule: string, docs: Ticket['docs']): Ticket {
+  const d = fix.developer;
   return {
     component,
     title,
