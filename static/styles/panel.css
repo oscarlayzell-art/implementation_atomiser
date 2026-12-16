@@ -1450,8 +1450,7 @@ html.report-shooting, html.report-shooting * { cursor: progress !important; }
 .acct-line-x { width: 26px; height: 26px; color: var(--ink-3); }
 .acct-line-more { display: flex; flex-direction: column; gap: 8px; }
 
-/* ==== 0.7.38: a steadier, sleeker panel ==========================================================
-   One frame on every page, one set of timings, one set of parts. Only position, opacity and an
+/* ==== 0.7.38: a steadier, sleeker panel ===================================================   One frame on every page, one set of timings, one set of parts. Only position, opacity and an
    opening part's height ever move; with reduced motion on, nothing does. */
 :root {
   --t-page: 120ms; --t-open: 200ms; --t-close: 150ms; --t-row: 240ms; --t-fade: 180ms; --t-wait: 160ms; --t-chip: 150ms; --t-glow: 1500ms;
@@ -1584,3 +1583,7 @@ html { scroll-padding-top: 52px; }
 .usage-facts { padding: 10px 12px; }
 /* Buttons inside a one-line prompt are the small size, so the line stays one line high. */
 .acct-line-row .btn { min-height: 26px; }
+=======
+
+/* A test from the test catalogue that isn't merged yet (src/checks/new-tests.ts): a circle in the status colour. */
+.status-icon--new { cursor: help; }
