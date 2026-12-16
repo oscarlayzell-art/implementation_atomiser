@@ -1581,3 +1581,5 @@ html { scroll-padding-top: 52px; }
 .usage-row:first-child { border-top: 0; }
 .usage-row > .dsi-mono { flex: none; font-size: 11.5px; color: var(--ink-2); }
 .usage-facts { padding: 10px 12px; }
+/* Buttons inside a one-line prompt are the small size, so the line stays one line high. */
+.acct-line-row .btn { min-height: 26px; }

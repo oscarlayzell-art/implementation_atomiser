@@ -322,7 +322,9 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
 
   // 3. The pill goes back to the list's top, and they land there.
   await panel.locator('main .ev-pill--on').click();
-  await wait(1800);
+  // A smooth scroll back up, then 140 ms of stillness, then the glide.
+  await panel.waitForFunction((n) => document.querySelectorAll('main .ev-row-wrap').length > n, n0, { timeout: 6000 }).catch(() => undefined);
+  await wait(600);
   n1 = await rows();
   const top = await panel.evaluate(() => document.querySelector('main .ev-list').getBoundingClientRect().top);
   check(n1 > n0 && !(await pill()) && top >= 44 && top < 120, `Events: the pill lands them at the list's top (${n0} -> ${n1} rows, list at ${Math.round(top)} px)`);
