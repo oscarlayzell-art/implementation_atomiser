@@ -16,7 +16,7 @@ const INSTALLED: Record<SetupReport['installed'], [LedKind, string]> = {
 };
 
 /** On the "How it loads" list; the data centre check sits in the Section table instead. */
-const LIST_ORDER = ['setup.found', 'setup.loaded', 'setup.head', 'setup.preconnect', 'setup.context-first', 'setup.plain', 'setup.own-code', 'setup.once', 'setup.objects', 'setup.timing'];
+const LIST_ORDER = ['setup.found', 'setup.loaded', 'setup.head', 'setup.preconnect', 'setup.context-first', 'setup.plain', 'setup.own-code', 'setup.once', 'setup.objects'];
 
 export function SetupPage({ group, report }: { group: PageGroup; report?: SetupReport | null }) {
   const r = useMemo(() => report ?? setupReport(group), [report, group]);

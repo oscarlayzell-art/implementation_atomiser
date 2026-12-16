@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { beforeText, currentLoad, headPosition, positionLabel, setupReport, timingCheck, type SetupReport } from '../src/checks/setup.ts';
+import { beforeText, currentLoad, headPosition, positionLabel, setupReport, type SetupReport } from '../src/checks/setup.ts';
 import { groupByPage, type LogEntry } from '../src/shared/log.ts';
 import { DYN, SECTION, SITE, STAT, T0, load, note, type LoadOptions } from './fixtures.ts';
 
@@ -34,7 +34,6 @@ test('a load as DY says passes every Setup check', () => {
     ['setup.preconnect', 'ok'],
     ['setup.context-first', 'ok'],
     ['setup.objects', 'ok'],
-    ['setup.timing', 'na'],
   ]);
   assert.ok(r.checks.every((c) => !c.fix), 'fixes only on differs');
   assert.equal(r.position?.label, 'High in the head');
@@ -259,25 +258,4 @@ test('a script size is kept per address and replaces an older one', async () => 
   const capped = withSizes(many, [{ src, bytes: 5 }], 999)!;
   assert.equal(Object.keys(capped).length, MAX_SCRIPT_SIZES);
   assert.equal(capped['h/0'], undefined);
-});
-
-test('DY\'s scripts run in time: the time from navigation start, split, with no verdict until a limit is set', () => {
-  const r = report();
-  assert.equal(status(r, 'setup.timing'), 'na');
-  assert.equal(detail(r, 'setup.timing'),
-    "api_dynamic.js ran 90 ms after the page began: 32 ms waiting before the browser asked for it, 48 ms downloading it, 10 ms running it. Before the page's load event (500 ms).");
-  const cached = report({ memory: true });
-  assert.equal(detail(cached, 'setup.timing'),
-    "api_dynamic.js ran 90 ms after the page began: 25 ms waiting before the browser asked for it, 0 ms downloading it from the cache, 65 ms running it. Before the page's load event (500 ms).");
-  assert.equal(status(report({ blocked: 'net::ERR_BLOCKED_BY_CLIENT' }), 'setup.timing'), 'unknown');
-  assert.equal(status(report({ files: ['static'] }), 'setup.timing'), undefined, 'only when api_dynamic.js is on the page');
-
-  const row = r.scripts[0];
-  const late = timingCheck({ ...row, start: 900, end: 910, ran: 950 }, false, 0, 600, 800);
-  assert.equal(late.status, 'differs');
-  assert.match(late.detail, /950 ms after the page began: 900 ms waiting .* After the page's load event \(600 ms\)\. The limit is 800 ms\.$/);
-  assert.match(late.fix ?? '', /higher in the <head>/);
-  assert.equal(timingCheck(row, false, 0, 500, 800).status, 'ok');
-  assert.equal(timingCheck(row, true, 0, 500).status, 'unknown');
-  assert.equal(timingCheck({ ...row, ran: null }, false, 0, null).detail, "api_dynamic.js hasn't run yet.");
 });
