@@ -222,14 +222,28 @@ function refine(rows: PropRow[], key: string, check: string, status: CheckStatus
 }
 
 /** hashedEmail on an identify event: the SHA-256 of the visitor's email, as 64 lowercase hex characters. */
-function hashedEmailRow(v: unknown): PropRow {
-  if (v === '') return row('hashedEmail', v, 'Empty', 'differs', FIX_HASHED_EMAIL);
-  if (typeof v !== 'string') return row('hashedEmail', v, `A ${typeof v}, not a string`, 'differs', FIX_HASHED_EMAIL);
-  if (/^[0-9a-f]{64}$/.test(v)) return row('hashedEmail', v, 'A SHA-256 hash (64 hex characters)', 'ok');
-  if (v.includes('@')) return row('hashedEmail', v, 'A plain email, not hashed', 'differs', FIX_HASHED_EMAIL);
-  if (/^[0-9a-fA-F]{64}$/.test(v)) return row('hashedEmail', v, 'Upper-case hex: DY matches the lower-case SHA-256', 'differs', FIX_HASHED_EMAIL);
-  if (/^[0-9a-fA-F]+$/.test(v)) return row('hashedEmail', v, `${v.length} hex characters, not SHA-256's 64`, 'differs', FIX_HASHED_EMAIL);
-  return row('hashedEmail', v, 'Not a SHA-256 hash (64 hex characters)', 'differs', FIX_HASHED_EMAIL);
+function hashedEmailRow(v: unknown, key = 'hashedEmail'): PropRow {
+  if (v === '') return row(key, v, 'Empty', 'differs', FIX_HASHED_EMAIL);
+  if (typeof v !== 'string') return row(key, v, `A ${typeof v}, not a string`, 'differs', FIX_HASHED_EMAIL);
+  if (/^[0-9a-f]{64}$/.test(v)) return row(key, v, 'A SHA-256 hash (64 hex characters)', 'ok');
+  if (v.includes('@')) return row(key, v, 'A plain email, not hashed', 'differs', FIX_HASHED_EMAIL);
+  if (/^[0-9a-fA-F]{64}$/.test(v)) return row(key, v, 'Upper-case hex: DY matches the lower-case SHA-256', 'differs', FIX_HASHED_EMAIL);
+  if (/^[0-9a-fA-F]+$/.test(v)) return row(key, v, `${v.length} hex characters, not SHA-256's 64`, 'differs', FIX_HASHED_EMAIL);
+  return row(key, v, 'Not a SHA-256 hash (64 hex characters)', 'differs', FIX_HASHED_EMAIL);
+}
+
+/**
+ * The hashed email an identify event sent (hashedEmail, or cuid with cuidType "he") against the
+ * test login's email, when Go-live QA signed in with it: the bridge notes only its SHA-256 (0.7.41).
+ */
+function testLoginRow(rows: PropRow[], p: Record<string, unknown>, hashes: string[]): void {
+  if (!hashes.length) return;
+  const key = typeof p.hashedEmail === 'string' && p.hashedEmail ? 'hashedEmail' : p.cuidType === 'he' ? 'cuid' : null;
+  if (!key) return;
+  const v = p[key];
+  if (typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v)) return;
+  if (hashes.includes(v)) refine(rows, key, "The test login's email, hashed", 'ok');
+  else refine(rows, key, "Not the SHA-256 of the test login's email (lowercased). Another account, or the email wasn't lowercased and trimmed before hashing", 'differs', FIX_HASHED_EMAIL);
 }
 
 /** What was sent and checked, per standard event. */
@@ -247,6 +261,8 @@ function schemaRows(kind: Kind, p: Record<string, unknown>): PropRow[] {
     } else {
       let r = stringRow('cuid', cuid, true);
       if (r?.status === 'differs' && (isMissing(cuid) || cuid === '')) r = row('cuid', cuid, 'Missing, with no hashedEmail: DY records a login with no one logged in', 'differs', FIX_CUID);
+      // cuidType "he": the cuid is a hashed email, so it must be SHA-256 like hashedEmail (0.7.41).
+      else if (p.cuidType === 'he') r = hashedEmailRow(cuid, 'cuid');
       else if (typeof cuid === 'string' && cuid.includes('/')) r = row('cuid', cuid, 'Contains /, which DY doesn\'t accept', 'differs', FIX_CUID);
       else if (typeof cuid === 'string' && cuid.length > 250) r = row('cuid', cuid, `${cuid.length} characters, over DY's 250`, 'differs', FIX_CUID);
       rows.push(r);
@@ -382,6 +398,9 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   const groups = groupByPage(log);
   const dpxAll = log.filter(isDpx).sort((a, b) => a.t - b.t);
   const decoded = new Map(dpxAll.map((e) => [e, dpxEvent(e)]));
+  // The test login's email as SHA-256, noted when Go-live QA signed in with it (never the email).
+  const logins = log.filter((e): e is Extract<LogEntry, { k: 'note' }> => e.k === 'note' && e.kind === 'test-login')
+    .map((e) => ({ t: e.t, hash: String(dataOf(e.data).emailHash ?? '') })).filter((x) => /^[0-9a-f]{64}$/.test(x.hash));
   const timeline = dpxAll.map((e) => {
     const p = decoded.get(e)!.props;
     const cart = Array.isArray(p?.cart) ? (cartItems(p!.cart) ?? []).map((x) => x.productId).filter((x): x is string => !!x) : null;
@@ -460,6 +479,7 @@ export function eventsReport(log: LogEntry[]): EventsReport {
       let props: PropRow[];
       if (std) {
         props = schemaRows(std.kind, p);
+        if (std.kind === 'identify') testLoginRow(props, p, logins.filter((x) => x.t <= e.t).map((x) => x.hash));
         if (std.kind === 'cart') {
           addValue(props, p);
           // The SKU added on a product page is the SKU in its context (not a CART it switched to).

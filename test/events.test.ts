@@ -156,7 +156,7 @@ test('an empty Sync Cart is worth exactly 0: the cent of rounding allowed on ite
 
 test('Login, Signup, Newsletter and Identify need a CUID, with one CUID type', () => {
   const r = eventsReport(productLoad([
-    [1000, 'Login', { dyType: 'login-v1', cuid: 'abc123', cuidType: 'he' }],
+    [1000, 'Login', { dyType: 'login-v1', cuid: 'ab'.repeat(32), cuidType: 'he' }],
     [2000, 'Newsletter', { dyType: 'newsletter-subscription-v1', cuid: 'abc123', cuidType: 'customer_id' }],
     [3000, 'Signup', { dyType: 'signup-v1' }],
     [4000, 'Identify', { dyType: 'identify-v1', cuid: 'a/b' }],
@@ -373,4 +373,27 @@ test('hiding custom events keeps DY events, page views and custom problems under
   assert.ok(shows(twin, 'differs', false), 'still under Differs');
   assert.ok(shows(twin, 'all', true));
   assert.ok(all.filter((x) => !isCustom(x)).every((x) => shows(x, 'all', false)));
+});
+
+test('a hashed email is a SHA-256: hashedEmail, or cuid with cuidType "he", and it matches the test login’s email (0.7.41)', async () => {
+  const { createHash } = await import('node:crypto');
+  const sha = (x: string) => createHash('sha256').update(x).digest('hex');
+  const HE = sha('qa@example.com');
+  const login = (props: Record<string, unknown>, extra: LogEntry[] = []) => row(eventsReport([...productLoad([[3000, 'Login', { dyType: 'login-v1', ...props }]]), ...extra]), 'Login');
+
+  // cuidType "he": the cuid must be a hash too, not any text.
+  assert.equal(prop(login({ cuid: HE, cuidType: 'he' }), 'cuid')?.check, 'A SHA-256 hash (64 hex characters)');
+  const plain = login({ cuid: 'qa@example.com', cuidType: 'he' });
+  assert.deepEqual([prop(plain, 'cuid')?.status, prop(plain, 'cuid')?.check], ['differs', 'A plain email, not hashed']);
+  assert.equal(prop(login({ cuid: 'abc123', cuidType: 'customer_id' }), 'cuid')?.status, 'ok', 'other CUID types stay any text');
+
+  // Go-live QA signed in with the test login: the bridge noted its email's SHA-256 only.
+  const signedIn = (t: number, hash: string) => note(T0 + t, 'test-login', { emailHash: hash }, `${SITE}/login`);
+  const same = login({ hashedEmail: HE }, [signedIn(2000, HE)]);
+  assert.deepEqual([prop(same, 'hashedEmail')?.status, prop(same, 'hashedEmail')?.check], ['ok', "The test login's email, hashed"]);
+  const other = login({ cuid: sha('QA@example.com'), cuidType: 'he' }, [signedIn(2000, HE)]);
+  assert.equal(prop(other, 'cuid')?.status, 'differs');
+  assert.match(prop(other, 'cuid')?.check ?? '', /^Not the SHA-256 of the test login's email \(lowercased\)/);
+  // A sign-in after the event says nothing about it.
+  assert.equal(prop(login({ hashedEmail: sha('x@example.com') }, [signedIn(9000, HE)]), 'hashedEmail')?.check, 'A SHA-256 hash (64 hex characters)');
 });
