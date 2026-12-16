@@ -264,16 +264,31 @@ button { font: inherit; }
 /* Scripts: same clock as the timeline. */
 .dsi-table.scripts { table-layout: fixed; width: 100%; }
 .dsi-table.scripts th, .dsi-table.scripts td { white-space: normal; }
-.dsi-table.scripts thead th:nth-child(1) { width: 30%; }
+.dsi-table.scripts thead th { text-transform: none; letter-spacing: 0; font-size: 11px; }
+.dsi-table.scripts thead th:nth-child(1) { width: 29%; }
 .dsi-table.scripts thead th.num { width: 15%; }
-.dsi-table.scripts thead th:nth-child(4) { width: 18%; }
+.dsi-table.scripts thead th:nth-child(4) { width: 17%; }
+.dsi-table.scripts th, .dsi-table.scripts td { padding-left: 6px; padding-right: 6px; }
+.dsi-table.scripts tbody th.dsi-mono { font-size: 11px; overflow-wrap: normal; word-break: normal; }
 .dsi-table.scripts .num { text-align: right; white-space: nowrap; }
+.dsi-table.scripts thead th.num { white-space: normal; }
+.dsi-table.scripts tr > :last-child { padding-right: 10px; }
 .dsi-table.scripts .from { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .from-tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--surface-raised); border: 1px solid var(--line-strong); color: var(--ink-2); }
+.from-inline { display: none; font-family: var(--font-sans); font-size: 11px; }
+@media (max-width: 400px) {
+  .dsi-table.scripts .from-col { display: none; }
+  .from-inline { display: block; }
+  .dsi-table.scripts thead th:nth-child(1) { width: 40%; }
+  .dsi-table.scripts thead th.num { width: 19%; }
+  .dsi-table.scripts thead th:nth-child(4) { width: 22%; }
+  .dsi-table.scripts th, .dsi-table.scripts td { padding: 7px 4px; }
+  .cmp-more { padding-left: 100px; }
+}
 .script-size { display: block; font-size: 11px; color: var(--ink-3); }
 
 /* Median load vs other sites. */
-.hide-names { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-strong);
+.hide-names { white-space: nowrap; flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-strong);
   background: var(--surface); font-size: 11.5px; color: var(--ink-2); cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 400; }
 .hide-names input { margin: 0; accent-color: var(--accent); }
 .compare { gap: 6px; }

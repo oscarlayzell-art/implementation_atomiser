@@ -320,7 +320,7 @@ export function ScriptsTable({ scripts, events }: { scripts: ScriptRow[]; events
       <thead>
         <tr>
           <th scope="col">Script</th>
-          <th scope="col">From</th>
+          <th scope="col" class="from-col">From</th>
           <th scope="col" class="num">Asked</th>
           <th scope="col" class="num">Download</th>
           <th scope="col" class="num">Ready at</th>
@@ -338,8 +338,12 @@ export function ScriptsTable({ scripts, events }: { scripts: ScriptRow[]; events
               <th scope="row" class="dsi-mono">
                 {s.file}
                 {s.bytes ? <span class="script-size">{sizeLabel(s.bytes)}</span> : null}
+                <span class={`from-inline ${ink}`}>
+                  {from}
+                  {s.status ? ` · ${s.status}` : ''}
+                </span>
               </th>
-              <td>
+              <td class="from-col">
                 <span class="from">
                   <span class={ink}>{from}</span>
                   {s.status ? <span class="from-tag dsi-mono">{s.status}</span> : null}
