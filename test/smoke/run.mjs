@@ -178,6 +178,9 @@ const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir()
     `--disable-extensions-except=${ext}`,
     `--load-extension=${ext}`,
     '--no-first-run',
+    // The side panel is always drawn while open; here it sits in a background tab, so keep it drawn
+    // (0.7.40: folds and live updates move with transitions that only run while drawn).
+    '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
     // No proxy: the shop is local, and nothing else should leave this machine.
     '--no-proxy-server',
     // A safety net: anything for DY that escapes route() below goes nowhere instead of to DY.

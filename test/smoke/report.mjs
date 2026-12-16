@@ -51,6 +51,9 @@ const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir()
     `--disable-extensions-except=${ext}`,
     `--load-extension=${ext}`,
     '--no-first-run',
+    // The side panel is always drawn while open; here it sits in a background tab, so keep it drawn
+    // (0.7.40: folds and live updates move with transitions that only run while drawn).
+    '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
     '--no-proxy-server',
     '--host-rules=MAP *.dynamicyield.com 127.0.0.1:9, MAP *.dy-api.com 127.0.0.1:9, MAP *.dy-api.eu 127.0.0.1:9',
   ],

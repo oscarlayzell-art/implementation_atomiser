@@ -5,7 +5,7 @@ import { useMemo, useState } from 'preact/hooks';
 import { useLiveHold } from './live-hold.ts';
 import { eventsReport, isCustom, shows, type EventFilter, type EventGroup, type EventRow, type EventsReport, type EventStatus, type PropRow } from '../checks/events.ts';
 import type { LogEntry } from '../shared/log.ts';
-import { Capsule, CheckRow, CopyNote, PageHeader, reportAttrs, StatusIcon, useFile, useMask, useRemembered } from './parts.tsx';
+import { Capsule, CheckRow, CopyNote, MidPath, PageHeader, reportAttrs, StatusIcon, useFile, useMask, useRemembered } from './parts.tsx';
 import { eventPropCheck, eventRowCheck } from '../checks/report-pack.ts';
 import { clock, detailText } from './view.ts';
 
@@ -132,9 +132,7 @@ function Group({ g, rows, open, onToggle }: { g: EventGroup; rows: EventRow[]; o
   return (
     <section class="ev-group flip-card" data-flip={`g:${g.t}:${g.path}`} aria-label={`${g.path}, ${g.type ?? 'no context'}`}>
       <div class="ev-group-head">
-        <span class="ev-path dsi-mono" title={g.moved ? `${g.url}\nThe site moved here without loading a page` : g.url}>
-          {g.path}
-        </span>
+        <MidPath class="ev-path dsi-mono" text={g.path} title={g.moved ? `${g.url}\nThe site moved here without loading a page` : g.url} />
         <span class="ev-meta dsi-mono">
           {g.moved ? 'no reload · ' : ''}{g.type ?? '—'} · {g.cut ? 'start not in the log' : clock(g.t)}
         </span>

@@ -12,6 +12,7 @@ import type { VisitMeta } from '../shared/visits.ts';
 import type { ReportPack } from '../checks/report-pack.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
+import { midCut } from '../shared/text.ts';
 import { drawAtomise, LOOP_MS, SPIN_ENTER_MS, type AtomiseKind, type LogoLook } from './atomise.ts';
 
 export type PageId = 'accounts' | 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
@@ -694,4 +695,40 @@ export function useCondensedFrame(): void {
     window.addEventListener('scroll', on, { passive: true });
     return () => window.removeEventListener('scroll', on);
   }, []);
+}
+
+let measureCtx: CanvasRenderingContext2D | null = null;
+
+/**
+ * A path that fits its line by losing its middle, not its end (0.7.40): the start and the last
+ * part stay readable at 360 px. The whole path is in the tooltip. The span needs a set width
+ * (flex: 1 and min-width: 0, or a block), as the path classes have.
+ */
+export function MidPath(props: { text: string; class?: string; title?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [max, setMax] = useState(Infinity);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const fit = (): void => {
+      const w = el.clientWidth;
+      if (!w) return;
+      measureCtx ??= document.createElement('canvas').getContext('2d');
+      if (!measureCtx) return;
+      const cs = getComputedStyle(el);
+      measureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const cw = measureCtx.measureText(props.text).width / Math.max(1, props.text.length) || 7;
+      setMax(Math.max(5, Math.floor(w / cw)));
+    };
+    fit();
+    void document.fonts?.ready.then(fit);
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [props.text]);
+  return (
+    <span ref={ref} class={props.class} title={props.title ?? props.text}>
+      {midCut(props.text, max)}
+    </span>
+  );
 }

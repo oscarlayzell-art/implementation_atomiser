@@ -78,3 +78,17 @@ export function maskId(value: string): string {
 export function asSent(v: unknown): string {
   return typeof v === 'string' ? `"${v}"` : String(v);
 }
+
+/**
+ * A path cut in the middle to at most `max` characters, keeping its start and its last part
+ * (0.7.40): "/de/damen/bekleidung/…/jacke-1234.html" rather than "/de/damen/bekleidung/jac…".
+ * The last segment is kept whole when it fits in two thirds of the room; a query keeps its start.
+ */
+export function midCut(text: string, max: number): string {
+  if (max < 5 || text.length <= max) return text.length <= max ? text : `${text.slice(0, Math.max(1, max - 1))}…`;
+  const slash = text.lastIndexOf('/', text.length - 2);
+  const lastPart = slash > 0 ? text.slice(slash) : '';
+  const tail = lastPart && lastPart.length <= Math.floor((max * 2) / 3) ? lastPart : text.slice(text.length - Math.floor((max - 1) / 2));
+  const head = text.slice(0, max - 1 - tail.length);
+  return `${head}…${tail}`;
+}

@@ -18,7 +18,7 @@ import { dyidAt, LOG_MARKS_KEY, logMarkKey, readLogMarks, type LogMark } from '.
 import type { LogEntry, NoteEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { lifeLabel, sizeLabel } from '../shared/text.ts';
-import { CheckRow, CopyButton, ExternalIcon, Led, loadsWord, NoteBase, PageHeader, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
+import { CheckRow, CopyButton, ExternalIcon, Led, loadsWord, MidPath, NoteBase, PageHeader, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
 const SETUP_SHORT: Record<ApiLoad['setup'], string> = {
@@ -343,7 +343,7 @@ function PageLine({ p, onOpen }: { p: ApiPageView; onOpen: () => void }) {
     <button type="button" class={`api-line api-line--${st}`} onClick={onOpen}>
       <Led kind={LED[st]} />
       <span class="api-line-text">
-        <span class="api-line-path dsi-mono">{p.url ? pathOf(p.url) : 'Before a page load'}</span>
+        <MidPath class="api-line-path dsi-mono" text={p.url ? pathOf(p.url) : 'Before a page load'} />
         <span class="api-line-what">{pageSummary(p)}</span>
       </span>
       <span class="api-line-time dsi-mono">{clock(p.t)}</span>
@@ -401,13 +401,11 @@ function PageCalls({ load, heading }: { load: ApiPageView; heading: 'This page' 
   return (
     <>
       <div class="block-head api-page-head">
-        {heading === 'This page' ? <h2>This page</h2> : <span class="api-load-path dsi-mono">{path}</span>}
+        {heading === 'This page' ? <h2>This page</h2> : <MidPath class="api-load-path dsi-mono" text={path} />}
         <span class="api-load-meta dsi-mono">{meta}</span>
       </div>
       {heading === 'This page' && (
-        <span class="api-page-path dsi-mono" title={load.url}>
-          {path}
-        </span>
+        <MidPath class="api-page-path dsi-mono" text={path} title={load.url} />
       )}
       {load.checks.length > 0 && (
         <ul class="checks api-load-checks card">
