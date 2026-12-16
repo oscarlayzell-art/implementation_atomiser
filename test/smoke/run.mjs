@@ -343,7 +343,8 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check((await lastCopied()) === '8765432', `Home: Copy gives the section ID (${await lastCopied()})`);
   const pageLines = await homeLines();
   check(Object.values(pageLines).map((l) => l.topic).join(' | ') === 'Context | Tracking | Campaigns | Identity | Errors', `Home: this page in five lines, in order (${Object.values(pageLines).map((l) => l.topic).join(' | ')})`);
-  check(pageLines.context.value === 'PRODUCT · SKU-123' && pageLines.context.status === 'differs' && /Add to Cart/.test(pageLines.context.note ?? ''), `Home: the context, and the SKU-2 adds differ (${JSON.stringify(pageLines.context)})`);
+  // From 0.7.37 (R3) the SKU-2 adds are an Events finding, not a context one.
+  check(pageLines.context.value === 'PRODUCT · SKU-123' && pageLines.context.status === 'ok' && !pageLines.context.note, `Home: the context, as DY was told it (${JSON.stringify(pageLines.context)})`);
   check(pageLines.tracking.value === 'Page view + 3 events' && pageLines.tracking.status === 'differs' && !!pageLines.tracking.note, `Home: tracking (${JSON.stringify(pageLines.tracking)})`);
   check(/^\d+ served$/.test(pageLines.campaigns.value ?? '') && pageLines.campaigns.status === 'ok' && pageLines.campaigns.note === null, `Home: campaigns (${JSON.stringify(pageLines.campaigns)})`);
   check(pageLines.identity.value === 'IDs match' && pageLines.identity.status === 'differs' && /Secure/.test(pageLines.identity.note ?? ''), `Home: identity, with the cookie's missing Secure (${JSON.stringify(pageLines.identity)})`);
@@ -375,7 +376,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await wait(400);
   check((await panel.locator('main h1').innerText()) === 'Context' && !(await dots()).Context, 'a line opens its page, which clears its dot');
   const badge2 = await badge();
-  check(badge2 === String(total1 - dots1.Events), `the toolbar count drops by the findings opened (${badge2})`);
+  check(badge2 === String(total1 - (dots1.Context ?? 0)), `the toolbar count drops by the findings opened (${badge2})`);
   await openPage('Home');
 
   // Masking: one click hides IDs and cookie values everywhere, and is remembered.
@@ -856,7 +857,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const cartLines = await homeLines();
   check((await homeTiles()).scripts.value === 'Loaded' && cartLines.context.value === 'CART · 3 SKUs', `Home on the cart page: DY knows it as CART with 3 SKUs (${JSON.stringify(cartLines.context)})`);
   const cartTypes = (await panel.locator('.home-types .home-type').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ').trim());
-  check(cartTypes[0].endsWith('HOMEPAGE Not seen') && cartTypes[1] === 'CATEGORY 1 page' && /^PRODUCT \d of \d differed$/.test(cartTypes[2]) && cartTypes[3] === 'CART 1 page',
+  check(cartTypes[0].endsWith('HOMEPAGE Not seen') && cartTypes[1] === 'CATEGORY 1 page' && /^PRODUCT \d pages?$/.test(cartTypes[2]) && cartTypes[3] === 'CART 1 page',
     `Home on the cart page: the visit by page type, the home page never opened (${cartTypes.join(' | ')})`);
   await shop.click('#order');
   await shop.waitForURL('**/confirmation');
