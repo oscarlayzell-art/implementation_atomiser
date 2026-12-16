@@ -13,6 +13,7 @@ import {
   ctxData,
   ctxMoments,
   ctxOf,
+  clickedBetween,
   ctxText,
   dpxEvent,
   eventOrder,
@@ -42,6 +43,21 @@ const FIX_LNG = 'Send lng as text: the locale your product feed uses, such as en
 
 /** Without a load event, a change this soon after the start still counts as during the load. */
 const LOADING_MS = 3000;
+
+/**
+ * Whether the visitor clicked after the context value before this one and up to this change: the
+ * change came from their action (a sign-in overlay, a variant picked), so it is a new page view
+ * they asked for, never a switch while the page loads, however late the window's load event fires.
+ */
+function afterClick(group: PageGroup, moments: CtxMoment[], i: number): boolean {
+  return i > 0 && clickedBetween(group, moments[i - 1].t, moments[i].t);
+}
+
+/** A change while the page still loads, with no click of the visitor's behind it. */
+function whileLoading(group: PageGroup, moments: CtxMoment[], i: number, loaded: number | null): boolean {
+  const m = moments[i];
+  return (loaded === null ? m.at < LOADING_MS : m.at <= loaded) && !afterClick(group, moments, i);
+}
 
 /** When DY's script read the context on a load: when api_dynamic.js ran, else api_static.js. */
 function readAt(group: PageGroup): number | null {
@@ -401,9 +417,10 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
   // A value the page replaced before DY's script read the context is no switch DY sees: it reads the
   // last one. A change after that, while the page still loads, is; later changes are page views.
   const before = ran === null ? [] : moments.filter((m) => m.at <= ran);
-  const during = (m: CtxMoment) => (ran === null || m.at > ran) && (loaded === null ? m.at < LOADING_MS : m.at <= loaded);
-  const switched = moments.findIndex((m, i) => i > 0 && during(m));
-  const later = moments.slice(1).filter((m) => !during(m) && (ran === null || m.at > ran));
+  const during = (i: number) => (ran === null || moments[i].at > ran) && whileLoading(group, moments, i, loaded);
+  const switched = moments.findIndex((_, i) => i > 0 && during(i));
+  const later = moments.slice(1).filter((m, j) => !during(j + 1) && (ran === null || m.at > ran));
+  const clicked = new Set(moments.filter((_, i) => afterClick(group, moments, i)));
   const resets = before.length > 1
     ? `Set ${before.length} different ways between ${formatMs(before[0].at)} and ${formatMs(before.at(-1)!.at)}, before ${file} ran at ${formatMs(ran!)}: DY read only the last.`
     : '';
@@ -419,7 +436,7 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
       : burst
         ? when(check('context.steady', STEADY, 'differs', `${burst.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}`).join(', then ')}: ${burst.length === 2 ? 'a change' : `${burst.length - 1} changes`} within ${formatGap(burst.at(-1)!.t - burst[0].t)}, with no click between. DY counts each change as a page view.`, FIX_BURST), burst[1].t)
         : later.length
-        ? check('context.steady', STEADY, 'ok', `${resets || 'Steady while the page loaded.'} Later it changed to ${list(later.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}`))}, and DY counts each change as a page view.`)
+        ? check('context.steady', STEADY, 'ok', `${resets || 'Steady while the page loaded.'} Later it changed to ${list(later.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}${clicked.has(m) ? ' after a click' : ''}`))}, and DY counts each change as a page view.`)
         : resets
           ? check('context.steady', STEADY, 'ok', resets)
           : moments.length
@@ -709,10 +726,11 @@ function historyOf(groups: PageGroup[]): HistoryRow[] {
         // Replaced before DY's script read it: DY saw only the last value.
         rows.push({ t: m.t, ctx: m.ctx, path, note: `Set again at ${formatMs(m.at)}, before DY's script read it`, status: 'ok' });
       } else {
-        const during = loaded === null ? m.at < LOADING_MS : m.at <= loaded;
+        const during = whileLoading(group, moments, i, loaded);
+        const how = afterClick(group, moments, i) ? 'after a click' : 'after the page loaded';
         rows.push({
           t: m.t, ctx: m.ctx, path,
-          note: during ? `Switched at ${formatMs(m.at)}, while the page loaded` : `Changed at ${formatOffset(m.at)}, after the page loaded${m.by ? `, ${m.by}` : ''}`,
+          note: during ? `Switched at ${formatMs(m.at)}, while the page loaded` : `Changed at ${formatOffset(m.at)}, ${how}${m.by ? `, ${m.by}` : ''}`,
           status: during ? 'differs' : 'ok',
         });
       }
