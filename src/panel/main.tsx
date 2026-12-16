@@ -45,6 +45,7 @@ import { checksOf, readPack } from '../checks/report-pack.ts';
 import { isZip, unzip } from '../shared/zip.ts';
 import { changedChecks, mainClass, nowStatus, pageLabelOf, ReportBanner, ReportLayer, useReportedMark, useReportFlow, WrongIcon, type ReportContext } from './report.tsx';
 import { CLICK_WINDOW_MS } from '../checks/api.ts';
+import { recordLoadTime } from './load-times-data.ts';
 import { SetupPage } from './setup-page.tsx';
 import { keepTabs, READY_WAIT_MS, shownTab } from './tabs.ts';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
@@ -1446,6 +1447,11 @@ function TabPanel(props: TabPanelProps) {
   const state = resetting ? 'watching' : panelState(host, allowed, groups, now);
   const latest = groups.length ? groups[groups.length - 1] : null;
   const dash = useMemo(() => dashboardReport(reports), [reports]);
+  // Each page load's DY ready time, kept per site for Setup's "Median load vs other sites".
+  const timing = live ? reports.setup?.timing ?? null : null;
+  useEffect(() => {
+    if (site && timing && allowed) recordLoadTime(site, reports.setup?.sectionId ?? null, timing);
+  }, [site, timing?.startedAt, timing?.ready, timing?.downloaded, allowed]);
   // The Context page's findings wait until the page load settles, so the dots don't flicker.
   const clockNow = Math.max(now, useWakeAt(reports.context.settleAt));
   const settled = clockNow >= reports.context.settleAt;

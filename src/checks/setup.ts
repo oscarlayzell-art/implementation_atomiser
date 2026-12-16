@@ -64,6 +64,38 @@ export interface TimelineRow {
   end?: number;
 }
 
+/** One moment on the Setup page's Load timeline. */
+export interface TimingEvent {
+  id: 'pre' | 'ctx' | 'consent' | 'dom' | 'load' | 'script' | 'uia' | 'api';
+  label: string;
+  /** ms from navigation start (or from the page load's start when the page's clock isn't known). */
+  at: number;
+  /** A script: when its download ended. Equal to at when it came from the memory cache. */
+  downloaded?: number | null;
+  /** A script: when it had run (its tag's load event). */
+  ran?: number | null;
+  file?: ScriptFile;
+}
+
+/** The Setup page's Load timeline: this page load only, every time on one clock. */
+export interface LoadTiming {
+  /** True when times count from the browser's navigation start; false: from the page load's start. */
+  fromNavigation: boolean;
+  /** When the page load started, on the log's clock (ms since epoch): what keeps one load's sample once. */
+  startedAt: number;
+  /** Both DY scripts had run: the later of their load events. */
+  ready: number | null;
+  /** The first DY script was asked for. */
+  starts: number | null;
+  /** The later of the two scripts' download ends. */
+  downloaded: number | null;
+  domReady: number | null;
+  pageLoad: number | null;
+  /** DYO.sectionFeatures.ACTIVE_CONSENT as the page reported it; null when not read. */
+  activeConsent: boolean | null;
+  events: TimingEvent[];
+}
+
 export interface SetupReport {
   watched: boolean;
   installed: 'yes' | 'partly' | 'no' | 'unknown';
@@ -74,6 +106,7 @@ export interface SetupReport {
   scripts: ScriptRow[];
   position: HeadPosition | null;
   timeline: TimelineRow[];
+  timing: LoadTiming;
   checks: Check[];
 }
 
@@ -591,7 +624,8 @@ export function setupReport(group: PageGroup): SetupReport {
           ? 'no'
           : 'unknown';
 
-  return { watched, installed, sectionId, region, hosts: [...hosts].filter(isDyHost).sort(), scripts, position, timeline, checks };
+  const timing = loadTiming(entries, scripts, rel, timeOrigin, clockOf(group).t0, context ?? null, uia ?? null, choose ?? null);
+  return { watched, installed, sectionId, region, hosts: [...hosts].filter(isDyHost).sort(), scripts, position, timeline, timing, checks };
 }
 
 function loadSummary(s: ScriptRow): string {
@@ -599,4 +633,58 @@ function loadSummary(s: ScriptRow): string {
   const bits = [s.status ? String(s.status) : 'loaded', s.cache === 'disk' ? 'from cache' : null, s.bytes ? sizeLabel(s.bytes) : null,
     s.start !== null && s.end !== null ? `${Math.max(0, s.end - s.start)} ms` : null];
   return bits.filter(Boolean).join(', ');
+}
+
+/**
+ * The Load timeline's moments, in time order, all counted from navigation start where the page's
+ * clock is known (so they match the browser's own timings), else from the page load's start.
+ * DY ready is when both scripts had run; the Consent set row is only for sections with Active
+ * Cookie Consent on.
+ */
+function loadTiming(
+  entries: LogEntry[], scripts: ScriptRow[], rel: (t: number) => number, timeOrigin: number | null, t0: number,
+  context: NoteEntry | null, uia: DyRequestEntry | null, choose: DyRequestEntry | null,
+): LoadTiming {
+  const shift = timeOrigin !== null ? timeOrigin - t0 : 0;
+  const nav = (relMs: number | null | undefined): number | null => (relMs === null || relMs === undefined ? null : Math.round(relMs - shift));
+  const at = (t: number) => nav(rel(t))!;
+  const events: TimingEvent[] = [];
+  const pre = notesOf(entries, 'link').find((n) => String(dataOf(n.data).rel ?? '').includes('preconnect'));
+  if (pre) events.push({ id: 'pre', label: 'Preconnect tags seen', at: at(pre.t) });
+  if (context) events.push({ id: 'ctx', label: 'Context set', at: at(context.t) });
+  const flags = notesOf(entries, 'load').concat(notesOf(entries, 'objects'))
+    .map((n) => dataOf(n.data).activeConsent).filter((x): x is boolean => typeof x === 'boolean');
+  const activeConsent = flags.length ? flags.includes(true) : null;
+  const consent = notesOf(entries, 'consent')[0];
+  if (activeConsent && consent) events.push({ id: 'consent', label: 'Consent set', at: at(consent.t) });
+  const dom = notesOf(entries, 'dom-ready').find((n) => dataOf(n.data).html !== true);
+  const load = notesOf(entries, 'load')[0];
+  const domReady = dom ? at(dom.t) : null;
+  const pageLoad = load ? at(load.t) : null;
+  if (domReady !== null) events.push({ id: 'dom', label: 'DOM ready', at: domReady });
+  if (pageLoad !== null) events.push({ id: 'load', label: 'Page load', at: pageLoad });
+  for (const s of scripts) {
+    const start = nav(s.start);
+    const ran = nav(s.ran);
+    if (start !== null) events.push({ id: 'script', label: s.file, file: s.file, at: start, downloaded: nav(s.end ?? s.start), ran });
+    else if (ran !== null) events.push({ id: 'script', label: s.file, file: s.file, at: ran, downloaded: null, ran });
+  }
+  if (uia) events.push({ id: 'uia', label: 'Page view sent', at: at(uia.t) });
+  if (choose) events.push({ id: 'api', label: 'First Choose call', at: at(choose.t) });
+  events.sort((a, b) => a.at - b.at);
+  const both = scripts.length === SCRIPT_FILES.length;
+  const rans = scripts.map((s) => nav(s.ran));
+  const starts = scripts.map((s) => nav(s.start)).filter((x): x is number => x !== null);
+  const ends = scripts.map((s) => nav(s.end)).filter((x): x is number => x !== null);
+  return {
+    fromNavigation: timeOrigin !== null,
+    startedAt: t0,
+    ready: both && rans.every((x) => x !== null) ? Math.max(...(rans as number[])) : null,
+    starts: starts.length ? Math.min(...starts) : null,
+    downloaded: both && ends.length === SCRIPT_FILES.length ? Math.max(...ends) : null,
+    domReady,
+    pageLoad,
+    activeConsent,
+    events,
+  };
 }
