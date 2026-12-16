@@ -218,13 +218,16 @@ export interface Ids {
   dyid?: string;
   dyid_server?: string;
   session?: string;
+  /** user.active_consent_accepted: true unless given; null leaves it out. */
+  consent?: boolean | null;
 }
 
 /** The IDs a returning visitor's calls send, from their cookies. */
 export const IDS: Ids = { dyid: DYID, dyid_server: DYID, session: SESSION };
 
 function idBody(ids: Ids | null): Record<string, unknown> {
-  const user: Record<string, unknown> = { active_consent_accepted: true };
+  const consent = ids && 'consent' in ids ? ids.consent : true;
+  const user: Record<string, unknown> = consent === null || consent === undefined ? {} : { active_consent_accepted: consent };
   if (ids?.dyid) user.dyid = ids.dyid;
   if (ids?.dyid_server) user.dyid_server = ids.dyid_server;
   return ids?.session ? { user, session: { dy: ids.session } } : { user };

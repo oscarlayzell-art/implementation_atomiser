@@ -27,11 +27,13 @@ import { decisionHash, findDyIds, type DyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
 import { blindCookieReads, groupByPage, pageIndexAt, pagesOf, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
+import { consentSteps } from './identity.ts';
 import { clockOf, HAR_ONLY, isKnownLoad, notesOf, scriptFileOf } from './setup.ts';
 import { ctxData, ctxMoments, ctxText, type Ctx } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 // The catalogue's next steps.
+const FIX_CONSENT = 'Send user.active_consent_accepted as the same true or false as DY.userActiveConsent.accepted, on every call';
 const FIX_CONTEXT = 'Send DY.recommendationContext’s type and data as Choose’s context.page, read when the call goes out (on a single-page site, after the route changes)';
 export const FIX_IDS_SENT = 'Send dyid, dyid_server and the session dy whenever the cookies exist';
 export const FIX_IDS_MATCH = 'Pass _dyid and _dyid_server as dyid and dyid_server, and _dyjsession as the session’s dy';
@@ -1068,6 +1070,8 @@ function loadChecks(load: ApiLoad, timeline: CookieTimeline, bucket: Bucket | nu
     }
   }
 
+  const consent = consentCheck(load);
+  if (consent) out.push(consent);
   const sameContext = contextCheck(load, chooses);
   if (sameContext) out.push(sameContext);
 
@@ -1096,6 +1100,42 @@ function loadChecks(load: ApiLoad, timeline: CookieTimeline, bucket: Bucket | nu
     else out.push(check('api.decisions', label, 'differs', `${what}${bucket ? ` ${bucketText(bucket)}` : ''}`, FIX_DECISIONS));
   }
   return out;
+}
+
+/**
+ * Each browser API call's user.active_consent_accepted against DY.userActiveConsent on its page
+ * (0.7.39, Oscar's rescope). The page resolves consent on every load, so a call sent before the
+ * page has settled is judged against the first true or false the page sets after it. DY counts an
+ * omitted value as not opted in. A site that never sets DY.userActiveConsent and never sends the
+ * field has nothing to compare.
+ */
+function consentCheck(load: ApiLoad): Check | null {
+  const LABEL = 'The API’s consent matches the page’s';
+  const calls = load.calls.filter((c) => c.readable && (c.kind === 'choose' || c.kind === 'engagement'));
+  if (!calls.length) return null;
+  const steps = consentSteps(load.group).filter((x) => x.accepted !== null);
+  if (!steps.length && calls.every((c) => c.ids.consent === null)) return null;
+  const rel = clockOf(load.group).rel;
+  const name = (c: ApiCall) => (c.kind === 'choose' ? 'Choose' : 'Engagement');
+  const sentText = (v: boolean | null) => (v === null ? 'no active_consent_accepted' : `active_consent_accepted: ${v}`);
+  type Verdict = { c: ApiCall; status: CheckStatus; text: string; late: number | null };
+  const verdicts: Verdict[] = calls.map((c) => {
+    const sent = c.ids.consent;
+    const now = steps.filter((x) => x.t <= c.t).at(-1)?.accepted ?? null;
+    const next = steps.find((x) => x.t > c.t) ?? null;
+    if (now !== null && (sent ?? false) === now) return { c, status: 'ok', text: '', late: null };
+    if (now === null && next && (sent ?? false) === next.accepted) return { c, status: 'ok', text: '', late: Math.round(next.t - c.t) };
+    if (now === null && !next) return { c, status: 'unknown', text: `The ${name(c)} at ${formatMs(rel(c.t))} sent ${sentText(sent)}, but the page never set DY.userActiveConsent to true or false on this load.`, late: null };
+    const page = now ?? next!.accepted;
+    return { c, status: 'differs', text: `The ${name(c)} at ${formatMs(rel(c.t))} sent ${sentText(sent)}, but the page’s DY.userActiveConsent was accepted: ${page}${sent === null ? ', and DY counts a call without it as not opted in' : ''}.`, late: null };
+  });
+  const bad = verdicts.filter((v) => v.status === 'differs');
+  const open = verdicts.filter((v) => v.status === 'unknown');
+  const late = verdicts.filter((v) => v.late !== null);
+  const lateText = late.length ? ` ${late.length === verdicts.length ? (late.length === 1 ? 'It' : 'All') : late.length} went out before the page set its consent; the page set the same value ${late.length === 1 ? `${late[0].late} ms` : `${Math.min(...late.map((v) => v.late!))} to ${Math.max(...late.map((v) => v.late!))} ms`} later.` : '';
+  if (bad.length) return check('api.consent', LABEL, 'differs', `${bad.length > 1 ? `${bad.length} of ${plural(verdicts.length, 'call')}. ` : ''}${bad[0].text}`, FIX_CONSENT);
+  if (open.length) return check('api.consent', LABEL, 'unknown', open[0].text);
+  return check('api.consent', LABEL, 'ok', `${verdicts.length === 1 ? 'The call sent' : `All ${verdicts.length} calls sent`} the consent the page settled on (accepted: ${steps.at(-1)!.accepted}).${lateText}`);
 }
 
 /**

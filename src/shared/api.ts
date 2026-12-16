@@ -38,7 +38,7 @@ export interface ApiIds {
   dyid: string | null;
   dyidServer: string | null;
   session: string | null;
-  /** user.active_consent_accepted, when sent. */
+  /** user.active_consent_accepted, when sent (as true/false, or the text "true"/"false"). */
   consent: boolean | null;
 }
 
@@ -51,7 +51,8 @@ export function apiIds(body: unknown): ApiIds {
     dyid: text(user?.dyid) || null,
     dyidServer: text(user?.dyid_server) || null,
     session: text(session?.dy) || null,
-    consent: typeof consent === 'boolean' ? consent : null,
+    // Text "true"/"false" reads as its value: Oscar checked a site sending it works (declined N1, 15 Dec).
+    consent: typeof consent === 'boolean' ? consent : consent === 'true' ? true : consent === 'false' ? false : null,
   };
 }
 

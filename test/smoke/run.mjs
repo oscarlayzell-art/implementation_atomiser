@@ -86,7 +86,7 @@ const dataRecs = `<script id="page-data" type="application/json">${JSON.stringif
 <script>function openRec() {
   const { slotId } = JSON.parse(document.getElementById('page-data').textContent).recs[0];
   fetch('https://direct-collect.dy-api.com/v2/collect/user/engagement', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ user: { dyid: '${DYID}', dyid_server: '${DYID}' }, session: { dy: '${JSESSION}' }, engagements: [{ type: 'SLOT_CLICK', slotId }] }) })
+    body: JSON.stringify({ user: { dyid: '${DYID}', dyid_server: '${DYID}', active_consent_accepted: true }, session: { dy: '${JSESSION}' }, engagements: [{ type: 'SLOT_CLICK', slotId }] }) })
     .finally(() => { location.href = '/product/scarf'; });
 }</script>`;
 const serverRecs = `<div id="recs"><h2>Picked for you</h2>${['SKU-31', 'SKU-32'].map((sku, i) => `<div class="tile" data-dy-slot="${slotIdFor(sku, serverDecision, i + 1)}"><span>${sku}</span><button class="rec-add">Add</button></div>`).join('')}</div>
@@ -140,7 +140,7 @@ const staticJs = `
   if (location.pathname === '/product/socks') {
     try { document.querySelector('#no-such-slot').appendChild(document.createElement('div')); } catch (e) { console.error(e); }
   }
-  const ids = { user: { dyid: '${DYID}', dyid_server: '${DYID}' }, session: { dy: '${JSESSION}' } };
+  const ids = { user: { dyid: '${DYID}', dyid_server: '${DYID}', active_consent_accepted: true }, session: { dy: '${JSESSION}' } };
   fetch('https://direct.dy-api.com/v2/serve/user/choose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
     ...ids, selector: { names: ['PDP Hero', 'PDP Recs', 'Free delivery bar'] },
     context: { page: { type: DY.recommendationContext.type, data: DY.recommendationContext.data, location: location.href } } }) })
