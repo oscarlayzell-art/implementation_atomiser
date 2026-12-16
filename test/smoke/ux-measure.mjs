@@ -177,7 +177,7 @@ const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir()
   args: [
     `--disable-extensions-except=${ext}`,
     `--load-extension=${ext}`,
-    '--no-first-run',
+    '--no-first-run', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
     // No proxy: the shop is local, and nothing else should leave this machine.
     '--no-proxy-server',
     // A safety net: anything for DY that escapes route() below goes nowhere instead of to DY.
@@ -338,10 +338,14 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await phase('expand');
   const expands = [];
   for (const pg of ['Home', 'QA', 'API', 'Context', 'Identity']) {
+    await phase(`expand:${pg}:open`);
     await openPage(pg); await wait(600);
+    await phase(`expand:${pg}:top`);
     await panel.evaluate(() => window.scrollTo(0, 0));
     const sums = await panel.locator('main details > summary, main .qa-step-head').all();
+    let i = 0;
     for (const s of sums.slice(0, 4)) {
+      await phase(`expand:${pg}:click${i++}`);
       const box0 = await panel.evaluate(() => document.documentElement.scrollHeight);
       await s.click().catch(() => {}); await wait(250);
       const box1 = await panel.evaluate(() => document.documentElement.scrollHeight);
