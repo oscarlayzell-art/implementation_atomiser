@@ -137,6 +137,8 @@ try {
   await panel.getByRole('tab', { name: /^Fixes/ }).click();
   await wait(300);
   const fixCount = await panel.locator('.fix-row').count();
+  // A fix opens to show its priority (0.7.3); open the first one when it isn't already.
+  if (!(await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'High' }).count())) await panel.locator('.fix-row').nth(0).locator('button').first().click();
   await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'High' }).click();
   await wait(500);
   check(fixCount >= 2, `a QA run saved on shop-one.test with fixes (${fixCount})`);

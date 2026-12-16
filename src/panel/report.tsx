@@ -619,11 +619,11 @@ async function makePack(ctx: ReportContext, f: ReportFormValue, target: ReportTa
   }
   const entries: ZipFile[] = [
     { name: 'report.html', data: enc.encode(html), date: madeAt },
-    ...(usage.length ? [{ name: 'usage.json', data: enc.encode(JSON.stringify({ note: 'The panel used in the 30 minutes before this pack. Sites are numbered, never named.', events: usage }, null, 1)), date: madeAt }] : []),
     ...(panelPng ? [{ name: 'atomiser.png', data: panelPng, store: true, date: madeAt }] : []),
     { name: 'log.json', data: enc.encode(ctx.logText()), date: madeAt },
     { name: 'checks.json', data: enc.encode(JSON.stringify(pack, null, 2)), date: madeAt },
     ...(sitePng ? [{ name: 'site.png', data: sitePng, store: true, date: madeAt }] : []),
+    ...(usage.length ? [{ name: 'usage.json', data: enc.encode(JSON.stringify({ note: 'The panel used in the 30 minutes before this pack. Sites are numbered, never named.', events: usage }, null, 1)), date: madeAt }] : []),
   ];
   const bytes = await zip(entries);
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/zip' }));

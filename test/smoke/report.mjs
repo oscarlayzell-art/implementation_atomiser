@@ -196,7 +196,7 @@ try {
   const files = listZip(zipPath);
   const names = files.map((f) => f[0]);
   check(testZip(zipPath) === 'None', 'pack: a zip Python reads without errors');
-  check(names.join(',') === 'report.html,atomiser.png,log.json,checks.json', `pack: report.html, atomiser.png, log.json, checks.json (${names.join(', ')})`);
+  check(names.join(',') === 'report.html,atomiser.png,log.json,checks.json,usage.json', `pack: report.html, atomiser.png, log.json, checks.json, and the panel's last 30 minutes in usage.json (${names.join(', ')})`);
   check(files.find((f) => f[0] === 'atomiser.png')?.[1] === 0 && files.find((f) => f[0] === 'log.json')?.[1] === 8, 'pack: the picture stored, the log compressed');
   const checks = JSON.parse(readZip(zipPath, 'checks.json').toString('utf8'));
   check(checks.format === 'implementation-atomiser-report/1' && checks.tool.version === version && checks.by === 'Smoke Tester', `checks.json: the format, the build and who (${checks.format}, ${checks.tool.version})`);
