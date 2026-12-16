@@ -86,11 +86,6 @@ export function useSiteAccount(site: string | null, on: boolean, at: { section: 
   }, [site, input, account]);
 }
 
-async function saveStore(change: (s: AccountStore) => AccountStore): Promise<void> {
-  const s = ((await chrome.storage.local.get(ACCOUNTS_KEY))[ACCOUNTS_KEY] ?? {}) as AccountStore;
-  await chrome.storage.local.set({ [ACCOUNTS_KEY]: change(s) });
-}
-
 // ---- Small parts -------------------------------------------------------------------------------
 
 function Icon({ d, size = 14 }: { d: ComponentChildren; size?: number }) {

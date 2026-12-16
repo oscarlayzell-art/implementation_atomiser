@@ -274,6 +274,8 @@ test('accounts checked for colleagues: by colleague, newest first', () => {
   assert.deepEqual(colleaguesOf(list), [{ name: 'Priya', n: 2 }, { name: null, n: 1 }]);
   assert.deepEqual(sortColleagues(list).map((a) => a.name), ['b.com', 'c.com', 'a.com']);
   assert.equal(totalsOf(list.filter((a) => a.owner === 'mine')).noRun, 0);
+});
+
 test('Home finds the account a site is in, and how many sites it holds', () => {
   const accounts = buildAccounts(input({ hosts }));
   // www.shop.com and www.shop.ie share section 9876543; staging.shop.com has a section of its own,

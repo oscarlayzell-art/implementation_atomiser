@@ -523,12 +523,16 @@ test('Choose sends the page’s own context: ok when it matches, differs when it
   // Before the page set any context, there's nothing to compare with.
   const early = find(apiReport(page(choose(at(5), { pageType: 'PRODUCT', pageData: ['SKU-1'] }))), 'api.context');
   assert.equal(early?.status, 'na');
+});
+
 test('the implementation type, in a word: nothing seen, Pure API from the browser, and Engagement only', () => {
   assert.deepEqual(apiReport([]).setup.type, { name: null, detail: null });
   const pure = apiReport([...load({ files: [], contextAt: null, consentAt: null }), ...choose(at(300))]);
   assert.deepEqual(pure.setup.type, { name: 'Pure API', detail: 'Calls from the browser' });
   const clicks = apiReport([...load(), engagement(at(5000), [{ type: 'CLICK', decisionId: 'dec-1', variations: [2000001] }])]);
   assert.deepEqual(clicks.setup.type, { name: 'Hybrid', detail: 'Engagement only' });
+});
+
 test('a Choose sending a session that expired names the expiry and the site’s own copy, and counts two sessions, not two visitors', () => {
   const fresh = 'freshsession000000000000000w8jr';
   const log = visit([

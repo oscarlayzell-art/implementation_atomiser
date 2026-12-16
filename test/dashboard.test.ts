@@ -225,7 +225,8 @@ test('Home’s lines name the check that differs, and the values count what diff
   ])];
   const d = dash(log);
   const l = linesOf(d);
-  assert.deepEqual([l.context.value, l.context.note, l.context.status], ['PRODUCT · SKU-1', 'Differs: Same SKU as the Add to Cart on this page', 'differs']);
+  // context.sku left in 0.7.37 (test change R3): the context line no longer judges the Add to Cart's SKU.
+  assert.deepEqual([l.context.value, l.context.note, l.context.status], ['PRODUCT · SKU-1', null, 'ok']);
   assert.deepEqual([l.tracking.value, l.tracking.status], ['Page view + 3 events', 'differs']);
   assert.ok(l.tracking.note && l.tracking.note.length <= 64);
   // The first Add to Cart is shown and passes; the one more that differs is counted.
