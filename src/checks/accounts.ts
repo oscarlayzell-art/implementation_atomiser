@@ -509,6 +509,45 @@ export function readSection(raw: string): string | null {
   return /^\d{5,}$/.test(s) ? s : null;
 }
 
+/**
+ * The account the page in view belongs to: the one holding its section, else its host (a staging
+ * host with a section of its own is another account than the live site), else any host or run on
+ * the site, else the site's own.
+ */
+export function accountOfSite(accounts: AccountView[], site: string, at: { section?: string | null; host?: string | null } = {}): AccountView | null {
+  const host = at.host?.toLowerCase() ?? null;
+  const on = (a: AccountView) => a.sections.some((s) => s.hosts.some((h) => siteOf(h.host) === site)) || a.runs.some((r) => r.site === site);
+  return (
+    (at.section ? accounts.find((a) => a.sections.some((s) => s.id === at.section)) : undefined) ??
+    (host ? accounts.find((a) => a.sections.some((s) => s.hosts.some((h) => h.host === host))) : undefined) ??
+    accounts.find(on) ??
+    accounts.find((a) => a.id === `site:${site}`) ??
+    null
+  );
+}
+
+/** How many sites an account's hosts are on. */
+export function sitesOf(a: AccountView): number {
+  return new Set(a.sections.flatMap((s) => s.hosts.map((h) => siteOf(h.host)))).size;
+}
+
+/**
+ * A section ID typed on Home for a site whose pages never name one (Pure API): the newest of the
+ * account's sections that no page has shown. Null once the account has a section seen on a page.
+ */
+export function typedSection(a: AccountView | null): string | null {
+  if (!a || a.sections.some((s) => s.id && !s.unconfirmed)) return null;
+  return a.meta?.sections?.at(-1) ?? null;
+}
+
+/** Saves a typed section on the site's account, in place of one typed before. */
+export function setTypedSection(store: AccountStore, a: AccountView | null, site: string, section: string, now: number): AccountStore {
+  const id = a?.id ?? `site:${site}`;
+  const was = typedSection(a);
+  const kept = (store[id]?.sections ?? []).filter((s) => s !== was && s !== section);
+  return setMeta(store, id, { sections: [...kept, section] }, now);
+}
+
 /** A new account from the TAM's entry. Its id is new, so it never takes over an existing one. */
 export function addAccount(store: AccountStore, o: { name: string; url: string; section?: string | null }, now: number): { store: AccountStore; id: string } {
   const id = `m:${now.toString(36)}`;

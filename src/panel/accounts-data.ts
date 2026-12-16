@@ -68,9 +68,10 @@ async function backfill(input: Omit<AccountsInput, 'now'>): Promise<void> {
 }
 
 /** Everything the accounts are built from, read again whenever one of its keys changes. */
-export function useAccountsInput(): Omit<AccountsInput, 'now'> | null {
+export function useAccountsInput(on = true): Omit<AccountsInput, 'now'> | null {
   const [input, setInput] = useState<Omit<AccountsInput, 'now'> | null>(null);
   useEffect(() => {
+    if (!on) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () =>
@@ -82,18 +83,18 @@ export function useAccountsInput(): Omit<AccountsInput, 'now'> | null {
         })
         .catch(() => undefined);
     load();
-    const on = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+    const changed = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area !== 'local' || !Object.keys(changes).some(isWatched)) return;
       clearTimeout(timer);
       timer = setTimeout(load, 300);
     };
-    chrome.storage.onChanged.addListener(on);
+    chrome.storage.onChanged.addListener(changed);
     return () => {
       alive = false;
       clearTimeout(timer);
-      chrome.storage.onChanged.removeListener(on);
+      chrome.storage.onChanged.removeListener(changed);
     };
-  }, []);
+  }, [on]);
   return input;
 }
 

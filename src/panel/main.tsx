@@ -14,6 +14,8 @@ import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } 
 import type { NoteContext } from '../checks/notes.ts';
 import { qaReport, type QaStepId } from '../checks/qa.ts';
 import { compareRuns, coverageOf, previousRun, qaRunsKey, reviewOf, triageKey, type QaRun, type Triage } from '../checks/qa-runs.ts';
+import { agoText, countsOf } from '../checks/accounts.ts';
+import { contextSummary } from '../checks/context-summary.ts';
 import { validationTicket, type ValidationTicket } from '../checks/validation-ticket.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { MAX_FILE_BYTES, openFile } from '../shared/har.ts';
@@ -47,7 +49,7 @@ import { SetupPage } from './setup-page.tsx';
 import { keepTabs, READY_WAIT_MS, shownTab } from './tabs.ts';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
 import { SavedData } from './saved-data.tsx';
-import { AccountsPage, type OpenIntent, type OpenSite } from './accounts-page.tsx';
+import { AccountsPage, useSiteAccount, type OpenIntent, type OpenSite } from './accounts-page.tsx';
 import { NewSiteLine } from './accounts-ask.tsx';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
@@ -1508,6 +1510,28 @@ function TabPanel(props: TabPanelProps) {
     props.onIntentDone(tab.tabId);
   }, [props.intent]);
   const savedRun = qa || replaying ? null : qaRuns.find((r) => r.id === shownRun) ?? qaRuns[0] ?? null;
+  // Home (0.7.25): the account this site is in, the visit by page type, and where Go-live QA stands.
+  const onHome = shown && page === 'home';
+  const siteAccount = useSiteAccount(site, onHome, { section: dash.sectionId, host });
+  const [acctOpen, setAcctOpen] = useState<{ id: string; n: number } | null>(null);
+  const homeTypes = useMemo(() => (onHome ? contextSummary(log, settled ? Infinity : -Infinity).tiles : undefined), [onHome, log, settled]);
+  const newestRun = qaRuns[0] ?? null;
+  const homeQa = useMemo(
+    () => ({
+      latest: newestRun ? { id: newestRun.id, when: agoText(newestRun.until, now), counts: countsOf(newestRun, triage) } : null,
+      onOpenFixes: (id: string) => {
+        setShownRun(id);
+        setQaView({ tab: 'fixes' as const, n: Date.now() });
+        setPage('qa');
+      },
+      onStart: () => {
+        setShownRun(null);
+        setQaView({ tab: 'steps' as const, n: Date.now() });
+        setPage('qa');
+      },
+    }),
+    [newestRun, triage, agoText(newestRun?.until ?? 0, now)],
+  );
   const qaLog = useMemo(() => (replaying ? replayLog : qa ? log.filter((e) => e.t >= qa.since) : null), [log, qa, replaying, replayLog]);
   const qaSince = replaying ? replay!.started : qa ? qa.since : savedRun ? savedRun.since : 0;
   const before = useMemo(() => previousRun(qaRuns, qaSince), [qaRuns, qaSince]);
@@ -1803,10 +1827,25 @@ function TabPanel(props: TabPanelProps) {
               onNavigate={setPage}
               qa={qaRun ? { done: qaRun.done, total: qaRun.total } : null}
               share={share}
+              types={homeTypes}
+              qaCard={site ? homeQa : undefined}
+              inAccount={
+                siteAccount?.id && siteAccount.name
+                  ? {
+                      name: siteAccount.name,
+                      sites: siteAccount.sites,
+                      onOpen: () => {
+                        setAcctOpen({ id: siteAccount.id!, n: Date.now() });
+                        setPage('accounts');
+                      },
+                    }
+                  : null
+              }
+              section={siteAccount ? { typed: siteAccount.typed, onSave: siteAccount.saveSection } : undefined}
               visitor={site && <NewVisitor site={site} tabId={tab.tabId} log={log} resetAt={resetAt} busy={replaying || !!resetting} onNewVisitor={() => newVisitor(tabOrigins())} />}
               account={site && dash.url ? <NewSiteLine url={dash.url} /> : undefined}
             >
-              {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={props.onOpenVisit} />}
+              {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={props.onOpenVisit} fold />}
               <SavedData />
             </DashboardPage>
           )}
@@ -1843,7 +1882,7 @@ function TabPanel(props: TabPanelProps) {
               view={qaView}
             />
           )}
-          {page === 'accounts' && <AccountsPage onOpen={props.onOpenSite} />}
+          {page === 'accounts' && <AccountsPage onOpen={props.onOpenSite} open={acctOpen} />}
           {page === 'setup' &&
             (current ? <SetupPage group={current} report={reports.setup} /> : <Waiting>Waiting for the page to load…</Waiting>)}
           {page === 'context' && <ContextPage log={log} report={reports.context} now={clockNow} starting={missed?.starting ? missed.group.page?.url ?? null : null} />}

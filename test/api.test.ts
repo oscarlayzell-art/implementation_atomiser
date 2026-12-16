@@ -86,6 +86,7 @@ test('script first: a returning visitor’s Choose and Engagement calls pass eve
   ]);
   const r = apiReport(log);
   assert.equal(r.setup.label, 'script + API · script first');
+  assert.deepEqual(r.setup.type, { name: 'Hybrid', detail: 'Script first' });
   assert.match(r.setup.detail, /the first Choose went out after DY’s script ran/);
   assert.deepEqual(r.counts, { choose: 1, engagement: 2, other: 0, failed: 0, server: 0 });
   const call = r.calls[0];
@@ -167,6 +168,7 @@ function firstVisit(over: { setAt?: number; scriptDyid?: string; answerAt?: numb
 test('API first on a first visit: no IDs is fine, and the script keeps the IDs Choose returned when they’re set in time', () => {
   const r = apiReport(firstVisit({}));
   assert.equal(r.setup.label, 'script + API · Choose first');
+  assert.deepEqual(r.setup.type, { name: 'Hybrid', detail: 'API first' });
   assert.deepEqual(r.calls[0].idRows.map((x) => x.status), ['ok', 'ok', 'ok']);
   assert.match(r.calls[0].idRows[0].text, /fine on a first visit/);
   const c = find(r, 'api.first-cookies')!;
@@ -280,6 +282,7 @@ test('a page response that sets _dyid_server on a first visit is a sign of Choos
   ];
   const r = apiReport(log);
   assert.equal(r.setup.label, 'script only');
+  assert.deepEqual(r.setup.type, { name: 'Client-side', detail: 'No API calls seen' });
   const s = find(r, 'api.server')!;
   assert.equal(s.status, 'unknown');
   assert.match(s.detail, /On a first visit \(no DY cookies sent\), the page response set _dyid_server/);
@@ -326,6 +329,7 @@ test('a page holding IDs no Choose in the browser returned reads as Choose on th
   const dec = decisionIdFor([2000001]);
   const r = apiReport(visit([idsNote(at(900), [dec, slotIdFor('SKU-1', dec, 1), slotIdFor('SKU-2', dec, 2)], '#recs … div.tile')]));
   assert.equal(r.setup.label, 'script + API · Choose on the server');
+  assert.deepEqual(r.setup.type, { name: 'Hybrid', detail: 'Choose on the server' });
   assert.match(r.setup.detail, /no page called Choose from the browser\. The page held IDs of 1 Choose decision \(2 products\) that no Choose in the browser returned, so the customer’s server called Choose\./);
   assert.equal(r.counts.server, 1);
   assert.deepEqual(r.server.map((c) => [c.variations, c.slots.map((x) => x.sku), c.where]), [[[2000001], ['SKU-1', 'SKU-2'], ['#recs … div.tile']]]);
@@ -519,4 +523,10 @@ test('Choose sends the page’s own context: ok when it matches, differs when it
   // Before the page set any context, there's nothing to compare with.
   const early = find(apiReport(page(choose(at(5), { pageType: 'PRODUCT', pageData: ['SKU-1'] }))), 'api.context');
   assert.equal(early?.status, 'na');
+test('the implementation type, in a word: nothing seen, Pure API from the browser, and Engagement only', () => {
+  assert.deepEqual(apiReport([]).setup.type, { name: null, detail: null });
+  const pure = apiReport([...load({ files: [], contextAt: null, consentAt: null }), ...choose(at(300))]);
+  assert.deepEqual(pure.setup.type, { name: 'Pure API', detail: 'Calls from the browser' });
+  const clicks = apiReport([...load(), engagement(at(5000), [{ type: 'CLICK', decisionId: 'dec-1', variations: [2000001] }])]);
+  assert.deepEqual(clicks.setup.type, { name: 'Hybrid', detail: 'Engagement only' });
 });

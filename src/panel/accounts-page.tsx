@@ -9,12 +9,14 @@
 // Add a site joins any account to this one; Move out undoes it.
 
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
+  accountOfSite,
   addAccount,
   addCandidates,
   addUrl,
   agoText,
+  buildAccounts,
   colleaguesOf,
   filterAccounts,
   HOSTS_KEY,
@@ -25,9 +27,12 @@ import {
   readUrl,
   setMeta,
   setOwner,
+  setTypedSection,
+  sitesOf,
   sortAccounts,
   sortColleagues,
   totalsOf,
+  typedSection,
   type AccountFilter,
   type AccountView,
   type Counts,
@@ -39,7 +44,7 @@ import {
 } from '../checks/accounts.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { AnsweredLine, Ask, type Answered } from './accounts-ask.tsx';
-import { saveStore, useAccounts } from './accounts-data.ts';
+import { saveStore, useAccounts, useAccountsInput } from './accounts-data.ts';
 import { useRemembered } from './parts.tsx';
 
 /** Where opening a site lands: QA, on a saved run, on its Steps or Fixes. */
@@ -49,6 +54,42 @@ export interface OpenIntent {
   view: 'steps' | 'fixes';
 }
 export type OpenSite = (url: string, intent?: OpenIntent) => void;
+
+/** The account a site is in, for Home: its name, how many sites it holds, a section typed by hand. */
+export interface SiteAccount {
+  id: string | null;
+  name: string | null;
+  sites: number;
+  typed: string | null;
+  /** Saves a section ID typed for this site; false when it isn't one. */
+  saveSection: (raw: string) => boolean;
+}
+
+/** Read only while Home is on screen (`on`): every site's runs are read to build the accounts. */
+export function useSiteAccount(site: string | null, on: boolean, at: { section: string | null; host: string | null }): SiteAccount | null {
+  const input = useAccountsInput(on && !!site);
+  const account = useMemo(() => (input && site ? accountOfSite(buildAccounts({ ...input, now: Date.now() }), site, at) : null), [input, site, at.section, at.host]);
+  return useMemo(() => {
+    if (!site || !input) return null;
+    return {
+      id: account?.id ?? null,
+      name: account?.name ?? null,
+      sites: account ? sitesOf(account) : 0,
+      typed: typedSection(account),
+      saveSection: (raw) => {
+        const section = readSection(raw);
+        if (!section) return false;
+        void saveStore((s) => setTypedSection(s, account, site, section, Date.now())).catch(() => undefined);
+        return true;
+      },
+    };
+  }, [site, input, account]);
+}
+
+async function saveStore(change: (s: AccountStore) => AccountStore): Promise<void> {
+  const s = ((await chrome.storage.local.get(ACCOUNTS_KEY))[ACCOUNTS_KEY] ?? {}) as AccountStore;
+  await chrome.storage.local.set({ [ACCOUNTS_KEY]: change(s) });
+}
 
 // ---- Small parts -------------------------------------------------------------------------------
 
@@ -1005,10 +1046,18 @@ function Account(props: {
 // ---- The page ----------------------------------------------------------------------------------
 
 /** My accounts: the list, or one account opened. `compact` on the screen with no site open. */
-export function AccountsPage(props: { onOpen: OpenSite; compact?: boolean; now?: number }) {
+/** An account asked for from Home, once: coming back to My accounts later shows the list. */
+let openTaken = 0;
+
+export function AccountsPage(props: { onOpen: OpenSite; compact?: boolean; now?: number; open?: { id: string; n: number } | null }) {
   const { accounts, now } = useAccounts(props.now);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(() => {
+    if (!props.open || props.open.n === openTaken) return null;
+    openTaken = props.open.n;
+    return props.open.id;
+  });
   const [done, setDone] = useState<Answered | null>(null);
+
   useEffect(() => {
     if (!done) return;
     const t = setTimeout(() => setDone(null), 20_000);

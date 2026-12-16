@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   accountOfHost,
+  accountOfSite,
   addAccount,
   addCandidates,
   addUrl,
@@ -21,9 +22,12 @@ import {
   readUrl,
   setMeta,
   setOwner,
+  setTypedSection,
+  sitesOf,
   sortAccounts,
   sortColleagues,
   totalsOf,
+  typedSection,
   type AccountsInput,
   type HostsSeen,
 } from '../src/checks/accounts.ts';
@@ -270,4 +274,41 @@ test('accounts checked for colleagues: by colleague, newest first', () => {
   assert.deepEqual(colleaguesOf(list), [{ name: 'Priya', n: 2 }, { name: null, n: 1 }]);
   assert.deepEqual(sortColleagues(list).map((a) => a.name), ['b.com', 'c.com', 'a.com']);
   assert.equal(totalsOf(list.filter((a) => a.owner === 'mine')).noRun, 0);
+test('Home finds the account a site is in, and how many sites it holds', () => {
+  const accounts = buildAccounts(input({ hosts }));
+  // www.shop.com and www.shop.ie share section 9876543; staging.shop.com has a section of its own,
+  // so the page's section, else its host, says which of the site's accounts it is.
+  assert.equal(accountOfSite(accounts, 'shop.com', { section: '9876543', host: 'www.shop.com' })!.id, 'sec:9876543');
+  assert.equal(accountOfSite(accounts, 'shop.com', { section: '9876545', host: 'staging.shop.com' })!.id, 'sec:9876545');
+  assert.equal(accountOfSite(accounts, 'shop.com', { section: null, host: 'STAGING.shop.com' })!.id, 'sec:9876545');
+  assert.match(accountOfSite(accounts, 'shop.com')!.id, /^sec:987654[35]$/);
+  assert.equal(accountOfSite(accounts, 'shop.ie')!.id, 'sec:9876543');
+  assert.equal(sitesOf(accountOfSite(accounts, 'shop.ie')!), 2);
+  assert.equal(accountOfSite(accounts, 'other.co.uk')!.id, 'sec:8123456');
+  assert.equal(sitesOf(accountOfSite(accounts, 'other.co.uk')!), 1);
+  assert.equal(accountOfSite(accounts, 'nowhere.example'), null);
+});
+
+test('a section typed on Home for a Pure API site is kept on its account, and a later one replaces it', () => {
+  // A site whose pages never name a section: its own account.
+  const api = noteHost({}, 'app.pure.example', null, T0 + 5 * DAY);
+  const before = accountOfSite(buildAccounts(input({ hosts: api })), 'pure.example')!;
+  assert.equal(before.id, 'site:pure.example');
+  assert.equal(typedSection(before), null);
+  assert.equal(typedSection(null), null);
+
+  let store = setTypedSection({}, before, 'pure.example', '9111111', NOW);
+  const typed = accountOfSite(buildAccounts(input({ hosts: api, store })), 'pure.example')!;
+  assert.equal(typed.id, 'site:pure.example');
+  assert.equal(typedSection(typed), '9111111');
+
+  store = setTypedSection(store, typed, 'pure.example', '9222222', NOW + 1);
+  const changed = accountOfSite(buildAccounts(input({ hosts: api, store })), 'pure.example')!;
+  assert.equal(typedSection(changed), '9222222');
+  assert.deepEqual(store['site:pure.example'].sections, ['9222222']);
+
+  // With no account built yet, it is saved for the site's own.
+  assert.deepEqual(setTypedSection({}, null, 'new.example', '8333333', NOW)['site:new.example'].sections, ['8333333']);
+  // Once a page shows the account's section, that one is used and the typed one isn't read.
+  assert.equal(typedSection(accountOfSite(buildAccounts(input({ hosts })), 'shop.com')), null);
 });
