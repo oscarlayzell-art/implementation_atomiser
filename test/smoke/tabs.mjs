@@ -137,7 +137,8 @@ try {
       const text = (main ?? app)?.innerText ?? '';
       const f = {
         screen: shell ? 'shell' : app ? `app:${visible('.state h2')?.textContent ?? 'no card'}` : 'empty',
-        site: (visible('main h1, .head h1')?.textContent ?? '').trim(),
+        // From 0.7.40 Home's title is "Home"; the site leads the line above it.
+        site: (visible('main .frame-eyebrow .where, .head h1')?.textContent ?? '').trim().split(' · ')[0],
         page: (visible('nav.rail [aria-current="page"]')?.textContent ?? '').trim().replace(/\d+$/, ''),
         loads: ['/shoes/', '/hats/', '/bags/'].filter((p) => text.includes(p)).join('+'),
         waiting: /Waiting for the page/.test(text),
