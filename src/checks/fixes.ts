@@ -255,7 +255,7 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
   const seenDev = page === 'setup' ? `Seen on ${n} of ${loads} page loads` : perLoad ? `Seen on ${n} page ${n === 1 ? 'load' : 'loads'}` : n > 1 ? `Seen ${n} times` : 'Seen once';
   const seenBiz = page === 'setup' && n === loads ? `Seen on every page (${n} of ${loads} loads)` : perLoad ? `Seen on ${n} page ${n === 1 ? 'load' : 'loads'}` : n > 1 ? `Seen ${n} times on this visit` : 'Seen on this visit';
   // The Identity table's rows are about _dyid_server without saying so: a ticket has to.
-  const subject = page === 'identity' && !['identity.present', 'identity.match', 'identity.stable'].includes(c.id) && !c.id.startsWith('consent.') ? '_dyid_server' : null;
+  const subject = page === 'identity' && !['identity.present', 'identity.match', 'identity.stable', 'identity.session-life'].includes(c.id) && !c.id.startsWith('consent.') ? '_dyid_server' : null;
   // DY expects the site's server to write _dyid_server, so its fixes are the back end's.
   const server = page === 'api' || !!subject;
   const label = subject ? `${subject}: ${c.label}` : c.label;
@@ -672,7 +672,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     details: setupIds(members),
   }));
   const cookieHost = (cookieFacts?.host || r.identity.dyidServer?.domain?.replace(/^\./, '') || host || 'example.com');
-  mergeGroup((f) => f.id === 'dyid-server' || (f.id.startsWith('identity.') && f.id !== 'identity.stable' && f.page === 'identity'), 'dyid-server', 'itp', (lead, members) => itpTicket({
+  mergeGroup((f) => f.id === 'dyid-server' || (f.id.startsWith('identity.') && f.id !== 'identity.stable' && f.id !== 'identity.session-life' && f.page === 'identity'), 'dyid-server', 'itp', (lead, members) => itpTicket({
     root: cookieFacts?.root ?? siteOf(cookieHost),
     writer: cookieFacts?.writer ? writerText(cookieFacts.writer) : null,
     container: cookieFacts?.container ?? null,

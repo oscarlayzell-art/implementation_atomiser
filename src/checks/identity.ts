@@ -3,6 +3,7 @@
 // Rules: the TAM identification write-up and the check catalogue (plan doc, tab 2); each fix is
 // that catalogue's "Next step".
 
+import { chooseAnswer, isApiUrl, type ChooseAnswer } from '../shared/api.ts';
 import { daysToExpiry, parseSetCookie } from '../shared/decode.ts';
 import { isDyHost, isDyName } from '../shared/dy.ts';
 import { blindCookieReads, cookiesUnread, fromPageClock, groupByPage, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
@@ -450,6 +451,68 @@ function arrivalsWithout(log: LogEntry[], loads: Load[], site: string | null): A
     out.push({ path: pathOf(page.url), from: host || null });
   }
   return out;
+}
+
+/** A DY session's life: DY's script gives _dyjsession 30 minutes (max-age 1800), and Choose's maxAge says the same. */
+const SESSION_MIN_MS = 25 * 60_000;
+const SESSION_MAX_MS = 35 * 60_000;
+const FIX_SESSION_LIFE = 'Where the site writes _dyjsession, give it Max-Age=1800 (30 minutes), as DY’s script does';
+
+/** The _dyjsession values Choose returned in the browser, with the maxAge (seconds) each came with. */
+function chooseSessions(log: LogEntry[]): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  for (const e of log) {
+    if (e.k !== 'note' || (e.kind !== 'fetch-response' && e.kind !== 'xhr-response')) continue;
+    const d = dataOf(e.data);
+    if (typeof d.url !== 'string' || !isApiUrl(d.url)) continue;
+    let answer = d.api ? (d.api as ChooseAnswer) : null;
+    if (!answer && typeof d.body === 'string' && d.cut !== true) {
+      try {
+        answer = chooseAnswer(JSON.parse(d.body));
+      } catch {
+        answer = null;
+      }
+    }
+    for (const c of answer?.cookies ?? []) if (c.name === '_dyjsession' && c.value) out.set(c.value, c.maxAge);
+  }
+  return out;
+}
+
+/**
+ * _dyjsession lasts about 30 minutes, whoever writes it (N14, 0.7.56). A site may write it (one that
+ * calls the API before DY's script copies it from Choose's answer), but a session that outlives
+ * 30 minutes idle, or one that ends with the browser, isn't DY's session. For a value Choose
+ * returned in the browser, a life too short or none at all is api.cookies-set's finding (set
+ * without the maxAge Choose returned); this judges only a life longer than that maxAge.
+ */
+function sessionLifeCheck(log: LogEntry[], groups: PageGroup[], events: SetEvent[]): Check | null {
+  const LABEL = '_dyjsession lasts about 30 minutes';
+  const fromChoose = chooseSessions(log);
+  const writes = events.filter((x) => x.name === '_dyjsession' && !x.deleted && x.lifeMs !== undefined);
+  if (!writes.length) return null;
+  const off = writes.filter((x) => {
+    if (!fromChoose.has(x.value)) return x.lifeMs === null || x.lifeMs! < SESSION_MIN_MS || x.lifeMs! > SESSION_MAX_MS;
+    const age = fromChoose.get(x.value);
+    return x.lifeMs !== null && x.lifeMs! > Math.max(SESSION_MAX_MS, (age ?? 0) * 1000 + 5 * 60_000);
+  });
+  const who = (x: SetEvent) => (x.how === 'server' ? 'by the site’s server (Set-Cookie)' : x.how === 'script' ? (x.byDy ? 'by DY’s script' : x.by) : 'by something the log didn’t see');
+  if (off.length) {
+    const w = off[0];
+    const g = [...groups].reverse().find((x) => x.page && x.page.t <= w.t) ?? null;
+    const where = g ? ` at ${formatMs(clockOf(g).rel(w.t))} on ${pathOf(g.page!.url)}` : '';
+    const life = w.lifeMs === null ? 'no expiry, so it lasts until the browser closes' : `a life of ${lifeLabel(w.lifeMs!)}`;
+    const age = fromChoose.get(w.value);
+    const want = age ? ` and as Choose’s maxAge (${lifeLabel(age * 1000)}) said` : '';
+    return check('identity.session-life', LABEL, 'differs',
+      `_dyjsession was written ${who(w)}${where} with ${life}. A DY session lasts about 30 minutes, as DY’s script gives it${want}${off.length > 1 ? ` (${off.length} writes like this)` : ''}.`, FIX_SESSION_LIFE);
+  }
+  const count = (f: (x: SetEvent) => boolean, what: string) => {
+    const n = writes.filter(f).length;
+    return n ? `${n} ${what}` : null;
+  };
+  const parts = [count((x) => x.how === 'script' && x.byDy, 'by DY’s script'), count((x) => x.how === 'script' && !x.byDy, 'by the site’s code'),
+    count((x) => x.how === 'server', 'by the site’s server'), count((x) => x.how === 'unknown', 'by something the log didn’t see')].filter(Boolean);
+  return check('identity.session-life', LABEL, 'ok', `Every write gave it about 30 minutes (${parts.join(', ')}).`);
 }
 
 /**
@@ -926,6 +989,9 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
   storage.sort((a, b) => a.where.localeCompare(b.where) || a.name.localeCompare(b.name));
 
   if (stable) checks.push(stable);
+  // _dyjsession's life, whoever writes it (N14, 0.7.56).
+  const sessionLife = har ? null : sessionLifeCheck(log, groups, events);
+  if (sessionLife) checks.push(sessionLife);
 
   return {
     site,

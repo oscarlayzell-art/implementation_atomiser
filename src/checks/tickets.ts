@@ -123,6 +123,14 @@ WORDING['api.context'] = {
   done: 'In Network, filter on choose: `context.page` matches `DY.recommendationContext` in the Console.',
 };
 
+// N14 (0.7.56): _dyjsession lasts about 30 minutes, whoever writes it. Its own ticket, not the _dyid_server one.
+CHOSEN.push((f) => (f.id === 'identity.session-life' ? {
+  title: 'Give _dyjsession 30 minutes',
+  rule: 'Whoever writes _dyjsession gives it 30 minutes (max-age 1800), as DY’s script does and Choose’s maxAge says.',
+  fix: [{ text: 'Where the site writes _dyjsession, set it with `Max-Age=1800`, or Choose’s maxAge, not a longer or shorter life.' }],
+  done: 'In Application › Cookies, after each page: _dyjsession expires 30 minutes ahead.',
+} : null));
+
 const plainStop = (t: string): string => (/[.!?:]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`);
 const firstSentence = (t: string): string => {
   const m = /^(.+?[.!?])(\s|$)/.exec(t.replace(/\s+/g, ' ').trim());

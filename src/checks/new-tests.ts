@@ -16,6 +16,7 @@ export interface NewTest {
 const NEW_TESTS: Record<string, NewTest> = {
   'api.context': { ref: 'N4', version: '0.7.37', kind: 'new', what: 'Choose sends the page’s own context' },
   'api.consent': { ref: 'N2', version: '0.7.39', kind: 'new', what: 'the API’s consent matches the page’s' },
+  'identity.session-life': { ref: 'N14', version: '0.7.56', kind: 'new', what: '_dyjsession lasts about 30 minutes, whoever writes it' },
   'identity.stable': { ref: 'N9', version: '0.7.41', kind: 'new', what: '_dyid stays the same all visit; its ticket is a Consent ticket (0.7.46)' },
   'event.hashedEmail': { ref: 'N10', version: '0.7.41', kind: 'changed', what: 'a hashed email must be SHA-256 and match the test login; new ticket wording (0.7.46)' },
   'event.cuid': { ref: 'N10', version: '0.7.41', kind: 'changed', what: 'a cuid with cuidType "he" must be SHA-256 and match the test login; new ticket wording (0.7.46)' },
