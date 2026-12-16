@@ -180,8 +180,9 @@ try {
   const harUnder = await panel.locator('.home-tiles .home-tile').evaluateAll((els) => Object.fromEntries(els.map((el) => [el.dataset.tile, el.querySelector('.home-under')?.textContent.trim()])));
   check(harAnswers.length === 10 && harAnswers[0] === 'DY scripts: Loaded' && harAnswers[1] === 'Type: Hybrid' && harAnswers[4] === 'Verdict: DY is tracking this visitor' && harAnswers[5].startsWith('Context: '),
     `Home: the implementation and this page, read from the HAR (${harAnswers.join(' | ')})`);
-  // What ran inside the page isn't in a HAR: the two consent answers say so, with no verdict.
-  check(harAnswers[2] === 'Active Consent: Not known' && harUnder['active-consent'] === 'Not in a HAR' && harAnswers[3] === 'Visitor consent: Not known' && harUnder.visitor === 'Not in a HAR',
+  // What ran inside the page isn't in a HAR: Active Consent says so. The visitor's consent is in
+  // the API calls since the shop sends active_consent_accepted (0.7.39, N2), so it's known.
+  check(harAnswers[2] === 'Active Consent: Not known' && harUnder['active-consent'] === 'Not in a HAR' && harAnswers[3] === 'Visitor consent: Accepted' && /^accepted\s*true$/.test(harUnder.visitor ?? ''),
     `Home: consent isn't in a HAR, and says so (${harAnswers.slice(2, 4).join(' | ')} | ${JSON.stringify(harUnder)})`);
   check(!(await panel.locator('section[aria-label="Go-live QA"]').count()) && !(await panel.locator('.home-account').count()), 'Home from a file: no account line or Go-live QA card, which belong to the live tab');
   text = await flat('main');
