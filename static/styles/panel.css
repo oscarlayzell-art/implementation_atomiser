@@ -49,6 +49,9 @@ button { font: inherit; }
 .admin-link { align-self: flex-start; font-size: 12px; text-decoration: none; }
 .admin-link:hover { text-decoration: underline; }
 .filters { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 0.7.40: one row that scrolls sideways, so new counts never rewrap it. */
+.filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.filters > * { flex: none; }
 .filter-toggle[aria-pressed="false"] { border-style: dashed; color: var(--ink-3, var(--ink-2)); }
 
 .pages { display: flex; flex-direction: column; gap: 16px; }
@@ -1522,3 +1525,27 @@ html { scroll-padding-top: 52px; }
   .page-fade, .ev-detail, .qa-step-body, .fold-body, .api-fold-body, .dash-fold-body, .ctx-fold-body, .detail, .home-values-body, .acct-open, .check--focus, .ev-fresh { animation: none !important; }
   .frame-mini, .ev-group, .ev-group::before, .ev-row-wrap, .newpill { transition: none !important; }
 }
+
+/* 0.7.40: Events live updates hold still. A card's face is drawn by ::before so it can grow with
+   its rows (--gb, the height still to grow) while the rows glide; the card itself never clips. */
+.flip-card { position: relative; isolation: isolate; background: none !important; border-color: transparent !important; }
+.flip-card::before { content: ""; position: absolute; left: -1px; right: -1px; top: -1px; bottom: calc(var(--gb, 0px) - 1px); z-index: -1;
+  border-radius: 12px; background: var(--surface); border: 1px solid var(--line); transition: bottom var(--t-row) var(--glide); pointer-events: none; }
+.flip-card.flip-hold::before { transition: none; }
+.ev-group.flip-card { overflow: visible; }
+.ev-group .ev-row-wrap:last-child, .ev-group .ev-row-wrap:last-child .ev-row { border-radius: 0 0 11px 11px; }
+.ev-list { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ev-row-wrap { transition: background-color 1400ms ease-out; }
+.ev-row-wrap.ev-fresh { background: rgba(165, 163, 255, .09); transition: none; }
+.ev-pill { position: fixed; top: 54px; left: calc(var(--rail-width, 72px) + (100vw - var(--rail-width, 72px)) / 2); z-index: 30;
+  transform: translate(-50%, -8px); opacity: 0; pointer-events: none; height: 30px; padding: 0 12px 0 10px; border-radius: 999px; border: 0;
+  background: var(--accent); color: #16152a; font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .5); cursor: pointer; font-variant-numeric: tabular-nums;
+  transition: opacity var(--t-chip) var(--out), transform var(--t-chip) var(--out); }
+.ev-pill--on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.tab-view--kept .ev-pill { display: none; }
+@media (prefers-reduced-motion: reduce) { .ev-pill, .flip-card::before, .ev-row-wrap { transition: none !important; } }
+.home-holding { min-height: 60vh; }
+
+.page-swap { animation: ia-page-in var(--t-fade) var(--out); }
+@media (prefers-reduced-motion: reduce) { .page-swap { animation: none; } }

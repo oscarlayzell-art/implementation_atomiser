@@ -68,14 +68,31 @@ async function backfill(input: Omit<AccountsInput, 'now'>): Promise<void> {
 }
 
 /** Everything the accounts are built from, read again whenever one of its keys changes. */
+// The last read, shared (0.7.40): a part that mounts later starts from it instead of from nothing,
+// so Home's lines don't arrive one after another; reads at the same moment share one promise.
+let lastInput: Omit<AccountsInput, 'now'> | null = null;
+let reading: Promise<Omit<AccountsInput, 'now'>> | null = null;
+const readShared = (): Promise<Omit<AccountsInput, 'now'>> =>
+  (reading ??= readInput().then(
+    (i) => {
+      lastInput = i;
+      reading = null;
+      return i;
+    },
+    (e) => {
+      reading = null;
+      throw e;
+    },
+  ));
+
 export function useAccountsInput(on = true): Omit<AccountsInput, 'now'> | null {
-  const [input, setInput] = useState<Omit<AccountsInput, 'now'> | null>(null);
+  const [input, setInput] = useState<Omit<AccountsInput, 'now'> | null>(() => lastInput);
   useEffect(() => {
     if (!on) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () =>
-      void readInput()
+      void readShared()
         .then((i) => {
           if (!alive) return;
           setInput(i);
@@ -86,7 +103,10 @@ export function useAccountsInput(on = true): Omit<AccountsInput, 'now'> | null {
     const changed = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area !== 'local' || !Object.keys(changes).some(isWatched)) return;
       clearTimeout(timer);
-      timer = setTimeout(load, 300);
+      timer = setTimeout(() => {
+        reading = null;
+        load();
+      }, 300);
     };
     chrome.storage.onChanged.addListener(changed);
     return () => {

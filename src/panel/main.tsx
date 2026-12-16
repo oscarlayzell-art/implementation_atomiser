@@ -1515,6 +1515,14 @@ function TabPanel(props: TabPanelProps) {
   // Home (0.7.25): the account this site is in, the visit by page type, and where Go-live QA stands.
   const onHome = shown && page === 'home';
   const siteAccount = useSiteAccount(site, onHome, { section: dash.sectionId, host });
+  // Home shows its frame alone until the account is read, at most 300 ms (0.7.40).
+  const [homeWaited, setHomeWaited] = useState(false);
+  useEffect(() => {
+    setHomeWaited(false);
+    const t = setTimeout(() => setHomeWaited(true), 300);
+    return () => clearTimeout(t);
+  }, [site]);
+  const homeHolding = !!site && !siteAccount && !homeWaited;
   const [acctOpen, setAcctOpen] = useState<{ id: string; n: number } | null>(null);
   const homeTypes = useMemo(() => (onHome ? contextSummary(log, settled ? Infinity : -Infinity).tiles : undefined), [onHome, log, settled]);
   const newestRun = qaRuns[0] ?? null;
@@ -1848,6 +1856,7 @@ function TabPanel(props: TabPanelProps) {
               section={siteAccount ? { typed: siteAccount.typed, onSave: siteAccount.saveSection } : undefined}
               visitor={site && <NewVisitor site={site} tabId={tab.tabId} log={log} resetAt={resetAt} busy={replaying || !!resetting} onNewVisitor={() => newVisitor(tabOrigins())} />}
               account={site && dash.url ? <NewSiteLine url={dash.url} /> : undefined}
+              holding={homeHolding}
             >
               {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={props.onOpenVisit} fold />}
               <SavedData />

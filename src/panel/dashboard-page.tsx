@@ -257,23 +257,14 @@ export function DashboardPage(props: {
   children?: ComponentChildren;
   /** New visitor, on its own (from 0.7.8): in the header, while following the tab. */
   visitor?: ComponentChildren;
+  /** While the site's account is still being read (at most 300 ms): the frame only, so the lines
+   * under it arrive together instead of pushing the page down one by one (0.7.40). */
+  holding?: boolean;
 }) {
-  const { d, now } = props;
+  const { d } = props;
   const mask = useMask();
   const file = useFile();
-  const [adding, setAdding] = useState(false);
   const path = d.url ? pathOf(d.url) : null;
-  // The section in DY's script, else the one typed for a site whose pages never name it.
-  const typed = !d.sectionId ? props.section?.typed ?? null : null;
-  const sectionId = d.sectionId ?? typed;
-  const region = d.region ?? (sectionId ? regionOfSection(sectionId) : null);
-  const pureApi = d.tiles.find((t) => t.id === 'type')?.value === 'Pure API';
-  const canAdd = !d.sectionId && pureApi && !!props.section;
-  const differing = differingIn([d.purchase, d.body]);
-  const both = !!d.purchase && !!d.body;
-  const one = d.purchase ?? d.body;
-  const values = [d.purchase, d.body].flatMap((b) => b?.rows ?? []).length;
-  const loaded = d.loadedAt === null ? null : file ? stampOf(d.loadedAt) : ago(now - d.loadedAt);
   return (
     <>
       <PageHeader
@@ -298,6 +289,28 @@ export function DashboardPage(props: {
       >
         DY on this site at a glance. Tap any row to open its page.
       </PageHeader>
+      {props.holding ? <div class="home-holding" aria-busy="true" /> : <HomeBody {...props} />}
+    </>
+  );
+}
+
+function HomeBody(props: Parameters<typeof DashboardPage>[0]) {
+  const { d, now } = props;
+  const file = useFile();
+  const [adding, setAdding] = useState(false);
+  // The section in DY's script, else the one typed for a site whose pages never name it.
+  const typed = !d.sectionId ? props.section?.typed ?? null : null;
+  const sectionId = d.sectionId ?? typed;
+  const region = d.region ?? (sectionId ? regionOfSection(sectionId) : null);
+  const pureApi = d.tiles.find((t) => t.id === 'type')?.value === 'Pure API';
+  const canAdd = !d.sectionId && pureApi && !!props.section;
+  const differing = differingIn([d.purchase, d.body]);
+  const both = !!d.purchase && !!d.body;
+  const one = d.purchase ?? d.body;
+  const values = [d.purchase, d.body].flatMap((b) => b?.rows ?? []).length;
+  const loaded = d.loadedAt === null ? null : file ? stampOf(d.loadedAt) : ago(now - d.loadedAt);
+  return (
+    <>
       {props.inAccount && (
         <div class="home-under-site">
           <button type="button" class="home-account" onClick={props.inAccount.onOpen} title="Open this account in My accounts">
@@ -382,7 +395,7 @@ export function DashboardPage(props: {
         </button>
       )}
 
-      <section class="block home-page" aria-label="This page">
+      <section key={`${d.url}:${d.loadedAt}`} class="block home-page page-swap" aria-label="This page">
         <div class="block-head block-head--share">
           <h2>This page</h2>
           <span class="home-page-aside dsi-mono">

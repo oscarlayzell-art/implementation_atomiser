@@ -135,7 +135,8 @@ export function ApiPage({ log, report, onNavigate, tabId, now }: { log: LogEntry
       <VisitCard r={r} onNavigate={onNavigate} />
 
       {shown ? (
-        <section class="block api-shown" aria-label={opened ? 'An earlier page' : 'This page'}>
+        // A new page is a new section, faded in, not the old one rewritten in place (0.7.40).
+        <section key={keyOf(shown)} class="block api-shown page-swap" aria-label={opened ? 'An earlier page' : 'This page'}>
           {opened && (
             <button type="button" class="link back api-back" onClick={() => setOpen(null)}>
               ‹ Back to this page
@@ -190,6 +191,17 @@ export function ApiPage({ log, report, onNavigate, tabId, now }: { log: LogEntry
 }
 
 /** The whole visit in one card: a headline, what differs, a line for each area, every check folded. */
+/** Issues with the same words, as one: the pages they're on, in order. */
+function sameIssues(issues: Array<{ c: { label: string }; where: string }>): Array<{ label: string; wheres: string[] }> {
+  const out = new Map<string, string[]>();
+  for (const { c, where } of issues) {
+    const w = out.get(c.label) ?? [];
+    if (where && !w.includes(where)) w.push(where);
+    out.set(c.label, w);
+  }
+  return [...out].map(([label, wheres]) => ({ label, wheres }));
+}
+
 function VisitCard({ r, onNavigate }: { r: ApiReport; onNavigate: (p: PageId) => void }) {
   const base = useContext(NoteBase);
   const loadChecks = r.loads.flatMap((l) => l.checks.map((c) => ({ c, l })));
@@ -245,12 +257,13 @@ function VisitCard({ r, onNavigate }: { r: ApiReport; onNavigate: (p: PageId) =>
       <h2 class="site-title">{headline}</h2>
       {issues.length > 0 && (
         <ul class="site-issues">
-          {issues.map(({ c, where }, n) => (
-            <li key={n} class="site-issue site-issue--differs">
+          {/* One line per issue, however many pages it's on, so the card holds its height as pages arrive (0.7.40). */}
+          {sameIssues(issues).map(({ label, wheres }, n) => (
+            <li key={n} class="site-issue site-issue--differs" title={wheres.length > 1 ? wheres.join('\n') : undefined}>
               <StatusIcon status="differs" size={11} />
               <span>
-                {c.label}
-                {where && <span class="dsi-mono">{` · ${where}`}</span>}
+                {label}
+                {wheres.length > 1 ? <span class="dsi-mono">{` · ${wheres.length} pages`}</span> : wheres[0] && <span class="dsi-mono">{` · ${wheres[0]}`}</span>}
               </span>
             </li>
           ))}
