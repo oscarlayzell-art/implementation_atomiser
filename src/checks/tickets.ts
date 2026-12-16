@@ -92,7 +92,8 @@ const PROBLEM: Record<string, string> = {
 
 // N10 (0.7.44): a hashed email (hashedEmail, or a cuid with cuidType "he") is the SHA-256 of the email.
 CHOSEN.push((f) => (f.id.startsWith('event.') && f.developer.fix.some((p) => p.text?.startsWith('Send hashedEmail as the SHA-256')) ? {
-  title: 'Hash the email with SHA-256 before sending it',
+  title: 'Send the hashed email identifier as a SHA-256 hash',
+  docs: { title: 'Login', url: 'https://dy.dev/docs/login' },
   rule: '`hashedEmail`, or `cuid` with `cuidType: "he"`, is the SHA-256 of the lowercased, trimmed email: 64 lowercase hex characters.',
   fix: [{ text: 'Hash it as DY’s own example does, after trimming spaces:' }, { code: { lang: 'js', text: 'DYO.dyhash.sha256(email.toLowerCase())' } }],
   done: 'In Network, filter on dpx: the event’s hashed email is 64 lowercase hex characters, and the Atomiser matches it to the test login.',

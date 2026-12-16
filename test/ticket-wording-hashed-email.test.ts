@@ -17,11 +17,12 @@ test('N10 ticket: a hashed email that is not SHA-256 gets the wording chosen on 
   for (const [id, label] of [['event.hashedEmail', 'Login: hashedEmail'], ['event.cuid', 'Login: cuid']]) {
     const t = ticketOf(fixOf(id, label, 'events', `${label.split(': ')[0]} sent ${label.split(': ')[1]} "AB12": Upper-case hex: DY matches the lower-case SHA-256.`, next));
     assert.equal(t.component, 'Events');
-    assert.equal(t.title, 'Hash the email with SHA-256 before sending it');
+    assert.equal(t.title, 'Send the hashed email identifier as a SHA-256 hash');
+    assert.equal(t.docs?.url, 'https://dy.dev/docs/login');
     assert.match(t.rule, /64 lowercase hex characters\.$/);
     assert.deepEqual(t.fix?.[1], { code: { lang: 'js', text: 'DYO.dyhash.sha256(email.toLowerCase())' } });
   }
   // Another problem on the same property keeps its own ticket.
   const other = ticketOf(fixOf('event.cuid', 'Login: cuid', 'events', 'Login sent cuid "": Empty.', 'Send the customer ID as cuid'));
-  assert.notEqual(other.title, 'Hash the email with SHA-256 before sending it');
+  assert.notEqual(other.title, 'Send the hashed email identifier as a SHA-256 hash');
 });
