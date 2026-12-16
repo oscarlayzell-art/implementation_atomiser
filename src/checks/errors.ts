@@ -192,7 +192,8 @@ function failedOf(e: LogEntry, load: number, at: number | null): FailedRequest |
     const blocked = String(d.blocked ?? '');
     const info = classifyDyUrl(blocked);
     const directive = String(d.directive ?? '') || 'a directive';
-    const report = d.disposition === 'report';
+    // A report-only policy blocks nothing: the request went through. errors.csp notes it instead.
+    if (d.disposition === 'report') return null;
     const what = info ? whatOf(info.kind) : blocked === 'inline' ? 'An inline script or style DY added' : blocked === 'eval' ? 'Code DY ran from a string (eval)' : 'Something DY’s script loaded';
     return {
       t: e.t,
@@ -201,9 +202,7 @@ function failedOf(e: LogEntry, load: number, at: number | null): FailedRequest |
       what,
       url: info ? noQuery(blocked) : String(d.source ?? ''),
       how: 'csp',
-      reason: report
-        ? `Breaks the page’s Content Security Policy (${directive}), which only reports it for now`
-        : `Blocked by the page’s Content Security Policy (${directive})`,
+      reason: `Blocked by the page’s Content Security Policy (${directive})`,
     };
   }
   if (e.kind === 'script-error') {
@@ -222,6 +221,26 @@ export function policiesOf(g: PageGroup): string[] | null {
     return Array.isArray(csp) ? csp.map(String) : [];
   });
   return header ? [...header.enforce, ...meta] : meta.length ? meta : null;
+}
+
+/**
+ * What a page load's report-only policy says about DY (Content-Security-Policy-Report-Only): it blocks
+ * nothing, so it's a note, never a failure. From the policy itself and from the reports Chrome raised.
+ */
+export function reportOnlyText(g: PageGroup, api: boolean): string | null {
+  const reported = g.entries.filter((e): e is NoteEntry => e.k === 'note' && e.kind === 'csp' && dataOf(e.data).disposition === 'report').map((e) => {
+    const d = dataOf(e.data);
+    const blocked = String(d.blocked ?? '');
+    const info = classifyDyUrl(blocked);
+    const what = info ? scriptFileOf(blocked) ?? whatOf(info.kind) : blocked === 'inline' ? 'an inline script or style DY added' : blocked === 'eval' ? 'code DY ran from a string (eval)' : 'something DY’s script loaded';
+    return `${what} (${String(d.directive ?? '') || 'a directive'})`;
+  });
+  const policies = g.page?.csp?.report ?? [];
+  const v = policies.length ? dyCspVerdict(policies, g.page?.url ?? '', setupReport(g).region, api) : null;
+  const seen = [...new Set(reported)];
+  if (seen.length) return `A report-only policy reported ${seen.length > 2 ? `${seen.slice(0, 2).join(', ')} and ${seen.length - 2} more` : seen.join(' and ')}: it only reports ${seen.length === 1 ? 'it' : 'them'} for now, and would block ${seen.length === 1 ? 'it' : 'them'} if the site enforced the policy.`;
+  if (v?.misses.length) return `A report-only policy would block DY if enforced: ${missText(v.misses)}.`;
+  return null;
 }
 
 const ABORTED = /abort/i;
@@ -401,14 +420,20 @@ export function errorsReport(log: LogEntry[]): ErrorsReport {
   const CSP = 'The page’s Content Security Policy allows what DY needs';
   if (current < 0 || !shown) checks.push(check('errors.csp', CSP, 'unknown', 'No page load watched yet.'));
   else if (policies === null) checks.push(check('errors.csp', CSP, 'unknown', 'This log is from a build before 0.4.0, which didn’t read the policy.'));
-  else if (!policies.length) checks.push(check('errors.csp', CSP, 'ok', 'The page sets no Content Security Policy.'));
   else {
-    const api = usesApi;
-    const v = verdict!;
-    const open = v.open.length ? ` Not judged: ${v.open.join('; ')}.` : '';
-    if (v.misses.length) checks.push(check('errors.csp', CSP, 'differs', `${missText(v.misses)}.${open}`, `${FIX_CSP}${api ? FIX_CSP_API : ''}`));
-    else if (v.open.length) checks.push(check('errors.csp', CSP, 'unknown', `${v.open.join('; ')}.`, `${FIX_CSP}${api ? FIX_CSP_API : ''}`));
-    else checks.push(check('errors.csp', CSP, 'ok', `It allows DY’s hosts${api ? ', the API’s included,' : ''} and the keywords DY lists.`));
+    const reportOnly = shown ? reportOnlyText(shown, usesApi) : null;
+    if (!policies.length) {
+      checks.push(reportOnly
+        ? check('errors.csp', CSP, 'na', `The page enforces no Content Security Policy, so nothing of DY’s is blocked. ${reportOnly}`)
+        : check('errors.csp', CSP, 'ok', 'The page sets no Content Security Policy.'));
+    } else {
+      const api = usesApi;
+      const v = verdict!;
+      const open = v.open.length ? ` Not judged: ${v.open.join('; ')}.` : '';
+      if (v.misses.length) checks.push(check('errors.csp', CSP, 'differs', `${missText(v.misses)}.${open}`, `${FIX_CSP}${api ? FIX_CSP_API : ''}`));
+      else if (v.open.length) checks.push(check('errors.csp', CSP, 'unknown', `${v.open.join('; ')}.`, `${FIX_CSP}${api ? FIX_CSP_API : ''}`));
+      else checks.push(check('errors.csp', CSP, 'ok', `It allows DY’s hosts${api ? ', the API’s included,' : ''} and the keywords DY lists.${reportOnly ? ` ${reportOnly}` : ''}`));
+    }
   }
 
   return {
