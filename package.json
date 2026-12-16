@@ -18,7 +18,9 @@
     "smoke:tabs": "node test/smoke/tabs.mjs",
     "smoke:new-site": "node test/smoke/new-site.mjs",
     "zip": "node scripts/zip.mjs",
-    "smoke:report": "node test/smoke/report.mjs"
+    "smoke:report": "node test/smoke/report.mjs",
+    "smoke:accounts": "node test/smoke/accounts.mjs",
+    "smoke:live": "node test/smoke/live.mjs"
   },
   "dependencies": {
     "preact": "^10.29.8"
