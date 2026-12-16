@@ -51,6 +51,14 @@ const WORDING: Record<string, Wording> = {};
 /** Wording chosen for fixes found by what they say rather than by ID. */
 const CHOSEN: Array<(fix: FixItem) => Wording | null> = [(f) => WORDING[f.id] ?? null];
 
+// N2 (0.7.44): the API's consent matches the page's.
+WORDING['api.consent'] = {
+  title: 'Send Choose the same consent as the page',
+  rule: 'Every API call sends `user.active_consent_accepted` as the same true or false as `DY.userActiveConsent.accepted`; a call without it counts as not opted in.',
+  fix: [{ text: 'Send `user.active_consent_accepted` as the same true or false as `DY.userActiveConsent.accepted`, on every call.' }],
+  done: 'In Network, filter on choose: each call’s `user.active_consent_accepted` matches `DY.userActiveConsent.accepted` in the Console.',
+};
+
 /** Fixes whose wording the tool can write exactly: DY's own snippet, header, hosts, value or line of code. */
 const WRITTEN = new Set(['snippet', 'dyid-server', 'csp', 'add-to-cart-value', 'skus-as-numbers', 'consent.accept', 'qa.product', 'qa.login', 'qa.confirmation', 'qa.home', 'qa.category', 'qa.cart', 'qa.consent']);
 
