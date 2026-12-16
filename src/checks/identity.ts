@@ -455,6 +455,57 @@ function arrivalsWithout(log: LogEntry[], loads: Load[], site: string | null): A
  * judge it as it was just before it was removed (a go-live journey ends with the opt-out, and the
  * checks still have to say how the site set it); `before` says when, for the pages to say so.
  */
+const FIX_STABLE = 'Find what deletes or rewrites _dyid. Only DY’s script writes it, and only an opt-out should remove it';
+const FIX_FLIP = 'Set DY.userActiveConsent once per page, from the consent tool’s stored choice: never false first and then true';
+
+/**
+ * _dyid through the visit (0.7.41, Oscar's suggestion): it keeps one value, and it goes only when the
+ * visitor opts out. An opt-out is DY.userActiveConsent turning false around the deletion; one the
+ * page turns back to true on the same load with no click in between is the page flipping consent
+ * by itself, not the visitor. After a real opt-out, a new _dyid on opting back in is expected.
+ */
+function stableCheck(log: LogEntry[], groups: PageGroup[], steps: ConsentStep[]): Check | null {
+  const LABEL = '_dyid stays the same all visit';
+  const changes = log
+    .filter((e): e is Extract<LogEntry, { k: 'cookie-change' }> => e.k === 'cookie-change' && e.cookie.name === '_dyid')
+    .filter((e) => !(e.removed && (e.cause === 'overwrite' || e.cause === 'expired')))
+    .sort((a, b) => a.t - b.t);
+  if (!changes.length) return null;
+  const where = (t: number) => {
+    const g = [...groups].reverse().find((x) => x.page && x.page.t <= t) ?? null;
+    return g ? `at ${formatMs(clockOf(g).rel(t))} on ${pathOf(g.page!.url)}` : '';
+  };
+  const tail = (v: string) => `…${v.slice(-6)}`;
+  const clicked = (from: number, to: number) => log.some((e) => e.k === 'note' && (e.kind === 'user-click' || e.kind === 'user-choice') && e.t >= from && e.t <= to);
+  let known: string | null = null;
+  let writes = 0;
+  let optOuts = 0;
+  for (let i = 0; i < changes.length; i++) {
+    const e = changes[i];
+    if (!e.removed) {
+      writes++;
+      if (known !== null && e.cookie.value !== known) {
+        return check('identity.stable', LABEL, 'differs', `_dyid changed from ${tail(known)} to ${tail(e.cookie.value)} ${where(e.t)}, and the visitor hadn’t opted out: one visitor, two IDs.`, FIX_STABLE);
+      }
+      known = e.cookie.value;
+      continue;
+    }
+    // Deleted: DY removes it when consent turns false, so the page's value just around it says why.
+    const off = steps.find((x) => x.accepted === false && Math.abs(x.t - e.t) <= 1000) ?? null;
+    if (!off) return check('identity.stable', LABEL, 'differs', `_dyid was deleted ${where(e.t)}, and the visitor hadn’t opted out.`, FIX_STABLE);
+    const back = steps.find((x) => x.t > off.t && x.accepted === true) ?? null;
+    const sameLoad = back && groups.some((g) => g.page && g.page.t <= off.t && !groups.some((h) => h.page && h.page.t > g.page!.t && h.page.t <= back.t) && g.entries.length);
+    if (back && sameLoad && !clicked(off.t - 1000, back.t)) {
+      const rewrite = changes.slice(i + 1).find((x) => !x.removed) ?? null;
+      const after = rewrite ? ` DY wrote it back ${Math.round(rewrite.t - e.t)} ms later${rewrite.cookie.value === e.cookie.value ? ' with the same value' : `, as a new ID (${tail(rewrite.cookie.value)}): the visitor became a new one`}.` : '';
+      return check('identity.stable', LABEL, 'differs', `The page set DY.userActiveConsent to accepted: false ${where(off.t)}${off.by ? ` (${off.by})` : ''}, and back to true ${Math.round(back.t - off.t)} ms later, with no click, so DY deleted _dyid.${after}`, FIX_FLIP);
+    }
+    optOuts++;
+    known = null;
+  }
+  return check('identity.stable', LABEL, 'ok', `${known ? `One value all visit (${tail(known)}), written ${writes === 1 ? 'once' : `${writes} times`}` : 'Never rewritten with another value'}${optOuts ? `; deleted only when the visitor opted out${optOuts > 1 ? ` (${optOuts} times)` : ''}` : ', never deleted'}.`);
+}
+
 export function identityReport(log: LogEntry[]): IdentityReport {
   const r = judgeIdentity(log);
   const at = r.removedAt;
@@ -463,11 +514,12 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   if (!before.dyidServer) return r;
   // One row per check: the cookie as it was before the opt-out, then what the opt-out did. The
   // cookie written again after it (with _dyid gone) mustn't add a second set of the same rows.
-  const carried = before.checks.filter((c) => c.id !== 'identity.present' && c.id !== 'identity.opt-out');
+  const carried = before.checks.filter((c) => c.id !== 'identity.present' && c.id !== 'identity.opt-out' && c.id !== 'identity.stable');
   const ids = new Set(carried.map((c) => c.id));
   const present = r.checks.filter((c) => c.id === 'identity.present');
   const optOut = r.checks.filter((c) => c.id === 'identity.opt-out');
   const rest = r.checks.filter((c) => c.id !== 'identity.present' && c.id !== 'identity.opt-out' && !ids.has(c.id));
+  // identity.stable follows the whole visit, so it comes from the full log (it isn't in carried).
   return {
     ...r,
     checks: [...present, ...carried, ...rest, ...optOut],
@@ -860,6 +912,11 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
     }
   }
   storage.sort((a, b) => a.where.localeCompare(b.where) || a.name.localeCompare(b.name));
+
+  if (!har) {
+    const stable = stableCheck(log, groups, allSteps);
+    if (stable) checks.push(stable);
+  }
 
   return {
     site,

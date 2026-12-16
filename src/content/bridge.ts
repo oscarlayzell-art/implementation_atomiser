@@ -175,6 +175,15 @@ import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDe
             const form = pw instanceof HTMLInputElement ? pw.form : null;
             noteLogin(form, msg.login.submit ? findTarget(msg.login.submit).el : null);
           }
+          // The test login's email as SHA-256 only (never the email), so the identify event's hashed
+          // email can be checked against it. Lowercased and trimmed, as DY's own example hashes it.
+          if (msg.asVisitor && msg.user.includes('@')) {
+            const t = now();
+            void crypto.subtle.digest('SHA-256', new TextEncoder().encode(msg.user.trim().toLowerCase())).then((d) => {
+              const emailHash = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+              add({ kind: 'test-login', t, url: location.href, data: { emailHash } });
+            }).catch(() => undefined);
+          }
           sendResponse(fillLogin(msg.login, msg.user, msg.password, msg.submit !== false));
         }
         else sendResponse(probe(msg.consent));
