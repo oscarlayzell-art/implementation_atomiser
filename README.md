@@ -35,12 +35,15 @@ Chrome 116 or later.
 
 To update, replace the folder's files and click the reload arrow on the extension's card in
 `chrome://extensions`, then reload the customer page. Loading a new build's folder with **Load
-unpacked** works too. Either way your saved data (QA runs, earlier visits, test logins, fix
-triage) stays: the manifest's fixed `key` gives every build the same extension ID
-(`agiipaodojigbdmlofjmlngpjllapcce`), and Chrome keeps saved data by that ID. Don't press
-**Remove** on the card: that deletes the saved data. To move it to another computer, use **Back up**
-and **Restore** under Saved data on Home. `npm run zip` makes the build zip, whose top folder is
-always `implementation-atomiser`.
+unpacked** works too. Either way your saved data (QA runs, earlier visits, fix triage) stays: the
+manifest's fixed `key` is the Chrome Web Store item's public key, so every build, unpacked or from
+the Store, has the same extension ID (`bjlblppfgbgoemgbkgpadjjkbihhpjjd`), and Chrome keeps saved
+data by that ID. Never change or remove the key. Builds before 1.0.1 used another ID
+(`agiipaodojigbdmlofjmlngpjllapcce`): move their data with **Back up** there and **Restore** here.
+Don't press **Remove** on the card: that deletes the saved data. To move it to another computer, use
+**Back up** and **Restore** under Saved data on Home. `npm run zip` makes the build zip, whose top
+folder is always `implementation-atomiser`. `npm run store` makes the Store's zip (manifest at the
+root, no `key`): upload it as a new package of the same Store item, never as a new item.
 
 ## The pages
 
