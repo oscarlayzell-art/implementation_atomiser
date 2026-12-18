@@ -445,7 +445,7 @@ export function ReportForm(props: {
             </li>
           )}
         </ul>
-        <span class="note">Never in the pack: your test login. IDs in the log aren’t masked, so they can be found in DY’s API logs.</span>
+        <span class="note">IDs in the log aren’t masked, so they can be found in DY’s API logs.</span>
       </div>
 
       <label class="report-field">

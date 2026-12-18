@@ -1903,7 +1903,6 @@ function TabPanel(props: TabPanelProps) {
               onEdit={fixBack.onEdit}
               onShow={fixBack.onShow}
             onValidate={fixBack.onValidate}
-              tabId={qa ? tab.tabId : null}
               onDeleteRun={site ? (id) => void deleteRun(site, id).then(() => setShownRun((s) => (s === id ? null : s))) : null}
               view={qaView}
             />

@@ -1,12 +1,12 @@
 // Share on Go-live QA and Home: the fix list (checks/fixes.ts) handed to the site's team without
 // integrations, by clipboard or file. Copy for email puts rich text and plain text on the clipboard;
 // tickets and the AI brief are Markdown; the report is one HTML file that prints to PDF. DY's IDs
-// are shared as they are (decided 13 Dec 2026); the test login is never in the fix list.
+// are shared as they are (decided 13 Dec 2026).
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { FixList } from '../checks/fixes.ts';
 import { aiJson, aiMarkdown, emailHtml, emailText, reportFileName, reportHtml, ticketsMarkdown, type FixEdits } from '../checks/share.ts';
-import { validationTicketHtml, validationTicketText, type TicketOptions, type ValidationTicket } from '../checks/validation-ticket.ts';
+import { validationTicketHtml, validationTicketText, type ValidationTicket } from '../checks/validation-ticket.ts';
 import { writeClipboard } from './parts.tsx';
 
 /** Rich text with a plain-text copy, so mail apps keep headings and tickets get clean text. */
@@ -69,8 +69,6 @@ export function ShareMenu(props: {
   plainLabel?: string;
   /** Go-live QA's implementation validation ticket, for DY's QA team. */
   ticket?: (() => ValidationTicket) | null;
-  /** The site's saved test login: in the validation ticket only. */
-  ticketLogin?: TicketOptions['login'];
   /** The account manager's edits to fixes on QA's Fixes tab: in the tickets only. */
   edits?: FixEdits;
 }) {
@@ -155,13 +153,12 @@ export function ShareMenu(props: {
 
   const copyTicket = async () => {
     const t = props.ticket!();
-    const login = props.ticketLogin ?? null;
-    const yours = t.fields.filter((f) => f.source === 'you' && !(f.name === 'Username/Password' && login)).length;
+    const yours = t.fields.filter((f) => f.source === 'you').length;
     const check = t.fields.filter((f) => f.source === 'check').length;
-    const to = { timeZone: tz, login };
+    const to = { timeZone: tz };
     done(
       await copyRich(validationTicketHtml(t, to), validationTicketText(t, to)),
-      `Copied for a Jira description: ${t.fields.length - yours} of ${t.fields.length} fields filled${login ? ', the test login included' : ''}. Fill in the ${yours} marked [Add yourself]${check ? `, and confirm the ${check} marked [check]` : ''}.`,
+      `Copied for a Jira description: ${t.fields.length - yours} of ${t.fields.length} fields filled. Fill in the ${yours} marked [Add yourself]${check ? `, and confirm the ${check} marked [check]` : ''}.`,
     );
   };
 
@@ -231,12 +228,12 @@ export function ShareMenu(props: {
                 </span>
                 <span class="share-words">
                   <span class="share-title">Copy validation ticket</span>
-                  <span class="share-text">The implementation validation request for a Jira description, filled from this run{props.ticketLogin ? ' and the saved test login' : ''}. Lines marked [Add yourself] are yours to fill in.</span>
+                  <span class="share-text">The implementation validation request for a Jira description, filled from this run. Lines marked [Add yourself] are yours to fill in.</span>
                 </span>
               </button>
             </>
           )}
-          <p class="share-foot">DY IDs such as _dyid are included. The test login never is.</p>
+          <p class="share-foot">DY IDs such as _dyid are included.</p>
         </div>
       )}
       {status && (

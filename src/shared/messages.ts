@@ -57,9 +57,6 @@ export type ToBridge =
   | { type: 'rc-act'; target: Target; asVisitor?: boolean }
   /** QA replay: accept the cookie banner of a consent tool this build knows. */
   | { type: 'rc-consent' }
-  /** QA replay: fill the site's test login and send the form (noted as the visitor's sign-in when asVisitor). */
-  /** submit false: fill the fields only, and the TAM sends the form (Go-live QA's Fill the sign-in form). */
-  | { type: 'rc-login'; login: { user: Target | null; password: Target | null; submit: Target | null }; user: string; password: string; submit?: boolean; asVisitor?: boolean }
   /** QA replay: a look at the page: bot checks, payment fields, sold-out wording, sign-in fields, a cookie banner. */
   | { type: 'rc-probe'; consent: Target | null };
 
@@ -93,12 +90,6 @@ export interface ActResult {
   /** missing, several, disabled, order (it would place an order) or payment (the page takes card details). */
   error?: string;
   label?: string;
-}
-
-export interface LoginResult {
-  filled: boolean;
-  submitted: boolean;
-  error?: string;
 }
 
 export interface ProbeResult {

@@ -1,7 +1,7 @@
 // The fix list (fixes.ts) as the Share menu hands it over: the business review for email and as a
 // report file, a ticket per fix in Markdown, and a brief for the developers' coding assistant in
 // Markdown and JSON. Business and developer times are in the panel's time zone; the assistant's
-// are in UTC. DY's IDs are left as they are; the test login is never in the fix list. Pure, so
+// are in UTC. DY's IDs are left as they are. Pure, so
 // it's tested in Node.
 
 import type { Code, FixItem, FixList, FixQuestion } from './fixes.ts';

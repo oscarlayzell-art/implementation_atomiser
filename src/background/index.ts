@@ -259,7 +259,7 @@ chrome.runtime.onInstalled.addListener(() => {
   void dropOldRecheck();
 });
 
-/** Re-check's recording and runs (before 0.7.8): replays now come from saved QA runs, so they go. */
+/** Re-check's recording and runs (before 0.7.8) and saved test logins (before 0.7.58): they go. */
 async function dropOldRecheck(): Promise<void> {
   const all = await chrome.storage.local.get(null).catch(() => ({}) as Record<string, unknown>);
   const old = Object.keys(all).filter((k) => OLD_KEY.test(k));

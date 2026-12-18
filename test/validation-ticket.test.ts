@@ -58,13 +58,10 @@ test('a ticket lists the TAM’s fields in their order, with every one the run c
   assert.ok(lines.includes(`* Section Number: ${SECTION} + https://adm.dynamicyield.eu/bridge#/sites/${SECTION}/features`));
   assert.ok(lines.includes('* Username/Password: [Add yourself] If the site requires a login'));
   assert.match(lines.at(-1)!, /^\* Other Notes: Go-live QA with Implementation Atomiser 0\.7\.6 on 10 Dec 2026, 12:00 to 12:01: 3 of 8 steps seen pass\. \[Add yourself\] anything else QA should know$/);
-  // The saved test login, as the ticket is copied: only in this internal ticket.
-  const withLogin = validationTicketText(t, { timeZone: 'Europe/London', login: { user: 'qa@example.com', password: 'p4ss' } });
-  assert.ok(withLogin.split('\n').includes('* Username/Password: qa@example.com / p4ss'));
   // Rich text pastes into Jira Cloud as a list, escaped, with links.
-  const html = validationTicketHtml(t, { timeZone: 'Europe/London', login: { user: 'a<b', password: 'x' } });
+  const html = validationTicketHtml(t, { timeZone: 'Europe/London' });
   assert.ok(html.startsWith('<ul><li>Type of Validation: ') && html.endsWith('</li></ul>'));
-  assert.ok(html.includes('<li>Username/Password: a&lt;b / x</li>'));
+  assert.ok(html.includes('<li>Username/Password: [Add yourself] If the site requires a login</li>'));
   assert.ok(html.includes(`<a href="https://adm.dynamicyield.eu/bridge#/sites/${SECTION}/features">`));
 });
 

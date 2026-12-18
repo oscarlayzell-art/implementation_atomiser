@@ -139,7 +139,6 @@ export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick
   const login = step('login');
   const loginPage = login?.page ? pathOf(login.page.url) : null;
   const triedLogin = !!login && (login.status === 'ok' || login.status === 'differs' || login.status === 'missed');
-  // The saved test login goes in only as the ticket is copied (validationTicketText's login), never into a saved run.
   add('Username/Password', triedLogin ? `Login needed: yes${loginPage ? ` (login form at ${loginPage})` : ''}` : 'If the site requires a login', 'you');
 
   if (host) {
@@ -267,8 +266,6 @@ const MARK: Record<TicketSource, (v: string) => string> = {
 
 export interface TicketOptions {
   timeZone?: string;
-  /** The site's saved test login (Re-check's notepad): it goes in this internal ticket only (the TAM's call, 13 Dec). */
-  login?: { user: string; password: string } | null;
 }
 
 /** Each field's line as it is pasted, in the TAM's order and words. */
@@ -276,7 +273,6 @@ export function ticketLines(t: ValidationTicket, o: TicketOptions = {}): Array<{
   const when = (x: number) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: o.timeZone }).format(x);
   const range = t.from !== null && t.to !== null ? ` on ${when(t.from)}${new Date(t.to).toDateString() === new Date(t.from).toDateString() ? ` to ${when(t.to).split(', ').at(-1)}` : ` to ${when(t.to)}`}` : '';
   return t.fields.map((f) => {
-    if (f.name === 'Username/Password' && o.login?.user && o.login.password) return { name: f.name, text: `${o.login.user} / ${o.login.password}` };
     if (f.name === 'Other Notes') return { name: f.name, text: `Go-live QA with ${t.tool}${range}: ${f.value}. [Add yourself] anything else QA should know` };
     return { name: f.name, text: MARK[f.source](f.value) };
   });

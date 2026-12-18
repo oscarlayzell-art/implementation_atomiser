@@ -1,7 +1,7 @@
 // Replaying a saved Go-live QA run, driven from the panel that started it. It opens its own
 // window, starts as a new visitor unless the TAM said otherwise, and repeats the run's journey in
 // order: it opens each page and waits for DY to settle, accepts the cookie banner, repeats the
-// clicks DY answered with the choices before them, signs in with the site's test login and
+// clicks DY answered with the choices before them, pauses for the TAM to sign in, and
 // withdraws consent as the run did. It pauses and asks the TAM to click when a button is missing or
 // a scripted click is ignored, hands over at a bot check, and swaps a sold-out product for another
 // in its category. It never opens checkout or places an order: at the test order it hands over to
@@ -15,8 +15,8 @@ import { dpxEvent, isDpx } from '../checks/signals.ts';
 import { dataOf } from '../checks/types.ts';
 import { engagementItems } from '../shared/api.ts';
 import { alignNotes, logKey, type LogEntry, type NoteEntry } from '../shared/log.ts';
-import type { ActResult, LoginResult, ProbeResult, RunControl, ToBackground, ToBridge, UserClick } from '../shared/messages.ts';
-import { loginKey, pageKey, pathText, RUN_STATE_KEY, targetText, type StepKind, type StepStatus, type Target, type TestLogin } from '../shared/recheck.ts';
+import type { ActResult, ProbeResult, RunControl, ToBackground, ToBridge, UserClick } from '../shared/messages.ts';
+import { pageKey, pathText, RUN_STATE_KEY, targetText, type StepKind, type StepStatus, type Target } from '../shared/recheck.ts';
 import { hostOf, hostOnSite } from '../shared/site.ts';
 import { logMarkOf, readLogMarks } from './log-marks.ts';
 import { saveRun } from './qa-store.ts';
@@ -96,7 +96,6 @@ const VIEW_WAIT_MS = 8000;
 const SIGNAL_MS = 4000;
 const USER_SIGNAL_MS = 8000;
 const BANNER_WAIT_MS = 6000;
-const LOGIN_MS = 12_000;
 /** A click on content Choose picked: the page it opens, or its Engagement call, this soon. */
 const ENGAGE_MS = 5000;
 /** Engagements of these types report a click. */
@@ -601,34 +600,23 @@ export class Runner {
     return { status: click && a ? 'learned' : 'done', answered: true, pause: 'Paused at the opt-out: you withdrew consent yourself.' };
   }
 
+  /** The sign-in: the run opens the page, and the TAM signs in themselves. */
   private async login(step: PlanStep): Promise<StepResult> {
     const a = step.action!;
-    const creds = ((await chrome.storage.local.get(loginKey(this.state!.site)))[loginKey(this.state!.site)] ?? null) as TestLogin | null;
-    if (!creds?.user || !creds.password) return { status: 'skipped', note: 'No test login saved for this site.' };
     const r0 = await this.page(step.url);
     if (r0.status === 'failed') return r0;
     for (const b of a.before) {
       await this.bridge<ActResult>({ type: 'rc-act', target: b });
       await sleep(600);
     }
-    this.set({ wait: 'Signing in with the test login' });
-    const t0 = Date.now();
-    const r = a.login ? await this.bridge<LoginResult>({ type: 'rc-login', login: a.login, user: creds.user, password: creds.password, asVisitor: true }) : null;
-    if (r?.submitted && (await this.waitAnswer(t0, 'login', LOGIN_MS))) {
-      const loaded = await this.waitLoad(t0);
-      if (loaded) await this.settle(loaded);
-      return { status: 'done', answered: true };
-    }
     const since = Date.now();
-    const went = await this.pauseUntil(
-      'login',
-      `Sign in yourself in the replay’s window${r?.error ? ` (the run couldn’t: ${r.error})` : ''}. The run carries on once the next page loads.`,
-      async () => this.answered(await this.readLog(), since, 'login'),
+    const went = await this.pauseUntil('login', 'Sign in yourself in the replay’s window. The run carries on once the next page loads.', async () =>
+      this.answered(await this.readLog(), since, 'login'),
     );
-    if (!went) return { status: 'skipped', note: 'The test login didn’t go through.', pause: 'Paused at the sign-in, and you skipped it.' };
+    if (!went) return { status: 'skipped', note: 'Not signed in.', pause: 'Paused at the sign-in, and you skipped it.' };
     const loaded = await this.waitLoad(since);
     if (loaded) await this.settle(loaded);
-    return { status: 'done', answered: true, pause: 'Paused at the sign-in: you signed in yourself.' };
+    return { status: 'done', answered: true, pause: 'Paused at the sign-in: you signed in.' };
   }
 }
 

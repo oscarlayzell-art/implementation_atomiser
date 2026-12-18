@@ -23,7 +23,7 @@ const out = join(here, 'out');
 const playwrightDir = process.env.PLAYWRIGHT_DIR ?? execSync('npm root -g').toString().trim();
 const { chromium } = createRequire(join(playwrightDir, 'noop.js'))('playwright');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-// A made-up test login for the stand-in shop.
+// A made-up test account for the stand-in shop: the TAM types it, the Atomiser never keeps it.
 const TEST_USER = 'tester@shop.test';
 const TEST_PASSWORD = 'smoke-only-pass-7';
 
@@ -313,9 +313,6 @@ try {
   check(listed.join(' | ').startsWith('Home | Cookie banner | Category | Product | Add to Cart | Cart | Test order: your turn'), `saved run: the replay's steps (${listed.join(' | ')})`);
   await shots('replay-offer');
 
-  // The test login, saved as on QA's Login step (kept in this browser only).
-  await sw.evaluate(([u, p]) => chrome.storage.local.set({ 'login:localhost': { user: u, password: p, saved: Date.now() } }), [TEST_USER, TEST_PASSWORD]);
-
   // ---- 3. The site's developers changed Add to Cart's value to text and moved its button. Replay.
   shop.valueAsText = true;
   shop.movedButton = true;
@@ -362,9 +359,17 @@ try {
   await orderPage?.waitForURL(/\/checkout$/);
   await wait(800);
   await orderPage?.click('#place-order');
+  // The sign-in: the replay opens the login page and waits for the TAM to sign in (0.7.58: no saved login, no autofill).
+  const atLogin = await runUntil((s) => (s.phase === 'paused' && s.pause?.reason === 'login') || s.phase === 'done');
+  const loginPage = runPages.find((p) => !p.isClosed() && /\/login$/.test(p.url()));
+  const loginTyped = loginPage ? await loginPage.evaluate(() => [document.getElementById('email').value, document.getElementById('password').value]) : null;
+  check(atLogin.pause?.reason === 'login' && !!loginPage && loginTyped?.join('') === '', `replay: pauses at the sign-in with the form left empty (${atLogin.phase} ${atLogin.pause?.reason}, ${JSON.stringify(loginTyped)})`);
+  await loginPage?.fill('#email', TEST_USER);
+  await loginPage?.fill('#password', TEST_PASSWORD);
+  await loginPage?.click('#sign-in');
   const s1 = await runUntil((s) => s.phase === 'done', 240_000);
   check(!s1.message, `replay: ran to the end (${s1.message ?? 'no message'})`);
-  check(heard.purchases === 1 && heard.logins === 1, `replay: the TAM’s order, and the test login signed in (${heard.purchases}, ${heard.logins})`);
+  check(heard.purchases === 1 && heard.logins === 1, `replay: the TAM’s order, and the TAM’s sign-in (${heard.purchases}, ${heard.logins})`);
   check(heard.carts.length === 1 && heard.carts[0] === 'string', `replay: one Add to Cart, sent as text (${heard.carts.join()})`);
   check(tam.url() === tamUrl, 'replay: the TAM’s tab didn’t move');
   check((await sw.evaluate((id) => chrome.windows.get(id).then(() => true, () => false), s1.windowId)) === false, 'replay: its window closed at the end');
@@ -390,6 +395,13 @@ try {
   const atOrder2 = await runUntil((s) => (s.phase === 'paused' && s.pause?.reason === 'order') || s.phase === 'done');
   check(atOrder2.pause?.reason === 'order', `replay 2: the moved button learned, no pause before the order (${atOrder2.phase} ${atOrder2.pause?.reason ?? ''})`);
   await panel.getByRole('button', { name: 'Skip the order' }).click();
+  const atLogin2 = await runUntil((s) => (s.phase === 'paused' && s.pause?.reason === 'login') || s.phase === 'done');
+  const loginPage2 = runPages.find((p) => !p.isClosed() && /\/login$/.test(p.url()));
+  if (atLogin2.phase === 'paused' && loginPage2) {
+    await loginPage2.fill('#email', TEST_USER);
+    await loginPage2.fill('#password', TEST_PASSWORD);
+    await loginPage2.click('#sign-in');
+  }
   const s2 = await runUntil((s) => s.phase === 'done');
   runs = (await local(runsKey)) ?? [];
   const r3 = runs[0];
@@ -415,7 +427,7 @@ try {
   check(text.includes('The page sent no _dyid: DY sees a new visitor.'), `new visitor: the page that followed sent no _dyid (${/Cleared[^.]*\.[^.]*\.|The page still[^.]*\./.exec(text)?.[0] ?? text.slice(0, 200)})`);
   const after = await tam.evaluate(() => ({ cookie: document.cookie, consent: localStorage.getItem('consent'), url: location.pathname }));
   check(!after.cookie.includes('_dyid') && after.consent === null && after.url === '/products/oxford-shirt', `new visitor: no DY cookies, the same page (${JSON.stringify(after)})`);
-  check(((await local(runsKey)) ?? []).length === 3 && (await local('login:localhost'))?.user === TEST_USER, 'new visitor: the saved runs and the test login stay');
+  check(((await local(runsKey)) ?? []).length === 3 && !JSON.stringify(await sw.evaluate(() => chrome.storage.local.get(null))).includes(TEST_PASSWORD), 'new visitor: the saved runs stay, and no password anywhere');
   await shots('replay-home');
   check(errors.length === 0, `panel: no errors (${errors.join(' | ')})`);
 } catch (e) {

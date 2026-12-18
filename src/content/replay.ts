@@ -1,9 +1,9 @@
 // Re-check, in the page: finding a recorded element again by several cues, clicking it or picking
-// the option a choice recorded, filling the site's test login, and a look at the page for bot
+// the option a choice recorded, and a look at the page for bot
 // checks, payment fields and sold-out wording. Runs in the bridge, only when a run the TAM started
 // asks. It never clicks a button that places an order, nor anything on a page that takes card details.
 
-import type { ActResult, FindResult, LoginResult, ProbeResult } from '../shared/messages.ts';
+import type { ActResult, FindResult, ProbeResult } from '../shared/messages.ts';
 import { placesOrder, type Target } from '../shared/recheck.ts';
 import { attrsOf, isShown, labelOf, queryAllDeep, roleOf, selectorFor } from './selector.ts';
 
@@ -232,18 +232,7 @@ export function probe(consent: Target | null): ProbeResult {
   };
 }
 
-// ---- The test login -----------------------------------------------------------------------------------
-
-/** Set a field's value as typing would, so the page's own code (React's too) sees it. */
-function fill(el: HTMLInputElement, value: string): void {
-  el.focus();
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-  if (setter) setter.call(el, value);
-  else el.value = value;
-  el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText' }));
-  el.dispatchEvent(new Event('change', { bubbles: true }));
-  el.blur();
-}
+// ---- Recording the TAM's sign-in -----------------------------------------------------------------------
 
 const USER_FIELD = [
   'input[autocomplete="username"]',
@@ -257,37 +246,6 @@ const USER_FIELD = [
   'input[type="text"]',
   'input[type="tel"]',
 ].join(', ');
-
-function field(t: Target | null, fallback: () => Element | null): HTMLInputElement | null {
-  const f = t ? findTarget(t) : null;
-  const el = f?.el && f.sure ? f.el : fallback();
-  return el instanceof HTMLInputElement ? el : null;
-}
-
-export function fillLogin(login: { user: Target | null; password: Target | null; submit: Target | null }, user: string, password: string, submit = true): LoginResult {
-  if (paymentOnPage()) return { filled: false, submitted: false, error: 'payment' };
-  const pw = field(login.password, () => Array.from(document.querySelectorAll('input[type="password"]')).find(visible) ?? null);
-  if (!pw) return { filled: false, submitted: false, error: 'no password field' };
-  const scope: ParentNode = pw.form ?? document;
-  const name = field(login.user, () => Array.from(scope.querySelectorAll(USER_FIELD)).find((el) => visible(el) && el !== pw) ?? null);
-  if (!name) return { filled: false, submitted: false, error: 'no user field' };
-  fill(name, user);
-  fill(pw, password);
-  // Go-live QA fills only: the TAM clicks the site's own button, as a visitor would.
-  if (!submit) return { filled: true, submitted: false };
-  const button = login.submit ? findTarget(login.submit) : null;
-  if (button?.el && button.sure && !placesOrder(labelOf(button.el))) {
-    press(button.el as HTMLElement);
-    return { filled: true, submitted: true };
-  }
-  if (pw.form) {
-    pw.form.requestSubmit();
-    return { filled: true, submitted: true };
-  }
-  return { filled: true, submitted: false, error: 'no way to send the form' };
-}
-
-// ---- Recording the TAM's sign-in -----------------------------------------------------------------------
 
 /** What the bridge notes when the TAM sends a form with a password field: the fields, never their values. */
 export function loginNoteFor(form: HTMLFormElement | null, button: Element | null): Record<string, unknown> | null {

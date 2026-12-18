@@ -146,7 +146,7 @@ test('a run’s journey keeps the order the TAM went in, the sign-in opening its
       ['cart', 'Choose “M”, then Add to Cart'],
       ['page', '/cart'],
       ['page', '/search'],
-      ['login', 'Sign in with the test login'],
+      ['login', 'Sign in: your turn'],
       ['page', '/my-account'],
       ['order', 'Place the test order yourself'],
     ],

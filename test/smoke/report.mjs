@@ -1,7 +1,7 @@
 // Spot something wrong smoke test. On a HAR of the stand-in shop: Wrong? in the rail takes a
 // picture of the panel and starts pick mode; a click on a differing event property picks it; the
 // form asks what's wrong; Download pack saves one zip with report.html, atomiser.png, log.json and
-// checks.json. The picture leaves out anything marked secret (the test login). The pack dropped
+// checks.json. The picture leaves out anything marked secret. The pack dropped
 // back on the panel opens on the reported check with the note, and Then (the pack's build) vs Now
 // (this build). A pack whose build said something else shows the change. Nothing here reaches DY.
 // Usage: npm run build && npm run smoke:report [-- <a HAR>]
@@ -130,18 +130,19 @@ try {
   check((await prop.count()) === 1, `Events: its property that differs can be picked (${await prop.getAttribute('data-report-label').catch(() => 'none')})`);
   const propId = await prop.getAttribute('data-report-id');
   const propLabel = await prop.getAttribute('data-report-label');
-  // Two boxes in the page: one marked secret (as the test login is), one not. The picture must keep
+  // Two boxes in the page: one marked secret, one not. The picture must keep
   // the second and leave out the first.
   await panel.evaluate(() => {
     const main = document.querySelector('main');
-    const box = (cls, colour, text) => {
+    const box = (cls, colour, text, secret = false) => {
       const d = document.createElement('div');
       d.className = cls;
+      if (secret) d.dataset.secret = '';
       d.textContent = text;
       d.style.cssText = `height:80px;margin:8px 0;background:${colour};color:${colour}`;
       return d;
     };
-    main.prepend(box('smoke-plain', 'rgb(0, 255, 0)', 'plain'), box('qa-login', 'rgb(255, 0, 255)', 'SMOKE-SECRET-PASS'));
+    main.prepend(box('smoke-plain', 'rgb(0, 255, 0)', 'plain'), box('smoke-secret', 'rgb(255, 0, 255)', 'SMOKE-SECRET-PASS', true));
   });
   // The panel's width inside its scrollbar, as the picture is taken.
   const inner = await panel.evaluate(() => document.documentElement.clientWidth);
@@ -165,7 +166,7 @@ try {
   const downloadBtn = panel.getByRole('button', { name: 'Download pack' });
   check(await downloadBtn.isDisabled(), 'form: Download pack waits for a note');
   const pack = await flat('section.report');
-  check(pack.includes('Picture of the Atomiser') && pack.includes('What every check said') && pack.includes('Never in the pack: your test login'), 'form: what goes in the pack, and that the test login never does');
+  check(pack.includes('Picture of the Atomiser') && pack.includes('What every check said') && !pack.includes('test login'), 'form: what goes in the pack');
   check(!pack.includes('Picture of the site’s page'), 'form: no site picture offered for a file');
   check((await panel.locator('section.report img.report-thumb').count()) === 1, 'form: a thumbnail of the picture taken');
   const note = 'Smoke: the shop sends <value> as 25 & DevTools shows it';

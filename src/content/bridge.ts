@@ -7,7 +7,7 @@ import type { Target } from '../shared/recheck.ts';
 import { isChooseUrl } from '../shared/placement.ts';
 import { PageIdScanner } from './page-ids.ts';
 import { Placer, showSelector } from './placer.ts';
-import { acceptConsent, act, fillLogin, findResult, findTarget, loginNoteFor, probe, SIGN_IN_WORDS } from './replay.ts';
+import { acceptConsent, act, findResult, findTarget, loginNoteFor, probe, SIGN_IN_WORDS } from './replay.ts';
 import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDeep, roleOf, selectorFor } from './selector.ts';
 
 (() => {
@@ -155,7 +155,7 @@ import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDe
 
   // The scripted click test, and a re-check run's steps: only ever when the TAM started them.
   chrome.runtime.onMessage.addListener((msg: ToBridge, _sender, sendResponse: (r: unknown) => void) => {
-    if (msg.type === 'rc-find' || msg.type === 'rc-act' || msg.type === 'rc-consent' || msg.type === 'rc-login' || msg.type === 'rc-probe') {
+    if (msg.type === 'rc-find' || msg.type === 'rc-act' || msg.type === 'rc-consent' || msg.type === 'rc-probe') {
       try {
         if (msg.type === 'rc-find') sendResponse(findResult(msg.target));
         else if (msg.type === 'rc-act') {
@@ -168,24 +168,6 @@ import { attrsOf, clickTarget, eventTarget, isLink, isShown, labelOf, queryAllDe
           if (r.done && click) add({ kind: 'user-click', t, url: location.href, data: { ...click, replayed: true } });
           sendResponse(r);
         } else if (msg.type === 'rc-consent') sendResponse(acceptConsent());
-        else if (msg.type === 'rc-login') {
-          // The replay's sign-in, noted as the visitor's: Go-live QA's Login step then knows one was tried.
-          if (msg.asVisitor && msg.login.password && msg.submit !== false) {
-            const pw = findTarget(msg.login.password).el;
-            const form = pw instanceof HTMLInputElement ? pw.form : null;
-            noteLogin(form, msg.login.submit ? findTarget(msg.login.submit).el : null);
-          }
-          // The test login's email as SHA-256 only (never the email), so the identify event's hashed
-          // email can be checked against it. Lowercased and trimmed, as DY's own example hashes it.
-          if (msg.asVisitor && msg.user.includes('@')) {
-            const t = now();
-            void crypto.subtle.digest('SHA-256', new TextEncoder().encode(msg.user.trim().toLowerCase())).then((d) => {
-              const emailHash = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
-              add({ kind: 'test-login', t, url: location.href, data: { emailHash } });
-            }).catch(() => undefined);
-          }
-          sendResponse(fillLogin(msg.login, msg.user, msg.password, msg.submit !== false));
-        }
         else sendResponse(probe(msg.consent));
       } catch (e) {
         sendResponse({ error: String(e) });

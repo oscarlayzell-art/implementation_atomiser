@@ -906,39 +906,12 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await wait(400);
   check((await panel.locator('h1', { hasText: 'Identity' }).count()) > 0, 'QA: Validate on Identity opens the Identity tab');
   await openPage('QA');
-  // The Login step keeps the site's test login in view (panel only), and fills it into the sign-in form on the page.
+  // The Login step: the TAM signs in on the site. The panel keeps no login and fills no form (0.7.58).
   const loginStep = panel.locator('.qa-step', { hasText: 'Login or signup' });
-  const loginForm = (await loginStep.locator('.qa-login').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  check(/^test login for localhost/i.test(loginForm), `QA Login: asks for the site's test login once (${loginForm.slice(0, 120)})`);
-  await loginStep.getByLabel('Test user or email').fill('qa-tester@example.com');
-  await loginStep.getByLabel('Test password').fill('Smoke-Pass-77');
-  await loginStep.getByRole('button', { name: 'Save test login' }).click();
-  await wait(300);
-  await loginStep.getByRole('button', { name: 'Fill the sign-in form' }).click();
-  await wait(300);
-  const noForm = (await loginStep.locator('.qa-login-said').innerText().catch(() => '')).trim();
-  // A sign-in form on the page: Fill types the login, and the site's own button is left to the TAM.
-  await shop.evaluate(() => {
-    const f = document.createElement('form');
-    f.id = 'smoke-login';
-    f.innerHTML = '<input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button>';
-    f.addEventListener('submit', (e) => {
-      e.preventDefault();
-      window.smokeSent = true;
-    });
-    document.body.prepend(f);
-  });
-  await loginStep.getByRole('button', { name: 'Fill the sign-in form' }).click();
-  await wait(400);
-  const typed = await shop.evaluate(() => [document.querySelector('#smoke-login [name=email]').value, document.querySelector('#smoke-login [name=password]').value, !!window.smokeSent]);
-  const filled = (await loginStep.locator('.qa-login-said').innerText().catch(() => '')).trim();
-  check(noForm.startsWith('No sign-in form showing on this page') && typed[0] === 'qa-tester@example.com' && typed[1] === 'Smoke-Pass-77' && !typed[2] && filled === 'Filled. Now click the site\u2019s own sign-in button.',
-    `QA Login: Fill types the test login into the page's form and leaves the sending to you (${noForm} | ${typed.join(', ')} | ${filled})`);
+  const loginBits = await loginStep.locator('input, form').count();
+  check(loginBits === 0 && (await panel.getByRole('button', { name: /sign-in form|test login/i }).count()) === 0, `QA Login: no saved login and no autofill (${loginBits} inputs or forms)`);
   await shots('qa-login');
-  // Spot something wrong, live, with the test login on screen: the pack never carries it. The
-  // whole flow is in test/smoke/report.mjs; this checks what only a live panel has.
-  await loginStep.getByRole('button', { name: 'Show' }).click();
-  check((await loginStep.innerText()).includes('Smoke-Pass-77'), 'QA Login: Show puts the password on screen');
+  // Spot something wrong, live. The whole flow is in test/smoke/report.mjs; this checks what only a live panel has.
   await panel.locator('nav.rail .rail-wrong').click();
   await panel.locator('.pick-bar').waitFor({ timeout: 15000 });
   await loginStep.locator('.qa-step-head').click();
@@ -959,20 +932,17 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const liveDone = (await panel.locator('section.report').innerText()).replace(/\s+/g, ' ');
   const zipText = (code) => execFileSync('python3', ['-I', '-c', `import sys,zipfile,json\nz=zipfile.ZipFile(sys.argv[1])\n${code}`, livePack]).toString();
   const liveNames = JSON.parse(zipText('print(json.dumps(z.namelist()))'));
-  const leaks = JSON.parse(zipText('print(json.dumps([n for n in z.namelist() if any(w in z.read(n) for w in (b"Smoke-Pass-77", b"qa-tester@example.com"))]))'));
   const liveChecks = JSON.parse(zipText('sys.stdout.write(z.read("checks.json").decode())'));
   const siteSaved = liveNames.includes('site.png');
   // 0.7.40: the pack carries the last 30 minutes of the usage trail, sites numbered, never named.
   const packUsage = liveNames.includes('usage.json') ? zipText('sys.stdout.write(z.read("usage.json").decode())') : '';
   check(packUsage.includes('"k": "page"') && !packUsage.includes('localhost'), `Wrong? live: usage.json holds the panel's last 30 minutes and no site name (${packUsage.length} bytes)`);
   check(siteSaved || liveDone.includes('Chrome didn’t allow a picture of the site’s page'), `Wrong? live: the site picture saved, or the done card says Chrome refused it (${liveNames.join(', ')})`);
-  check(leaks.length === 0, `Wrong? live: the test login is in none of the pack’s files${leaks.length ? ` (found in ${leaks.join(', ')})` : ''}`);
   check(liveChecks.where.source.kind === 'tab' && liveChecks.where.panelPage === 'qa' && liveChecks.target.kind === 'step' && liveChecks.qa?.steps?.length > 0 && liveChecks.where.url?.startsWith('http://localhost'),
     `Wrong? live: from the tab, on QA, with the QA run (${liveChecks.target.id}, ${liveChecks.qa?.steps?.length} steps)`);
   await panel.getByRole('button', { name: 'Back to Go-live QA' }).click();
   await wait(200);
-  check((await loginStep.innerText()).includes('Smoke-Pass-77') && (await panel.locator('section.report').count()) === 0, 'Wrong? live: back on QA as it was');
-  await loginStep.getByRole('button', { name: 'Hide' }).click();
+  check((await loginStep.count()) === 1 && (await panel.locator('section.report').count()) === 0, 'Wrong? live: back on QA as it was');
   await shop.evaluate(() => document.querySelector('#smoke-login')?.remove());
   await loginStep.locator('.qa-step-head').click();
   await loginStep.getByRole('button', { name: 'Skip: doesn\u2019t apply to this site' }).click();
@@ -1026,16 +996,15 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(/^Go-live QA on localhost, started \d{1,2} \w{3} \d{4}, \d\d:\d\d:\d\d: 3 of 8 steps seen pass\n/.test(checklist) && checklist.includes('\n✓ Product: Add to Cart: ') && checklist.includes('\n✓ Confirmation: Purchase: ')
     && checklist.includes('\n✕ Identity: ') && /\n {4}Secure: .+Next step: /.test(checklist) && checklist.includes('\n– Login or signup: Skipped') && checklist.includes('\n○ Home: '),
     `QA: the checklist copies every step (${checklist.replace(/\n/g, ' ⏎ ').slice(0, 400)})`);
-  check(!checklist.includes('Smoke-Pass-77') && !checklist.includes('qa-tester@example.com'), 'QA: the test login never goes into the checklist');
   // For DY's QA team: the implementation validation ticket, filled from the run.
   await share(/^Copy validation ticket/);
   const vticket = await lastCopied();
   const tline = (name) => (vticket.split('\n').find((l) => l.startsWith(`* ${name}: `)) ?? '').slice(2);
   check(vticket.startsWith('* Type of Validation: ') && vticket.split('\n').length === 18 && tline('Full Account Name') === 'Full Account Name: [Add yourself]' && tline('Section Number').startsWith('Section Number: 8765432 + https://adm.dynamicyield.')
-    && /^Additional Events: Add to Cart \(.+; Login \(not seen in this run\)/.test(tline('Additional Events')) && tline('Username/Password') === 'Username/Password: qa-tester@example.com / Smoke-Pass-77'
+    && /^Additional Events: Add to Cart \(.+; Login \(not seen in this run\)/.test(tline('Additional Events')) && tline('Username/Password') === 'Username/Password: [Add yourself] If the site requires a login'
     && /^Other Notes: Go-live QA with Implementation Atomiser [\d.]+ on /.test(tline('Other Notes'))
     && tline('Active Cookie Consent').startsWith('Active Cookie Consent: Yes (DYO.sectionFeatures.ACTIVE_CONSENT is enabled; '),
-    `Share: Copy validation ticket fills what the run shows, adds the saved test login, and marks the rest (${vticket.split('\n').slice(0, 18).join(' ⏎ ').slice(0, 900)})`);
+    `Share: Copy validation ticket fills what the run shows and marks the rest (${vticket.split('\n').slice(0, 18).join(' ⏎ ').slice(0, 900)})`);
   await shots('qa');
   // QA's Fixes: the API clicks with no engagement to check in DY's logs first, and questions that go
   // out only once asked.
