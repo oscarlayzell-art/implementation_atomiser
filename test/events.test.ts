@@ -294,7 +294,8 @@ test('an Add to Cart counts only if DY gets it before the next page context', ()
   const ok = row(inTime, 'Add to Cart').checks.find((c) => c.id === 'event.order')!;
   assert.equal(ok.status, 'ok');
   assert.equal(ok.detail, 'DY got it while PRODUCT · SKU-1 was the latest page context, 43 ms before the next page view (CART · 2 SKUs).');
-  assert.equal(inTime.checks.find((c) => c.id === 'event.order')?.detail, 'The Add to Cart reached DY before the next page context, the closest 43 ms before it.');
+  // One row per Add to Cart: no second row for the tab saying it again (R10, 0.7.55).
+  assert.equal(inTime.checks.find((c) => c.id === 'event.order'), undefined);
 
   // Sent as the shopper left, after the next page's page view: DY credits the next page.
   const next = load({ t0: T0 + 5000, url: `${SITE}/c/men`, contextValue: { type: 'CATEGORY', data: ['Men'] } })
@@ -306,7 +307,7 @@ test('an Add to Cart counts only if DY gets it before the next page context', ()
   const order = lateRow.checks.find((c) => c.id === 'event.order')!;
   assert.equal(order.detail, "DY got the next page's context, CATEGORY · Men, 100 ms before this Add to Cart, so DY credits it to that page's campaigns.");
   assert.equal(order.fix, 'Send the event on the page where it happened, before the page sets its next context');
-  assert.equal(late.checks.find((c) => c.id === 'event.order')?.detail, "The Add to Cart reached DY after the next page context, so DY credits it to that context's campaigns.");
+  assert.equal(late.checks.find((c) => c.id === 'event.order'), undefined);
 });
 
 test('an Add to Cart after picking a variant belongs to that variant’s context; a switch after the click doesn’t', () => {

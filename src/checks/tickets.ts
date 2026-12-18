@@ -68,6 +68,15 @@ WORDING['api.consent'] = {
   done: 'In Network, filter on choose: each call’s `user.active_consent_accepted` matches `DY.userActiveConsent.accepted` in the Console.',
 };
 
+// N13 (0.7.57): only DY's script writes _dyid. Ahead of identity.stable's other wordings (N9).
+CHOSEN.unshift((f) => (f.id === 'identity.stable' && f.developer.fix.some((p) => p.text?.startsWith('Remove the code that writes _dyid')) ? {
+  component: 'ITP',
+  title: 'Stop writing _dyid from the page',
+  rule: 'Only DY’s script writes _dyid; the site copies it into _dyid_server, never the other way.',
+  fix: [{ text: 'Remove the line that writes _dyid. DY’s script writes it.' }],
+  done: 'In Application › Cookies, after that page: _dyid was last written by api_static.js.',
+} : null));
+
 /** Fixes whose wording the tool can write exactly: DY's own snippet, header, hosts, value or line of code. */
 const WRITTEN = new Set(['snippet', 'dyid-server', 'csp', 'add-to-cart-value', 'skus-as-numbers', 'consent.accept', 'qa.product', 'qa.login', 'qa.confirmation', 'qa.home', 'qa.category', 'qa.cart', 'qa.consent']);
 
@@ -123,6 +132,14 @@ WORDING['api.context'] = {
   done: 'In Network, filter on choose: `context.page` matches `DY.recommendationContext` in the Console.',
 };
 
+// N14 (0.7.56): _dyjsession lasts about 30 minutes, whoever writes it. Its own ticket, not the _dyid_server one.
+CHOSEN.push((f) => (f.id === 'identity.session-life' ? {
+  title: 'Give _dyjsession 30 minutes',
+  rule: 'Whoever writes _dyjsession gives it 30 minutes (max-age 1800), as DY’s script does and Choose’s maxAge says.',
+  fix: [{ text: 'Where the site writes _dyjsession, set it with `Max-Age=1800`, or Choose’s maxAge, not a longer or shorter life.' }],
+  done: 'In Application › Cookies, after each page: _dyjsession expires 30 minutes ahead.',
+} : null));
+
 const plainStop = (t: string): string => (/[.!?:]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`);
 const firstSentence = (t: string): string => {
   const m = /^(.+?[.!?])(\s|$)/.exec(t.replace(/\s+/g, ' ').trim());
@@ -162,6 +179,15 @@ CHOSEN.push((f) => (f.id === 'event.value' && f.developer.saw.some((t) => t.incl
   fix: [{ text: 'When the cart is empty, send Sync Cart with `value: 0` and `cart: []`.' }],
   done: 'Empty the cart: in Network, filter on dpx, and Sync Cart sends `value: 0`.',
   docs: { title: 'Sync Cart', url: 'https://dy.dev/docs/sync-cart' },
+} : null));
+
+// N11 (0.7.55): opting out in the banner reaches DY on that same page.
+CHOSEN.push((f) => (f.id === 'consent.accept' && f.developer.fix.some((p) => p.text?.includes('set DY.userActiveConsent = { accepted: false }')) ? {
+  title: 'Tell DY straight away when the visitor opts out in the consent banner',
+  rule: 'When the visitor withdraws consent, the page sets `DY.userActiveConsent` to `accepted: false` on that same page.',
+  fix: [{ text: 'In the consent tool’s save callback (for OneTrust, the OneTrustGroupsUpdated event), set `DY.userActiveConsent = { accepted: false }` when DY’s group is switched off, the same way the Accept path already passes true.' }],
+  done: 'Switch DY’s group off and press Set Preferences. In Application › Cookies, _dyid and _dyjsession go at once, without opening another page.',
+  docs: CONSENT_DOCS,
 } : null));
 
 /** What was seen: at most two sentences, plus the pages. Lines that only say what's already right are left out. */
@@ -247,6 +273,15 @@ CHOSEN.push((f) => (f.id !== 'identity.stable' ? null : f.developer.fix.some((p)
   done: 'In Application › Cookies, _dyid keeps one value all visit.',
 }));
 
+// R10 (0.7.55): an Add to Cart that reached DY after the next page view: one ticket, with the fix.
+CHOSEN.push((f) => ((f.id === 'event.order' || f.id === 'context.order') && f.developer.fix.some((p) => p.text?.startsWith('Send the event on the page where it happened')) ? {
+  title: 'Send Add to Cart before the next page view',
+  rule: 'An Add to Cart reaches DY before the next page view. Otherwise DY credits it to that next view’s campaigns, not to the product page’s.',
+  fix: [{ text: 'In the add-to-cart handler, send DY’s Add to Cart event first, before any code that sets a new `DY.recommendationContext` or leads to the next page view.' }],
+  done: 'In Network, filter on dpx and uia: the Add to Cart request leaves before the next uia page view.',
+  docs: CART_DOCS,
+} : null));
+
 // ---- One cause, one ticket: Scripts and ITP ----------------------------------------------------------
 
 export interface ScriptsFacts {
@@ -310,6 +345,9 @@ export function itpTicket(f: ItpFacts): Ticket {
   const script = has('identity.server');
   const saw: string[] = [];
   if (script) saw.push(`${f.writer ?? 'A script'} writes _dyid_server with document.cookie${f.hostOnly ? ', with no Domain' : ''}. Safari caps a cookie written that way at 7 days.`);
+  // The same script writes _dyid too (N13, 0.7.57): only DY's script should.
+  const dyid = has('identity.writer');
+  if (dyid) saw.push('The same script writes _dyid too, which only DY’s script should write.');
   if (has('identity.opt-out')) saw.push('It was also written again after the visitor opted out.');
   else if (has('identity.present')) saw.push(firstSentence(f.details['identity.present']));
   if (has('identity.every-load')) saw.push('No page response set _dyid_server again, so its one-year life never restarts.');
@@ -318,13 +356,14 @@ export function itpTicket(f: ItpFacts): Ticket {
   if (has('identity.secure') && !script) saw.push('The Set-Cookie header for _dyid_server has no Secure flag.');
   if (has('identity.expiry') && !script) saw.push(`_dyid_server is set to last ${firstSentence(f.details['identity.expiry']).replace(/\.$/, '').replace(/^A session cookie.*/i, 'only until the browser closes')}, not a year.`);
   if (has('identity.match')) saw.push('_dyid_server holds a different value from _dyid, so one visitor has two IDs.');
-  const known = ['identity.server', 'identity.present', 'identity.every-load', 'identity.same-site', 'identity.scope', 'identity.opt-out', 'identity.secure', 'identity.expiry', 'identity.match'];
+  const known = ['identity.server', 'identity.present', 'identity.every-load', 'identity.same-site', 'identity.scope', 'identity.opt-out', 'identity.secure', 'identity.expiry', 'identity.match', 'identity.writer'];
   // Any other finding: its sentence only when it reads as one (a bare "No" says nothing).
   for (const [id, text] of Object.entries(f.details)) if (!known.includes(id) && saw.length < 3 && text && text.split(/\s+/).length > 3) saw.push(firstSentence(text));
   const parts = [has('identity.every-load') ? 'on every page response' : null, has('identity.secure') ? 'with Secure' : null, has('identity.same-site') ? 'with SameSite=Lax' : null, has('identity.expiry') ? 'for a year' : null, has('identity.match') ? 'as an exact copy of _dyid' : null, has('identity.scope') ? `on .${f.root}` : null].filter((x): x is string => !!x);
   const title = script || has('identity.present') ? `Set _dyid_server from the server${has('identity.scope') || f.hostOnly ? `, on .${f.root}` : ''}` : parts.length && parts.length <= 2 ? `Send _dyid_server ${parts.join(', ')}` : 'Set _dyid_server from the server, as DY sets it out';
   const header = `Set-Cookie: _dyid_server=<value of _dyid>; Domain=.${f.root}; Path=/; Max-Age=31556951; Secure; SameSite=Lax`;
-  const cleanup = script ? (f.container ? `, and remove the code in ${f.container} that writes the cookie` : ', and stop the script that writes the cookie') : '';
+  const what = dyid ? 'writes _dyid_server and _dyid' : 'writes the cookie';
+  const cleanup = script ? (f.container ? `, and remove the code in ${f.container} that ${what}` : `, and stop the script that ${what}`) : '';
   return {
     component: 'ITP',
     title,
@@ -337,7 +376,7 @@ export function itpTicket(f: ItpFacts): Ticket {
       { code: { lang: 'http', text: header } },
       ...(f.hostOnly ? [{ text: 'Also expire the old copy with no Domain: `_dyid_server=; Max-Age=0; Path=/`.' }] : []),
     ],
-    done: `In Network, each page response carries that header${script ? ', and no script writes the cookie' : ''}.`,
+    done: `In Network, each page response carries that header${script ? `, and no script ${dyid ? 'but DY’s writes _dyid_server or _dyid' : 'writes the cookie'}` : ''}.`,
   };
 }
 

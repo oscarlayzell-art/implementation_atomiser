@@ -9,7 +9,7 @@ import { formatGap, formatOffset } from '../shared/text.ts';
 import { formatChecks } from './context.ts';
 import { consentSteps, dyNoConsent } from './identity.ts';
 import { clockOf, isFullLoad, isHarLoad, notesOf } from './setup.ts';
-import { BURST_MS, burstsOf, clickedBetween, ctxData, ctxList, FIX_BURST, ctxMoments, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type EventOrder, type PageView } from './signals.ts';
+import { BURST_MS, burstsOf, clickedBetween, ctxData, ctxList, FIX_BURST, ctxMoments, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type PageView } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 const FIX_NUMBERS = 'Send numbers without quotes';
@@ -427,7 +427,6 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   const out: EventGroup[] = [];
   const syncLoads: Array<{ group: EventGroup; has: boolean }> = [];
   const allViews = tabViews(groups);
-  const orders: EventOrder[] = [];
   // The last page view of the page load before, to spot a page that loaded itself again at once.
   let before: { view: PageView; group: PageGroup } | null = null;
 
@@ -510,7 +509,6 @@ export function eventsReport(log: LogEntry[]): EventsReport {
           }
           if (ev.dyType === 'add-to-cart-v1') {
             const order = eventOrder(allViews, groups, group, e, 'Add to Cart');
-            orders.push(order);
             checks.push(check('event.order', ORDER, order.status, order.detail, order.status === 'differs' ? FIX_ORDER : undefined));
           }
         } else if (std.kind === 'purchase' || std.kind === 'sync') {
@@ -645,15 +643,7 @@ export function eventsReport(log: LogEntry[]): EventsReport {
       ? `Sent ${plural(syncs, 'time')}, on ${sent} of ${plural(syncLoads.length, 'page load')}. Not every site needs it, and some send it after each cart change instead; its values are checked on each event.`
       : 'Not sent in this visit. Not every site needs it, and some send it only after a cart change.'));
   }
-  if (orders.length) {
-    const late = orders.filter((o) => o.status === 'differs').length;
-    const closest = orders.filter((o) => o.spare !== null).sort((a, b) => a.spare! - b.spare!)[0];
-    tabChecks.push(late
-      ? check('event.order', ORDER, 'differs', `${orders.length === 1 ? 'The Add to Cart' : `${late} of ${orders.length} Add to Cart events`} reached DY after the next page context, so DY credits ${late === 1 ? 'it' : 'them'} to that context's campaigns.`, FIX_ORDER)
-      : orders.some((o) => o.status === 'unknown')
-        ? check('event.order', ORDER, 'unknown', `${orders.length === 1 ? 'The Add to Cart' : `${orders.filter((o) => o.status === 'unknown').length} of ${orders.length} Add to Cart events`} had no page view before ${orders.length === 1 ? 'it' : 'them'} in the log.`)
-        : check('event.order', ORDER, 'ok', `${orders.length === 1 ? 'The Add to Cart' : `All ${orders.length} Add to Cart events`} reached DY before the next page context${closest ? `, the closest ${formatGap(closest.spare!)} before it` : ''}.`));
-  }
+  // Each Add to Cart's own row judges its order: no second row for the tab saying it again (R10).
   const revenue = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && REVENUE.has(ev.dyType));
   if (revenue.length) {
     const CUR = 'Currency on revenue events';

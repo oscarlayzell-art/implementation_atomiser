@@ -390,7 +390,7 @@ export function dashboardReport(r: Reports): DashboardReport {
   };
   // DY tracks nothing while it holds the visitor as not consented. Say so, and why, rather than
   // waiting for events that can't come: the visitor accepted the banner and DY was never told.
-  const accepted = r.identity.consent.checks.find((c) => c.id === 'consent.accept' && c.status === 'differs');
+  const accepted = r.identity.consent.accept?.status === 'differs';
   const noConsent = !uia && !dpx.length && (group?.checks ?? []).some((c) => c.id === 'event.views' && c.status === 'na' && c.detail.includes('noConsent=true'));
   if (noConsent && accepted) {
     Object.assign(tracking, { answer: 'No: DY wasn’t told of the consent', sub: 'The visitor accepted the cookie banner, but DY still started with noConsent=true', status: 'differs', page: 'identity' });

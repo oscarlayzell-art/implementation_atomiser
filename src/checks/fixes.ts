@@ -13,6 +13,7 @@ import {
   type ClickFacts, type CspDirective, type NoViewLoad, type ServerCookieFacts, type SnippetFacts, type ValueFacts,
 } from './fixes-catalogue.ts';
 import { CLICK_WINDOW_MS } from './api.ts';
+import { cookieEvents } from './identity.ts';
 import { itpTicket, scriptsTicket, ticketOf, type Ticket } from './tickets.ts';
 import type { QaReport, QaStep } from './qa.ts';
 import { isApiUrl } from '../shared/api.ts';
@@ -255,7 +256,7 @@ function genericFix(page: FindingPage, same: Occurrence[], loads: number): FixIt
   const seenDev = page === 'setup' ? `Seen on ${n} of ${loads} page loads` : perLoad ? `Seen on ${n} page ${n === 1 ? 'load' : 'loads'}` : n > 1 ? `Seen ${n} times` : 'Seen once';
   const seenBiz = page === 'setup' && n === loads ? `Seen on every page (${n} of ${loads} loads)` : perLoad ? `Seen on ${n} page ${n === 1 ? 'load' : 'loads'}` : n > 1 ? `Seen ${n} times on this visit` : 'Seen on this visit';
   // The Identity table's rows are about _dyid_server without saying so: a ticket has to.
-  const subject = page === 'identity' && !['identity.present', 'identity.match', 'identity.stable'].includes(c.id) && !c.id.startsWith('consent.') ? '_dyid_server' : null;
+  const subject = page === 'identity' && !['identity.present', 'identity.match', 'identity.stable', 'identity.session-life'].includes(c.id) && !c.id.startsWith('consent.') ? '_dyid_server' : null;
   // DY expects the site's server to write _dyid_server, so its fixes are the back end's.
   const server = page === 'api' || !!subject;
   const label = subject ? `${subject}: ${c.label}` : c.label;
@@ -561,13 +562,21 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   }
 
   // ---- Every other check that differs: a fix of its own --------------------------------------------
+  // An Add to Cart that reached DY late shows on Context and on its Events row: one finding, so the
+  // Events row's fix closes Context's row too (R10, 0.7.55).
+  const lateCart = differs.some((o) => !absorbed.has(o) && o.check.id === 'event.order');
+  const cartOrder = lateCart ? differs.filter((o) => !absorbed.has(o) && o.check.id === 'context.order') : [];
   const byKey = new Map<string, Occurrence[]>();
   for (const o of differs) {
-    if (absorbed.has(o)) continue;
+    if (absorbed.has(o) || cartOrder.includes(o)) continue;
     const key = `${o.page}:${o.check.id}:${o.check.label}`;
     byKey.set(key, [...(byKey.get(key) ?? []), o]);
   }
   for (const same of byKey.values()) fixes.push(genericFix(same[0].page, same, withScripts.length || groups.length));
+  if (cartOrder.length) {
+    const f = fixes.find((x) => x.id === 'event.order')!;
+    f.checks = [...f.checks, 'context.order'];
+  }
 
   // ---- Clicks on content Choose returned (Go-live QA's API engagement step) ----------------------
   // A click is tested once its Engagement call had 10 s to leave. One with none is a fix when the
@@ -605,11 +614,13 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   // Accepting the banner never reached DY: the consent fix of its own, in place of the check's
   // plain one, whether or not Go-live QA is shared.
   const acceptAt = fixes.findIndex((f) => f.id === 'consent.accept');
-  const acceptCheck = r.identity.consent.checks.find((c) => c.id === 'consent.accept');
-  if (acceptAt >= 0 && acceptCheck && !acceptCheck.detail.includes('DY was told only')) {
+  // The banner row's Accept part on its own: the row also judges an opt-out (N11).
+  const acceptCheck = r.identity.consent.accept ?? null;
+  const banner = r.identity.consent.checks.find((c) => c.id === 'consent.accept');
+  if (acceptAt >= 0 && acceptCheck?.status === 'differs' && !acceptCheck.detail.includes('DY was told only')) {
     const old = fixes[acceptAt];
     const path = old.paths?.[0] ?? null;
-    const item = { ...missedStepFix({ step: 'consent', title: 'Consent', text: acceptCheck.detail, path, accept: true }), id: 'consent.accept', page: old.page, paths: old.paths ?? [] };
+    const item = { ...missedStepFix({ step: 'consent', title: 'Consent', text: banner?.detail ?? acceptCheck.detail, path, accept: true }), id: 'consent.accept', page: old.page, paths: old.paths ?? [] };
     // Its code also sets the value above DY's scripts: the value and timing rows close with it.
     const folded = fixes.filter((f) => f.id === 'consent.value' || f.id === 'consent.timing');
     item.checks = [...item.checks, ...folded.flatMap((f) => f.checks)];
@@ -619,7 +630,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   for (const st of opts.qa?.steps ?? []) {
     if (st.skipped || st.id === 'engagement') continue;
     const path = st.page ? pathOfUrl(st.page.url) : null;
-    const accepted = st.id === 'consent' && st.checks.some((c) => c.id === 'consent.accept' && c.status === 'differs');
+    const accepted = st.id === 'consent' && r.identity.consent.accept?.status === 'differs';
     if (st.status === 'missed' && accepted && fixes.some((f) => f.id === 'consent.accept')) continue;
     if (st.status === 'missed') {
       fixes.push({ ...missedStepFix({ step: st.id, title: st.title, text: st.text, path, accept: accepted }), page: stepPage(st), paths: path ? [path] : [] });
@@ -655,6 +666,12 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     fixes.splice(Math.min(at, fixes.length), 0, merged);
   };
   const setupIds = (members: FixItem[]) => Object.fromEntries(members.flatMap((f) => (f.id.startsWith('setup.') ? [[f.id, detailOf(f.id)]] : [])));
+  // A script that writes _dyid writes _dyid_server too, as a rule: removing it is one fix, so its
+  // _dyid finding joins the _dyid_server ticket under its own ID (N13, 0.7.57).
+  const siteWrites = cookieEvents(r.groups).filter((x) => !x.deleted && x.how === 'script' && !x.byDy);
+  const scriptOf = (by: string) => by.replace(/,? ?\(?line \d+\)?/, '');
+  const sharedWriter = siteWrites.some((a) => a.name === '_dyid' && siteWrites.some((b) => b.name === '_dyid_server' && b.load === a.load && Math.abs(b.t - a.t) <= 1000 && scriptOf(b.by) === scriptOf(a.by)));
+  for (const f of fixes) if (sharedWriter && f.id === 'identity.stable' && f.developer.fix.some((p) => p.text?.startsWith('Remove the code that writes _dyid'))) f.id = 'identity.writer';
   mergeGroup((f) => f.id === 'snippet' || f.id.startsWith('setup.'), 'snippet', 'scripts', (lead, members) => scriptsTicket({
     snippet: lead,
     adder: snippetFacts ? (snippetFacts.managerName === 'another script' ? snippetFacts.where?.split(' ')[0] ?? null : `${snippetFacts.managerName}${snippetFacts.container ? ` (${snippetFacts.container})` : ''}`) : null,
@@ -662,7 +679,7 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
     details: setupIds(members),
   }));
   const cookieHost = (cookieFacts?.host || r.identity.dyidServer?.domain?.replace(/^\./, '') || host || 'example.com');
-  mergeGroup((f) => f.id === 'dyid-server' || (f.id.startsWith('identity.') && f.id !== 'identity.stable' && f.page === 'identity'), 'dyid-server', 'itp', (lead, members) => itpTicket({
+  mergeGroup((f) => f.id === 'dyid-server' || (f.id.startsWith('identity.') && f.id !== 'identity.stable' && f.id !== 'identity.session-life' && f.page === 'identity'), 'dyid-server', 'itp', (lead, members) => itpTicket({
     root: cookieFacts?.root ?? siteOf(cookieHost),
     writer: cookieFacts?.writer ? writerText(cookieFacts.writer) : null,
     container: cookieFacts?.container ?? null,
@@ -676,7 +693,10 @@ export function fixList(log: LogEntry[], opts: FixOptions): FixList {
   for (const f of fixes) {
     if (f.paths) continue;
     const closes = closesOf(f);
-    const paths = differs.filter((o) => o.path && closes.some((c) => c.id === o.check.id && (!c.label || c.label === o.check.label))).map((o) => o.path!);
+    // A fix made from one check lists only its own loads: one another fix already covers, such as a
+    // page-view burst, isn't listed on this one too (R9, 0.7.54).
+    const own = (o: Occurrence) => !f.checkLabel || !absorbed.has(o);
+    const paths = differs.filter((o) => o.path && own(o) && closes.some((c) => c.id === o.check.id && (!c.label || c.label === o.check.label))).map((o) => o.path!);
     f.paths = [...new Set(paths)].slice(0, 10);
   }
 
@@ -780,7 +800,8 @@ export function qaSeen(q: Pick<QaReport, 'steps'>): CheckSeen[] {
 
 /** The checks a fix closes, by ID and, where one ID covers several things, by label. The first leads. */
 export function closesOf(f: Pick<FixItem, 'id' | 'checks' | 'checkLabel'>): Array<{ id: string; label?: string }> {
-  if (f.checkLabel) return [{ id: f.checks[0] ?? f.id, label: f.checkLabel }];
+  // A fix made from one check's row closes that row, and any other check folded into it (R10).
+  if (f.checkLabel) return [{ id: f.checks[0] ?? f.id, label: f.checkLabel }, ...f.checks.slice(1).map((id) => ({ id }))];
   // event.value is every event's value: this fix is Add to Cart's.
   if (f.id === 'add-to-cart-value') return [{ id: 'event.value', label: 'Add to Cart: value' }];
   return f.checks.map((id) => ({ id }));

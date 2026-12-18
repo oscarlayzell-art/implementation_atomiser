@@ -480,9 +480,10 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const leavingDetail = await panel.locator('.ev-row-wrap', { hasText: 'Leaving' }).first().locator('.ev-detail').innerText().catch(() => '');
   check(evRow('Leaving')?.[2] === 'differs' && leavingDetail.includes('Not delivered: net::ERR_CONNECTION_REFUSED'), `Events: the custom Leaving event from the category page, refused here (${evRow('Leaving')?.join(' / ')})`);
   await panel.locator('.ev-row', { hasText: 'Leaving' }).first().click();
-  const visitOrder = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).first().locator('.check-detail').textContent();
-  check(text.includes('Sync Cart (optional)') && text.includes('Currency on revenue events') && visitOrder === 'All 2 Add to Cart events reached DY before the next page context.',
-    `Events: checks across the visit, the Add to Cart order among them (${visitOrder})`);
+  // Each Add to Cart's row judges its order: no second row for the visit (R10, 0.7.55).
+  const visitOrder = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).count();
+  check(text.includes('Sync Cart') && visitOrder === 0,
+    `Events: checks across the visit, with no second Add to Cart order row (${visitOrder})`);
   await panel.locator('.ev-row', { hasText: 'productId SKU-123' }).first().click();
   await wait(200);
   const detailText = await panel.locator('.ev-detail').first().innerText();
