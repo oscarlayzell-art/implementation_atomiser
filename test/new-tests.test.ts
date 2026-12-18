@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { newTestOf, newTestTitle } from '../src/checks/new-tests.ts';
 
-test('tests not merged yet carry their catalogue ID, for the panel badge', () => {
-  assert.equal(newTestOf('identity.stable')?.ref, 'N9');
-  assert.equal(newTestOf('event.prop.cuid')?.ref, 'N10');
-  assert.equal(newTestOf('event.cuid')?.kind, 'changed');
-  assert.equal(newTestOf('setup.found'), null);
-  assert.match(newTestTitle(newTestOf('api.consent')!), /^New test N2 \(0\.7\.39, not merged yet\): .*Find N2 in the Atomiser test catalogue\.$/);
+test('every catalogue test is merged, so no check carries the not-merged badge', () => {
+  for (const id of ['identity.stable', 'event.prop.cuid', 'event.cuid', 'api.consent', 'consent.accept', 'setup.found']) {
+    assert.equal(newTestOf(id), null);
+  }
+});
+
+test('the badge tooltip still names the catalogue ID, for the next unmerged test', () => {
+  assert.match(
+    newTestTitle({ ref: 'N99', version: '9.9.9', kind: 'new', what: 'example' }),
+    /^New test N99 \(9\.9\.9, not merged yet\): example\. .*Find N99 in the Atomiser test catalogue\.$/,
+  );
 });

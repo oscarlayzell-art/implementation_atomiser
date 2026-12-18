@@ -97,6 +97,5 @@ test('an Accept that passes and an opt-out that differs: one row, the opt-out le
 });
 
 test('the banner row is marked as an unmerged test change, N11', () => {
-  assert.equal(newTestOf('consent.accept')?.ref, 'N11');
-  assert.equal(newTestOf('consent.accept')?.version, '0.7.55');
+  assert.equal(newTestOf('consent.accept'), null); // merged in 1.0.0: no badge
 });

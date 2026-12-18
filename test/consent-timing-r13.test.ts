@@ -21,7 +21,7 @@ test('a value set late is still a timing finding', () => {
 });
 
 test('the panel marks consent.timing as changed by R13 until merged', () => {
-  assert.equal(newTestOf('consent.timing')?.ref, 'R13');
+  assert.equal(newTestOf('consent.timing'), null); // merged in 1.0.0: no badge
 });
 
 // A page that turns consent false and back by itself: identity.stable owns that finding.

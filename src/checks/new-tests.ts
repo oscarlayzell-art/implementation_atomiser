@@ -13,24 +13,8 @@ export interface NewTest {
   what: string;
 }
 
-const NEW_TESTS: Record<string, NewTest> = {
-  'api.context': { ref: 'N4', version: '0.7.37', kind: 'new', what: 'Choose sends the page’s own context' },
-  'api.consent': { ref: 'N2', version: '0.7.39', kind: 'new', what: 'the API’s consent matches the page’s' },
-  'identity.session-life': { ref: 'N14', version: '0.7.56', kind: 'new', what: '_dyjsession lasts about 30 minutes, whoever writes it' },
-  'identity.stable': { ref: 'N9', version: '0.7.41', kind: 'new', what: '_dyid stays the same all visit; its ticket is a Consent ticket (0.7.46)' },
-  'event.hashedEmail': { ref: 'N10', version: '0.7.41', kind: 'changed', what: 'a hashed email must be SHA-256 and match the test login; new ticket wording (0.7.46)' },
-  'event.cuid': { ref: 'N10', version: '0.7.41', kind: 'changed', what: 'a cuid with cuidType "he" must be SHA-256 and match the test login; new ticket wording (0.7.46)' },
-  'setup.context-first': { ref: 'R1', version: '0.7.37', kind: 'changed', what: 'shows the Context page’s verdict, so the two never disagree' },
-  'event.productId': { ref: 'R3', version: '0.7.37', kind: 'changed', what: 'judges Add to Cart’s SKU against the product page, once; new ticket wording (0.7.46)' },
-  'event.order': { ref: 'R10', version: '0.7.55', kind: 'changed', what: 'one row per Add to Cart (no second row for the tab), and one ticket with Context’s row, with the fix' },
-  'context.order': { ref: 'R10', version: '0.7.55', kind: 'changed', what: 'its ticket is the Events row’s: one ticket for a late Add to Cart' },
-  'event.views': { ref: 'R4', version: '0.7.37', kind: 'changed', what: 'a page-view burst is judged here, once per page load' },
-  'errors.csp': { ref: 'R5', version: '0.7.37', kind: 'changed', what: 'a report-only policy is a note, not a failure' },
-  'errors.failed': { ref: 'R5', version: '0.7.37', kind: 'changed', what: 'a report-only policy’s reports are not failed requests' },
-  'consent.accept': { ref: 'N11', version: '0.7.55', kind: 'changed', what: 'also judges an opt-out in the banner: DY must hear accepted: false on that same page; new ticket wording' },
-  'consent.timing': { ref: 'R13', version: '0.7.54', kind: 'changed', what: 'says “Can’t tell” when there’s no true or false value, and leaves a consent flip to identity.stable' },
-  'event.value': { ref: 'R8', version: '0.7.37', kind: 'changed', what: 'an empty Sync Cart must be worth exactly 0; new ticket wording (0.7.46)' },
-};
+// Empty: every catalogue test so far (N2-N14, R1-R13) merged into main for 1.0.0.
+const NEW_TESTS: Record<string, NewTest> = {};
 
 /** The not-yet-merged test behind a check, by its ID ("event.prop.cuid" and "event.cuid" alike). */
 export function newTestOf(id: string): NewTest | null {

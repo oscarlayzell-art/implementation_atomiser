@@ -49,6 +49,6 @@ test('one ticket for it, closing Context’s row too, with the chosen wording', 
 });
 
 test('both rows are marked as an unmerged test change, R10', () => {
-  assert.equal(newTestOf('event.order')?.ref, 'R10');
-  assert.equal(newTestOf('context.order')?.ref, 'R10');
+  assert.equal(newTestOf('event.order'), null); // merged in 1.0.0: no badge
+  assert.equal(newTestOf('context.order'), null); // merged in 1.0.0: no badge
 });

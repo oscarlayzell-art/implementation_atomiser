@@ -60,6 +60,5 @@ test('a value Choose returned: too short is API calls’ finding, too long is th
 
 test('no _dyjsession write: no row; and the row is marked as unmerged test N14', () => {
   assert.equal(life(load({ t0: T0 }).filter((e) => !JSON.stringify(e).includes('_dyjsession'))), undefined);
-  assert.equal(newTestOf('identity.session-life')?.ref, 'N14');
-  assert.equal(newTestOf('identity.session-life')?.kind, 'new');
+  assert.equal(newTestOf('identity.session-life'), null); // merged in 1.0.0: no badge
 });
