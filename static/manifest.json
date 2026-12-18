@@ -3,8 +3,8 @@
   "name": "Implementation Atomiser",
   "short_name": "Atomiser",
   "version": "0.0.0",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxlPbtgp7178goYcQ3vhvCFLgxDJEE9tBQ5oiwJ3q90SGXVAz8Uk0KW2IsH5nV6vPY0kVWBaPkOGLg/tKcsMf4T6d1LTRMKf1BUO1cFtOmTYHxkYSsHHnFxyibMyfYDqvvcPv18xPSsqwnlJn/K3Ofg2NdmFJP5NKlfvEwZrNViWMGkpI6BbLmZ+hzmcV9QIyqGjcU0OuyyQxf2i07rjG5BptD4ZwrxxmzO255YcIZoXPkLekuVyffIqmASlyJvdis/kRcOCuhJFimuqS24rJpAW5Pql5px/ZKYvZl3x0vaUT7Wxswzy6XFjfNuHVtFBuYTmvM8+gtF2ZzLgxFHF/nwIDAQAB",
-  "description": "Shows how Dynamic Yield runs on a site, in Chrome's side panel. Internal tool for DY TAMs.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoJLzM/TqvCkGSr0JtjSA7z+5ybj5Rqf7jXWoseLHDWe0hX6SMYGm3qs4SORQ5jygYCyK9VNOhmTJmcORS0YfvMkypTOT75MTEx9jNJRW2PNDsMuMGVmC10VvX79LLWy/+aVEvd+vrAV1QMdrlAtehIdIqmI8JdfFLZOoN0/b6jurhdxXPAMZxco8te38FRJ/fjAp9u1zBXfpkZ/mpetOcE+NffxO2+G3hOsxu+gCeUOupyMkfZuOw6FsYDTg6NKb4WT5gQaX8xjKFddNr92pu1erJ1CNG4cf8iJWBq3AmOij2uFWsJzGELenYkYSHBW3zxrtY0meJij5k8KppkV8sQIDAQAB",
+  "description": "Checks a site's Dynamic Yield implementation in Chrome's side panel: scripts, identity, context, events, API calls and go-live QA.",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon-16.png",
