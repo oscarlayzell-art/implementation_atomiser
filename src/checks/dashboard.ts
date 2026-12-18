@@ -8,6 +8,8 @@ import type { Region } from '../shared/dy.ts';
 import { lifeLabel } from '../shared/text.ts';
 import type { EventRow, PropRow } from './events.ts';
 import { apiLoadOf, eventGroupOf, experienceLoadOf, leading, type Reports } from './findings.ts';
+import { dyNoConsent, visitorDyidAt } from './identity.ts';
+import { shopifyAppOn } from './validation-ticket.ts';
 import { htmlHeadOf, isHarLoad, isKnownLoad } from './setup.ts';
 import { ctxData, ctxText, type Ctx } from './signals.ts';
 import type { Check, CheckStatus } from './types.ts';
@@ -36,6 +38,13 @@ export interface BodyRow {
   note: string | null;
   /** The value is an ID that masking hides. */
   secret?: boolean;
+  /** More of its kind on this page that differ, which the note names. */
+  more?: number;
+}
+
+/** How many of a table's values differ: its rows, and the others a row's note names. */
+export function differingIn(bodies: Array<Body | null>): number {
+  return bodies.flatMap((b) => b?.rows ?? []).reduce((n, row) => n + (row.check?.status === 'differs' ? 1 : 0) + (row.more ?? 0), 0);
 }
 
 export interface Body {
@@ -44,7 +53,49 @@ export interface Body {
   rows: BodyRow[];
 }
 
+export type TileId = 'scripts' | 'type' | 'active-consent' | 'visitor';
+
+/** One of Home's four large answers about the implementation (0.7.25). */
+export interface ImplTile {
+  id: TileId;
+  label: string;
+  /** One or two words, in large type. A dash until it's known. */
+  value: string;
+  /** A few words under it. */
+  note: string | null;
+  /** The value as DY holds it, such as enabled true. */
+  raw: { key: string; value: string } | null;
+  /** null: a fact, which carries no mark. */
+  status: CheckStatus | null;
+  page: AnswerPage;
+}
+
+/** The two consent answers read together: is DY tracking this visitor? */
+export interface Verdict {
+  text: string;
+  sub: string | null;
+  status: CheckStatus;
+  page: AnswerPage;
+}
+
+export type LineId = 'context' | 'tracking' | 'campaigns' | 'identity' | 'errors';
+
+/** One line about the page in view. The note shows only when there is something to say. */
+export interface PageLine {
+  id: LineId;
+  topic: string;
+  value: string;
+  note: string | null;
+  status: CheckStatus;
+  page: AnswerPage;
+}
+
 export interface DashboardReport {
+  /** The implementation, in four answers, and whether DY is tracking the visitor. */
+  tiles: ImplTile[];
+  verdict: Verdict | null;
+  /** This page, a line each. */
+  lines: PageLine[];
   url: string | null;
   sectionId: string | null;
   region: Region | null;
@@ -88,6 +139,47 @@ function differsText(checks: Check[]): string | null {
   // A one-word detail, such as Secure's "No", reads best with its label.
   const terse = first.detail.trim().split(/\s+/).length <= 2;
   return `Differs: ${short(terse ? `${first.label}: ${first.detail}` : `${first.label}. ${first.detail}`, 110)}`;
+}
+
+/**
+ * A few words on the first check that differs, High first. A check's label names what DY expects in
+ * a few words, so the note says which one differs and the page the line opens says how: its detail
+ * is evidence, often a long sentence. A one or two word detail ("No") joins its label, and a label
+ * too long for the line gives way to the start of the detail.
+ */
+function noteOf(checks: Check[], max = 64): string | null {
+  const first = leading(checks)[0];
+  if (!first) return null;
+  const detail = first.detail.trim();
+  if (detail.split(/\s+/).length <= 2) return short(`${first.label}: ${detail}`, max);
+  return first.label.length <= 44 ? `Differs: ${first.label}` : short(detail, max);
+}
+
+/** A setup check that differs, in the two or three words a tile has room for. */
+const SETUP_NOTE: Record<string, string> = {
+  'setup.found': 'A script is missing',
+  'setup.loaded': 'A script failed',
+  'setup.head': 'In the body',
+  'setup.plain': 'async or defer',
+  'setup.own-code': 'Added by a script',
+  'setup.once': 'Added twice',
+  'setup.data-centre': 'Wrong data centre',
+  'setup.preconnect': 'Preconnect missing',
+};
+
+/** "Google Tag Manager (GTM-ABC1234)" as "GTM". */
+const managerWord = (m: string): string => m.replace(/\s*\(.*\)$/, '').replace(/^Google Tag Manager$/, 'GTM').replace(/^the /, '');
+
+/** DY.userActiveConsent as it stands, in a few characters. */
+function rawConsent(value: unknown): { key: string; value: string } {
+  if (value && typeof value === 'object' && typeof (value as { accepted?: unknown }).accepted === 'boolean') return { key: 'accepted', value: String((value as { accepted: boolean }).accepted) };
+  let text: string;
+  try {
+    text = value === undefined ? 'undefined' : JSON.stringify(value) ?? String(value);
+  } catch {
+    text = String(value);
+  }
+  return { key: 'value', value: text.length > 14 ? `${text.slice(0, 13)}…` : text };
 }
 
 function statusOf(checks: Check[], fallback: CheckStatus): CheckStatus {
@@ -165,7 +257,7 @@ function typeBody(r: Reports, ctx: Ctx | null): Body | null {
         const id = add.props.find((p) => p.key === 'productId');
         const othersDiffer = adds.filter((x) => x !== add && x.props.some((p) => p.key === 'productId' && p.status === 'differs')).length;
         const note = adds.length > 1 ? `${plural(adds.length, 'Add to Cart event')} on this page, the first shown${othersDiffer ? `; ${othersDiffer} more ${othersDiffer === 1 ? 'differs' : 'differ'}` : ''}` : null;
-        rows.push({ label: 'Add to Cart', value: id ? `productId ${unquote(id.sent)}` : 'Sent', check: rowCheck(id), note });
+        rows.push({ label: 'Add to Cart', value: id ? `productId ${unquote(id.sent)}` : 'Sent', check: rowCheck(id), note, ...(othersDiffer ? { more: othersDiffer } : {}) });
         const value = propRow(add, 'value', 'Value');
         if (value) rows.push(value);
       } else rows.push({ label: 'Add to Cart', value: 'None on this page yet', check: null, note: 'Add the product to the cart to check its SKU and value' });
@@ -262,7 +354,7 @@ export function dashboardReport(r: Reports): DashboardReport {
 
   // ---- 2. Does DY know this page? ----
   const ctxChecks = [...r.context.timing, ...r.context.format, ...r.context.signals];
-  const okSignal = r.context.signals.find((c) => c.status === 'ok' && (c.id === 'context.sku' || c.id === 'context.cart'));
+  const okSignal = r.context.signals.find((c) => c.status === 'ok' && c.id === 'context.cart');
   const before = r.context.timing.find((c) => c.id === 'context.before');
   const steady = r.context.timing.find((c) => c.id === 'context.steady');
   const knowsSub = differsText(ctxChecks)
@@ -298,7 +390,7 @@ export function dashboardReport(r: Reports): DashboardReport {
   };
   // DY tracks nothing while it holds the visitor as not consented. Say so, and why, rather than
   // waiting for events that can't come: the visitor accepted the banner and DY was never told.
-  const accepted = r.identity.consent.checks.find((c) => c.id === 'consent.accept' && c.status === 'differs');
+  const accepted = r.identity.consent.accept?.status === 'differs';
   const noConsent = !uia && !dpx.length && (group?.checks ?? []).some((c) => c.id === 'event.views' && c.status === 'na' && c.detail.includes('noConsent=true'));
   if (noConsent && accepted) {
     Object.assign(tracking, { answer: 'No: DY wasn’t told of the consent', sub: 'The visitor accepted the cookie banner, but DY still started with noConsent=true', status: 'differs', page: 'identity' });
@@ -399,7 +491,126 @@ export function dashboardReport(r: Reports): DashboardReport {
           : { status: 'differs', title: '_dyid_server differs from _dyid', value: id.dyid.value, sub: 'One visitor has two IDs' };
   }
 
+  // ---- The implementation, in four answers (0.7.25) ----
+  const type = r.api.setup.type;
+  const pureApi = type.name === 'Pure API';
+  const har = !!current && isHarLoad(current);
+  const leadSetup = leading(setupChecks)[0] ?? null;
+  // undefined: not known who added it. null: it was in the page's HTML.
+  const known = scripts.filter((s) => s.addedBy !== undefined);
+  const adder = known.length ? known[0].addedBy ?? null : undefined;
+  const how = adder === undefined ? null
+    : shopifyAppOn(r.log) ? 'DY’s Shopify app'
+      : adder === null || adder.inline ? (setup?.position ? 'In the HTML head' : 'In the HTML')
+        : adder.manager ? `Added by ${managerWord(adder.manager)}` : 'Added by a script';
+  const addedByCode = setupChecks.some((c) => c.id === 'setup.own-code' && c.status === 'differs');
+  const scriptsTile: ImplTile = {
+    id: 'scripts',
+    label: 'DY scripts',
+    value: !setup || setup.installed === 'unknown' ? '–' : setup.installed === 'yes' ? 'Loaded' : setup.installed === 'partly' ? 'Partly' : 'None',
+    note: !setup || setup.installed === 'unknown' ? null
+      : setup.installed === 'no' ? (pureApi ? 'Expected for Pure API' : 'No DY script here')
+        // Added by a tag manager or a script: that says how, and is why they run async too.
+        : addedByCode && how?.startsWith('Added by') ? how
+          : leadSetup ? SETUP_NOTE[leadSetup.id] ?? short(leadSetup.label, 40)
+            : how,
+    raw: null,
+    // No script on a Pure API site is the setup, not a fault.
+    status: setup?.installed === 'no' && pureApi ? 'na' : installed.status,
+    page: 'setup',
+  };
+  const typeTile: ImplTile = { id: 'type', label: 'Type', value: type.name ?? '–', note: type.detail, raw: null, status: null, page: 'api' };
+
+  // Consent: the section's setting, the visitor's value, and what DY did with the two.
+  const started = current ? dyNoConsent(current) : null;
+  // DY sent nothing on this load because it started without the visitor's consent.
+  const quiet = noConsent || (started === true && !uia && !dpx.length);
+  const visitor = visitorDyidAt(r.log, Infinity);
+  const consent = id.consent;
+  const sent = [...r.api.loads.flatMap((l) => l.calls)].sort((a, b) => a.t - b.t).map((c) => c.ids.consent).filter((x): x is boolean => x !== null).at(-1) ?? null;
+  const consentDiffers = consent.checks.some((c) => c.status === 'differs');
+  const accTile: ImplTile = {
+    id: 'active-consent',
+    label: 'Active Consent',
+    value: visitor.activeConsent === null ? (setup && setup.installed !== 'unknown' ? 'Not known' : '–') : visitor.activeConsent ? 'On' : 'Off',
+    note: visitor.activeConsent !== null ? null : har ? 'Not in a HAR' : setup?.installed === 'no' ? 'Read from DY’s script' : null,
+    raw: visitor.activeConsent === null ? null : { key: 'enabled', value: String(visitor.activeConsent) },
+    status: null,
+    page: 'identity',
+  };
+  const fromApi = !consent.used && sent !== null;
+  const visitorTile: ImplTile = {
+    id: 'visitor',
+    label: 'Visitor consent',
+    value: accepted ? 'Not told'
+      : visitor.accepted === true || (fromApi && sent) ? 'Accepted'
+        : visitor.accepted === false || (fromApi && !sent) ? 'Declined'
+          : consent.used ? 'Not set'
+            : !setup || setup.installed === 'unknown' ? '–' : har ? 'Not known' : 'Not set',
+    // What differs shows under DY's own value; a banner accepted in vain is the line below's to say.
+    note: consentDiffers && !accepted ? noteOf(consent.checks, 48) : fromApi ? 'Sent in Choose' : !consent.used && har ? 'Not in a HAR' : null,
+    raw: consent.used ? rawConsent(consent.value) : fromApi ? { key: 'accepted', value: String(sent) } : null,
+    status: consentDiffers ? 'differs' : visitor.accepted !== null || fromApi ? 'ok' : 'unknown',
+    page: 'identity',
+  };
+  const verdict: Verdict | null = started === true
+    ? accepted
+      ? { text: 'DY is not tracking this visitor', sub: 'Banner accepted. DY was never told.', status: 'differs', page: 'identity' }
+      : { text: 'DY is not tracking this visitor', sub: visitor.accepted === false ? 'The visitor declined' : 'No consent yet', status: 'na', page: 'identity' }
+    : uia > 0 || started === false
+      ? visitor.activeConsent === false
+        ? { text: 'DY is tracking this visitor', sub: 'Active Consent is off: every visitor is tracked', status: 'ok', page: 'events' }
+        // Tracked on this load while the visitor's value now reads false: said, with no verdict (an
+        // opt-out made after the page view looks the same, and Identity checks what follows it).
+        : visitor.accepted === false
+          ? { text: 'DY is tracking this visitor', sub: 'Visitor consent reads false', status: 'unknown', page: 'identity' }
+          : { text: 'DY is tracking this visitor', sub: null, status: 'ok', page: 'events' }
+      : fromApi
+        ? { text: sent ? 'Choose says this visitor consented' : 'Choose says this visitor declined', sub: null, status: sent ? 'ok' : 'na', page: 'api' }
+        : null;
+
+  // ---- This page, a line each ----
+  const noteIf = (a: Answer, checks: Check[]): string | null => (a.status === 'differs' ? noteOf(checks) : null);
+  const errorBits = [
+    hereErrors.length ? plural(hereErrors.length, 'DY error') : null,
+    hereFailed.length ? `${hereFailed.length} failed` : null,
+    csp && !hereFailed.some((f) => f.how === 'csp') ? 'CSP blocks DY' : null,
+  ].filter(Boolean);
+  const lines: PageLine[] = [
+    { id: 'context', topic: 'Context', value: ctx ? ctxAnswer(ctx).replace(/\s*·\s*$/, '') : 'No context', note: noteIf(knows, ctxChecks), status: knows.status, page: 'context' },
+    {
+      id: 'tracking',
+      topic: 'Tracking',
+      value: `${uia === 1 ? 'Page view' : uia ? `${uia} page views` : 'No page view'}${dpx.length ? ` + ${plural(dpx.length, 'event')}` : ''}`,
+      note: quiet ? (accepted ? 'DY wasn’t told of the consent' : 'Not until the visitor consents') : noteIf(tracking, trackingChecks),
+      status: quiet ? (accepted ? 'differs' : 'na') : tracking.status,
+      page: tracking.page,
+    },
+    { id: 'campaigns', topic: 'Campaigns', value: allNo ? 'All NO_DECISION' : served ? `${served} served` : 'None served', note: noteIf(personalising, apiChecks), status: personalising.status, page: personalising.page },
+    identity
+      ? {
+          id: 'identity',
+          topic: 'Identity',
+          value: !id.dyidServer ? 'No _dyid_server' : !id.dyid ? 'Only _dyid_server' : id.match ? 'IDs match' : 'IDs differ',
+          note: identity.status === 'differs' ? (id.dyidServer && id.dyid && id.match ? noteOf(id.checks) : identity.sub) : null,
+          status: identity.status,
+          page: 'identity',
+        }
+      : { id: 'identity', topic: 'Identity', value: 'No DY cookies', note: null, status: started === true ? 'na' : 'unknown', page: 'identity' },
+    {
+      id: 'errors',
+      topic: 'Errors',
+      value: !current ? 'Not known yet' : errorBits.length ? errorBits.join(', ') : noConsole ? 'No failed requests' : 'Nothing broken',
+      note: broken.status === 'differs' ? short(broken.sub, 64) : null,
+      status: broken.status,
+      page: 'errors',
+    },
+  ];
+
   return {
+    tiles: [scriptsTile, typeTile, accTile, visitorTile],
+    verdict,
+    lines,
     url: current?.page?.url ?? null,
     sectionId: setup?.sectionId ?? null,
     region: setup?.region ?? null,

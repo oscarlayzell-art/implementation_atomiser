@@ -17,9 +17,9 @@ export function IdentityPage(props: { log: LogEntry[]; report?: IdentityReport; 
       <PageHeader
         title="Identity"
         where={r.site ? `${r.site} · ${r.loads} page load${r.loads === 1 ? '' : 's'} ${r.har ? 'in this HAR' : 'watched'}` : null}
-        aside={<MaskButton on={masked} onToggle={props.onMask} withText />}
+        action={<MaskButton on={masked} onToggle={props.onMask} withText />}
       >
-        How DY recognises this visitor, and whether the site's server keeps that ID alive.
+        How DY recognises this visitor, and whether the server keeps that ID.
       </PageHeader>
 
       {r.cookiesUnread && <p class="api-warn ids-unread">{COOKIES_UNREAD}</p>}

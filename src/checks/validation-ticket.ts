@@ -64,6 +64,11 @@ function byOf(n: NoteEntry): string[] {
   return Array.isArray(by) ? by.map(String) : typeof by === 'string' ? [by] : [];
 }
 
+/** DY's Shopify app runs on the pages: its theme extension shows in the stack of something it did. */
+export function shopifyAppOn(log: LogEntry[]): boolean {
+  return log.some((e) => e.k === 'note' && byOf(e).some((b) => SHOPIFY_APP.test(b)));
+}
+
 const list = (items: string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
 function pathOf(url: string): string {
@@ -134,7 +139,6 @@ export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick
   const login = step('login');
   const loginPage = login?.page ? pathOf(login.page.url) : null;
   const triedLogin = !!login && (login.status === 'ok' || login.status === 'differs' || login.status === 'missed');
-  // The saved test login goes in only as the ticket is copied (validationTicketText's login), never into a saved run.
   add('Username/Password', triedLogin ? `Login needed: yes${loginPage ? ` (login form at ${loginPage})` : ''}` : 'If the site requires a login', 'you');
 
   if (host) {
@@ -144,7 +148,7 @@ export function validationTicket(log: LogEntry[], o: { version: string; qa: Pick
 
   // DY's Shopify app: its theme extension (cdn.shopify.com/extensions/…/dynamic-yield-…) writes DY's
   // cookies and sets the consent, and it leaves its settings as _dy_minicart_* globals.
-  const shopifyApp = notes.some((n) => byOf(n).some((b) => SHOPIFY_APP.test(b)));
+  const shopifyApp = shopifyAppOn(log);
   const shopifySettings = objects.some((x) => Array.isArray(x.globals) && x.globals.some((g) => SHOPIFY_GLOBALS.includes(String(g))));
   const own = withScripts.filter((s) => s.report.checks.some((c) => c.id === 'setup.own-code' && c.status === 'differs'));
   const adder = own.flatMap((s) => s.report.scripts).map((s) => s.copies.find((c) => c && !c.inline)).find((a) => a) ?? null;
@@ -262,8 +266,6 @@ const MARK: Record<TicketSource, (v: string) => string> = {
 
 export interface TicketOptions {
   timeZone?: string;
-  /** The site's saved test login (Re-check's notepad): it goes in this internal ticket only (the TAM's call, 13 Dec). */
-  login?: { user: string; password: string } | null;
 }
 
 /** Each field's line as it is pasted, in the TAM's order and words. */
@@ -271,7 +273,6 @@ export function ticketLines(t: ValidationTicket, o: TicketOptions = {}): Array<{
   const when = (x: number) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: o.timeZone }).format(x);
   const range = t.from !== null && t.to !== null ? ` on ${when(t.from)}${new Date(t.to).toDateString() === new Date(t.from).toDateString() ? ` to ${when(t.to).split(', ').at(-1)}` : ` to ${when(t.to)}`}` : '';
   return t.fields.map((f) => {
-    if (f.name === 'Username/Password' && o.login?.user && o.login.password) return { name: f.name, text: `${o.login.user} / ${o.login.password}` };
     if (f.name === 'Other Notes') return { name: f.name, text: `Go-live QA with ${t.tool}${range}: ${f.value}. [Add yourself] anything else QA should know` };
     return { name: f.name, text: MARK[f.source](f.value) };
   });

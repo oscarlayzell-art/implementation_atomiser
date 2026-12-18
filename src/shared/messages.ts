@@ -57,9 +57,6 @@ export type ToBridge =
   | { type: 'rc-act'; target: Target; asVisitor?: boolean }
   /** QA replay: accept the cookie banner of a consent tool this build knows. */
   | { type: 'rc-consent' }
-  /** QA replay: fill the site's test login and send the form (noted as the visitor's sign-in when asVisitor). */
-  /** submit false: fill the fields only, and the TAM sends the form (Go-live QA's Fill the sign-in form). */
-  | { type: 'rc-login'; login: { user: Target | null; password: Target | null; submit: Target | null }; user: string; password: string; submit?: boolean; asVisitor?: boolean }
   /** QA replay: a look at the page: bot checks, payment fields, sold-out wording, sign-in fields, a cookie banner. */
   | { type: 'rc-probe'; consent: Target | null };
 
@@ -95,12 +92,6 @@ export interface ActResult {
   label?: string;
 }
 
-export interface LoginResult {
-  filled: boolean;
-  submitted: boolean;
-  error?: string;
-}
-
 export interface ProbeResult {
   /** The bot check or CAPTCHA showing, in a few words, or null. */
   captcha: string | null;
@@ -125,7 +116,7 @@ export interface UserClick {
   /** A link to another page: a click that moves on rather than picks something. */
   link?: boolean;
   /** DY decision or slot IDs (fingerprints) of the content clicked, when it holds any. */
-  dy?: { hashes: string[]; decisions: string[]; count: number; where: string };
+  dy?: { hashes: string[]; decisions: string[]; count: number; where: string; slot?: { id: string; sku: string | null } };
   /** A QA replay's scripted click, noted for the visitor it stands in for (from 0.7.8). */
   replayed?: boolean;
 }

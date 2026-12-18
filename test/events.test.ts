@@ -65,7 +65,7 @@ test('Add to Cart: the whole cart as value, numbers as text, a missing quantity 
   assert.equal(missing.status, 'differs');
 
   const variant = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, productId: 'SKU-1-RED', cart: [{ productId: 'SKU-1-RED', quantity: 2, itemPrice: 10 }] }]])), 'Add to Cart');
-  assert.equal(prop(variant, 'productId')?.check, 'The context says SKU-1');
+  assert.equal(prop(variant, 'productId')?.check, 'The context says "SKU-1"');
   assert.equal(prop(variant, 'productId')?.fix, 'Check both SKUs in the feed. Picking another variant before adding explains a difference');
 
   const numberId = row(eventsReport(productLoad([[5000, 'Add to Cart', { ...ADD, productId: 1 }]])), 'Add to Cart');
@@ -122,7 +122,7 @@ test('Purchase: an order number, sent once, with SKUs this visit added', () => {
   assert.equal(stranger.checks.find((c) => c.id === 'event.skus')?.detail, 'SKU-OLD is in the cart, but no Add to Cart in this visit sent it, and no earlier cart listed it.');
 });
 
-test('Sync Cart: the whole cart as value, SKUs from this visit, and on every page load once the site uses it', () => {
+test('Sync Cart: optional, so only its values are judged', () => {
   const cart = [{ productId: 'SKU-1', quantity: 2, itemPrice: 10 }, { productId: 'SKU-OLD', quantity: 1, itemPrice: 5 }];
   const sync = { dyType: 'sync-cart-v1', value: 25, cart };
   const log = [
@@ -133,20 +133,42 @@ test('Sync Cart: the whole cart as value, SKUs from this visit, and on every pag
   const s = row(r, 'Sync Cart');
   assert.equal(prop(s, 'value')?.status, 'ok');
   assert.equal(s.checks.find((c) => c.id === 'event.skus')?.status, 'unknown', 'Sync Cart fired before this visit added anything');
+  // Some sites send it after each cart change, some never (Oscar, 14 Dec 2026): a note, never a fault.
   const tab = r.checks.find((c) => c.id === 'event.sync');
-  assert.equal(tab?.status, 'differs');
-  assert.equal(tab?.detail, 'Sent on 1 of 2 page loads. Missing on /.');
-  assert.equal(tab?.fix, 'Fire sync-cart-v1 on every page load');
-  assert.equal(r.groups[0].checks.find((c) => c.id === 'event.sync')?.status, 'differs', 'the home page load is marked');
+  assert.equal(tab?.status, 'na');
+  assert.equal(tab?.label, 'Sync Cart (optional)');
+  assert.equal(tab?.detail, 'Sent 1 time, on 1 of 2 page loads. Not every site needs it, and some send it after each cart change instead; its values are checked on each event.');
+  assert.equal(r.groups[0].checks.find((c) => c.id === 'event.sync'), undefined, 'a page load without it is not marked');
+  assert.equal(eventsReport(productLoad([[5000, 'Add to Cart', ADD]])).checks.find((c) => c.id === 'event.sync')?.status, 'na');
+
+  // A Sync Cart after an Add to Cart should list the SKU just added.
+  const after = (items: typeof cart) => row(eventsReport(productLoad([[5000, 'Add to Cart', ADD], [7000, 'Sync Cart', { ...sync, value: 25, cart: items }]])), 'Sync Cart')
+    .checks.find((c) => c.id === 'event.synced');
+  assert.equal(after(cart)?.status, 'ok');
+  assert.equal(after(cart)?.detail, 'The SKU added since the last cart is in it.');
+  const lost = after([{ productId: 'SKU-7', quantity: 2, itemPrice: 10 }, { productId: 'SKU-OLD', quantity: 1, itemPrice: 5 }]);
+  assert.equal(lost?.status, 'differs');
+  assert.match(lost!.detail, /^SKU-1 was added at \d\d:\d\d:\d\d, but isn’t in this cart\.$/);
+  assert.equal(lost?.fix, 'Send the same SKU in Add to Cart and in the cart: the product feed’s SKU in both');
 
   const wrong = row(eventsReport(productLoad([[150, 'Sync Cart', { ...sync, value: 20 }]])), 'Sync Cart');
   assert.equal(prop(wrong, 'value')?.check, 'The items add up to 25');
   assert.equal(wrong.fix, "Send the whole cart's value: price times quantity of every item");
 });
 
+test('an empty Sync Cart is worth exactly 0: the cent of rounding allowed on items is not allowed there (0.7.37)', () => {
+  const empty = (value: number) => row(eventsReport(productLoad([[150, 'Sync Cart', { dyType: 'sync-cart-v1', value, cart: [] }]])), 'Sync Cart');
+  assert.deepEqual([prop(empty(0.01), 'value')?.status, prop(empty(0.01), 'value')?.check], ['differs', 'The cart is empty, so its value is 0']);
+  assert.equal(empty(0.01).fix, "Send the whole cart's value: price times quantity of every item");
+  assert.equal(prop(empty(0), 'value')?.status, 'ok');
+  // With items, a cent of rounding still passes.
+  const one = row(eventsReport(productLoad([[150, 'Sync Cart', { dyType: 'sync-cart-v1', value: 10.01, cart: [{ productId: 'SKU-1', quantity: 1, itemPrice: 10 }] }]])), 'Sync Cart');
+  assert.equal(prop(one, 'value')?.status, 'ok');
+});
+
 test('Login, Signup, Newsletter and Identify need a CUID, with one CUID type', () => {
   const r = eventsReport(productLoad([
-    [1000, 'Login', { dyType: 'login-v1', cuid: 'abc123', cuidType: 'he' }],
+    [1000, 'Login', { dyType: 'login-v1', cuid: 'ab'.repeat(32), cuidType: 'he' }],
     [2000, 'Newsletter', { dyType: 'newsletter-subscription-v1', cuid: 'abc123', cuidType: 'customer_id' }],
     [3000, 'Signup', { dyType: 'signup-v1' }],
     [4000, 'Identify', { dyType: 'identify-v1', cuid: 'a/b' }],
@@ -231,11 +253,28 @@ test('page views: one per page load and context, none missing', () => {
   assert.equal(replaced.groups.length, 1);
 });
 
-test('mixed currencies across revenue events differ', () => {
-  const r = eventsReport(productLoad([[5000, 'Add to Cart', ADD], [9000, 'Add to Cart', { ...ADD, currency: undefined, quantity: 1, value: 10 }]]));
-  const cur = r.checks.find((c) => c.id === 'event.currency');
-  assert.equal(cur?.status, 'differs');
-  assert.equal(cur?.detail, 'GBP on 1 of 2 revenue events; the others send no currency.');
+test('several currencies and a missing currency are notes, not faults', () => {
+  const cur = (adds: Array<Record<string, unknown>>) =>
+    eventsReport(productLoad(adds.map((p, i) => [5000 + i * 2000, 'Add to Cart', { ...ADD, ...p }] as [number, string, Record<string, unknown>]))).checks.find((c) => c.id === 'event.currency');
+
+  // A section takes several currencies: each event's currency says which (Oscar, 14 Dec 2026).
+  const mixed = cur([{}, { currency: 'EUR' }, {}]);
+  assert.equal(mixed?.status, 'ok');
+  assert.equal(mixed?.label, 'Currency on revenue events');
+  assert.equal(mixed?.detail, 'GBP on 2 and EUR on 1 of 3 revenue events. A section takes several currencies: each event’s currency says which. The basket changed currency 2 times (GBP → EUR → GBP).');
+  assert.equal(mixed?.fix, undefined);
+
+  const one = cur([{}, {}]);
+  assert.equal(one?.status, 'ok');
+  assert.equal(one?.detail, 'GBP on all 2 revenue events.');
+
+  // Without a currency DY uses the section's primary one, which the log doesn't show: info only.
+  const some = cur([{}, { currency: undefined }]);
+  assert.equal(some?.status, 'na');
+  assert.equal(some?.detail, 'GBP on 1 of 2 revenue events. 1 other sends no currency, so DY counts it in the section’s primary currency, which this tool can’t see.');
+  const noneSent = cur([{ currency: undefined }]);
+  assert.equal(noneSent?.status, 'na');
+  assert.equal(noneSent?.detail, 'No currency sent, so DY counts the revenue event in the section’s primary currency, which this tool can’t see.');
 });
 
 test('rows are newest first, in page loads newest first', () => {
@@ -255,7 +294,8 @@ test('an Add to Cart counts only if DY gets it before the next page context', ()
   const ok = row(inTime, 'Add to Cart').checks.find((c) => c.id === 'event.order')!;
   assert.equal(ok.status, 'ok');
   assert.equal(ok.detail, 'DY got it while PRODUCT · SKU-1 was the latest page context, 43 ms before the next page view (CART · 2 SKUs).');
-  assert.equal(inTime.checks.find((c) => c.id === 'event.order')?.detail, 'The Add to Cart reached DY before the next page context, the closest 43 ms before it.');
+  // One row per Add to Cart: no second row for the tab saying it again (R10, 0.7.55).
+  assert.equal(inTime.checks.find((c) => c.id === 'event.order'), undefined);
 
   // Sent as the shopper left, after the next page's page view: DY credits the next page.
   const next = load({ t0: T0 + 5000, url: `${SITE}/c/men`, contextValue: { type: 'CATEGORY', data: ['Men'] } })
@@ -267,7 +307,7 @@ test('an Add to Cart counts only if DY gets it before the next page context', ()
   const order = lateRow.checks.find((c) => c.id === 'event.order')!;
   assert.equal(order.detail, "DY got the next page's context, CATEGORY · Men, 100 ms before this Add to Cart, so DY credits it to that page's campaigns.");
   assert.equal(order.fix, 'Send the event on the page where it happened, before the page sets its next context');
-  assert.equal(late.checks.find((c) => c.id === 'event.order')?.detail, "The Add to Cart reached DY after the next page context, so DY credits it to that context's campaigns.");
+  assert.equal(late.checks.find((c) => c.id === 'event.order'), undefined);
 });
 
 test('an Add to Cart after picking a variant belongs to that variant’s context; a switch after the click doesn’t', () => {
@@ -291,7 +331,7 @@ test('an Add to Cart of no items differs', () => {
   assert.equal(add.fix, 'Send how many items were added or removed: 1 or more');
 });
 
-test('page views in a burst differ, each after the first, and the page load says how many', () => {
+test('page views in a burst: the page load says how many, once', () => {
   const url = `${SITE}/`;
   const log = load({ contextValue: { type: 'HOMEPAGE' }, url, extra: [
     (t0) => note(t0 + 1200, 'context', { value: { type: 'OTHER' }, by: [`${SITE}/app.js:1:500`] }, url),
@@ -304,9 +344,9 @@ test('page views in a burst differ, each after the first, and the page load says
   assert.equal(views.status, 'differs');
   assert.equal(views.detail, '3 page views within 750 ms at +1.00 s, with no click between them: HOMEPAGE, OTHER and HOMEPAGE. DY counts each one.');
   assert.match(views.fix!, /^Set the context once per page or route/);
-  // Newest first: the last two are the burst's extras.
-  assert.deepEqual(g.rows.map((r) => [r.summary, r.status]), [['HOMEPAGE', 'differs'], ['OTHER', 'differs'], ['HOMEPAGE', 'ok']]);
-  assert.equal(g.rows[1].checks.find((c) => c.id === 'event.burst')?.detail, 'Sent 250 ms after the page view before it (HOMEPAGE), with no click between: one of 3 page views in 750 ms. DY counts each one.');
+  // Judged once, for the load: the rows carry no second verdict ("One page view at a time" went in 0.7.37).
+  assert.ok(g.rows.every((r) => !r.checks.some((c) => c.id === 'event.burst')));
+  assert.deepEqual(g.rows.map((r) => r.status), ['ok', 'ok', 'ok']);
 });
 
 test('a page view the visitor clicked for is no burst', () => {
@@ -333,7 +373,7 @@ test('a page that loads itself again right after its page view counts twice, unl
   assert.equal(views.status, 'differs');
   assert.equal(views.detail, 'This page load began 600 ms after the page before sent its page view, with no click between: the page loaded itself again, and DY counted a page view on each.');
   assert.match(views.fix!, /^Find what loads the page again/);
-  assert.equal(again.groups[0].rows[0].status, 'differs');
+  assert.equal(again.groups[0].rows[0].status, 'ok', 'the load says it, not the row too');
   assert.equal(again.groups[1].checks.find((c) => c.id === 'event.views')?.status, 'ok');
   // A click on a link at +700 ms: the visitor moved on.
   const click = (t0: number) => note(t0 + 700, 'user-click', { selector: 'a', tag: 'a', text: 'Home' }, url);
@@ -363,4 +403,27 @@ test('hiding custom events keeps DY events, page views and custom problems under
   assert.ok(shows(twin, 'differs', false), 'still under Differs');
   assert.ok(shows(twin, 'all', true));
   assert.ok(all.filter((x) => !isCustom(x)).every((x) => shows(x, 'all', false)));
+});
+
+test('a hashed email is a SHA-256: hashedEmail, or cuid with cuidType "he", and it matches the test login’s email (0.7.41)', async () => {
+  const { createHash } = await import('node:crypto');
+  const sha = (x: string) => createHash('sha256').update(x).digest('hex');
+  const HE = sha('qa@example.com');
+  const login = (props: Record<string, unknown>, extra: LogEntry[] = []) => row(eventsReport([...productLoad([[3000, 'Login', { dyType: 'login-v1', ...props }]]), ...extra]), 'Login');
+
+  // cuidType "he": the cuid must be a hash too, not any text.
+  assert.equal(prop(login({ cuid: HE, cuidType: 'he' }), 'cuid')?.check, 'A SHA-256 hash (64 hex characters)');
+  const plain = login({ cuid: 'qa@example.com', cuidType: 'he' });
+  assert.deepEqual([prop(plain, 'cuid')?.status, prop(plain, 'cuid')?.check], ['differs', 'A plain email, not hashed']);
+  assert.equal(prop(login({ cuid: 'abc123', cuidType: 'customer_id' }), 'cuid')?.status, 'ok', 'other CUID types stay any text');
+
+  // Go-live QA signed in with the test login: the bridge noted its email's SHA-256 only.
+  const signedIn = (t: number, hash: string) => note(T0 + t, 'test-login', { emailHash: hash }, `${SITE}/login`);
+  const same = login({ hashedEmail: HE }, [signedIn(2000, HE)]);
+  assert.deepEqual([prop(same, 'hashedEmail')?.status, prop(same, 'hashedEmail')?.check], ['ok', "The test login's email, hashed"]);
+  const other = login({ cuid: sha('QA@example.com'), cuidType: 'he' }, [signedIn(2000, HE)]);
+  assert.equal(prop(other, 'cuid')?.status, 'differs');
+  assert.match(prop(other, 'cuid')?.check ?? '', /^Not the SHA-256 of the test login's email \(lowercased\)/);
+  // A sign-in after the event says nothing about it.
+  assert.equal(prop(login({ hashedEmail: sha('x@example.com') }, [signedIn(9000, HE)]), 'hashedEmail')?.check, 'A SHA-256 hash (64 hex characters)');
 });

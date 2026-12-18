@@ -14,6 +14,8 @@ import { FINDING_PAGES, findingsOf, reportsOf, unseenByPage, type FindingPage } 
 import type { NoteContext } from '../checks/notes.ts';
 import { qaReport, type QaStepId } from '../checks/qa.ts';
 import { compareRuns, coverageOf, previousRun, qaRunsKey, reviewOf, triageKey, type QaRun, type Triage } from '../checks/qa-runs.ts';
+import { agoText, countsOf } from '../checks/accounts.ts';
+import { contextSummary } from '../checks/context-summary.ts';
 import { validationTicket, type ValidationTicket } from '../checks/validation-ticket.ts';
 import { adminUrl } from '../shared/dy.ts';
 import { MAX_FILE_BYTES, openFile } from '../shared/har.ts';
@@ -31,7 +33,7 @@ import { ErrorsPage } from './errors-page.tsx';
 import { EventsPage } from './events-page.tsx';
 import { ExperiencesPage } from './experiences-page.tsx';
 import { IdentityPage } from './identity-page.tsx';
-import { Atomise, FileContext, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
+import { Atomise, BackContext, FileContext, useCondensedFrame, usePageScroll, FileIcon, LiveContext, LoadGateContext, MaskButton, MaskContext, NoteBase, OpenIcon, PageHeader, RailIcon, ShareContext, useFixBack, useMask, useRemembered, useStored, Waiting, type LoadGate, type OpenedFile, type PageId } from './parts.tsx';
 import { QaPage } from './qa-page.tsx';
 import { deleteRun, savePendingRuns, saveRun, setTriage } from './qa-store.ts';
 import { PANEL_LOGO } from './atomise.ts';
@@ -42,10 +44,16 @@ import { clearPageStorage, clearSite, siteOrigins, storeOfTab } from './reset.ts
 import { checksOf, readPack } from '../checks/report-pack.ts';
 import { isZip, unzip } from '../shared/zip.ts';
 import { changedChecks, mainClass, nowStatus, pageLabelOf, ReportBanner, ReportLayer, useReportedMark, useReportFlow, WrongIcon, type ReportContext } from './report.tsx';
+import { CLICK_WINDOW_MS } from '../checks/api.ts';
+import { recordLoadTime } from './load-times-data.ts';
 import { SetupPage } from './setup-page.tsx';
 import { keepTabs, READY_WAIT_MS, shownTab } from './tabs.ts';
 import { EarlierVisits, openVisit, visitLine } from './visits-block.tsx';
 import { SavedData } from './saved-data.tsx';
+import { AccountsPage, useSiteAccount, type OpenIntent, type OpenSite } from './accounts-page.tsx';
+import { NewSiteLine } from './accounts-ask.tsx';
+import { UsagePage } from './usage-page.tsx';
+import { useUsageClicks, useUsageTrail } from './usage-trail.ts';
 import { isNoise, keyField, oneLine, pageFacts, summarize } from './summary.ts';
 import {
   CLICK_WAIT_MS,
@@ -631,6 +639,7 @@ function PageSection(props: {
 // ---- The panel -------------------------------------------------------------------------------
 
 const PAGES: Array<{ id: PageId; label: string }> = [
+  { id: 'accounts', label: 'Accounts' },
   { id: 'home', label: 'Home' },
   { id: 'qa', label: 'QA' },
   { id: 'setup', label: 'Setup' },
@@ -761,8 +770,11 @@ function Rail(props: {
   /** Spot something wrong (0.8): pressed while a report is being made. */
   reporting: boolean;
   onReport: () => void;
+  /** My accounts at the top: not while a file is open (it reads the file, not this browser). */
+  accounts?: boolean;
 }) {
   const { page, unseen, qa, file } = props;
+  const pages = props.accounts === false ? PAGES.filter((p) => p.id !== 'accounts') : PAGES;
   const watching = `Watching ${props.site ?? 'this tab'}`;
   return (
     <nav class="dsi-rail rail" aria-label="Atomiser pages">
@@ -777,10 +789,10 @@ function Rail(props: {
             <span class="live-dot" role="img" aria-label={watching} title={watching} />
           )}
         </div>
-        {PAGES.map((p) => {
+        {pages.map((p) => {
           const n = isFindingPage(p.id) ? unseen[p.id] : 0;
           const qaMark = p.id === 'qa' && qa ? `${qa.done}/${qa.total}` : null;
-          return (
+          return [
             <button
               type="button"
               key={p.id}
@@ -794,8 +806,9 @@ function Rail(props: {
                 {n > 0 && <span class="rail-dot" aria-hidden="true" />}
               </span>
               {qaMark ? <span class="rail-qa dsi-mono">{qaMark}</span> : p.label}
-            </button>
-          );
+            </button>,
+            p.id === 'accounts' && <span key="accounts-rule" class="rail-rule" aria-hidden="true" />,
+          ];
         })}
         <span class="rail-rule" aria-hidden="true" />
         <button type="button" class="dsi-rail-item" aria-current={page === 'log' ? 'page' : undefined} onClick={() => props.onPage('log')}>
@@ -803,6 +816,12 @@ function Rail(props: {
             <RailIcon id="log" />
           </span>
           Log
+        </button>
+        <button type="button" class="dsi-rail-item rail-usage" aria-current={page === 'usage' ? 'page' : undefined} onClick={() => props.onPage('usage')} title="How the panel is used on this computer">
+          <span class="rail-icon">
+            <RailIcon id="usage" />
+          </span>
+          Usage
         </button>
         <button
           type="button"
@@ -1101,7 +1120,7 @@ function useFileDrop(onFiles: (files: File[]) => void): boolean {
 /** A report pack opens on the page it was made on; any other file on Home. */
 function openingPage(file: OpenedFile): PageId {
   const p = file.report?.where.panelPage as PageId | undefined;
-  return p && (PAGES.some((x) => x.id === p) || p === 'log') ? p : 'home';
+  return p && p !== 'accounts' && (PAGES.some((x) => x.id === p) || p === 'log' || p === 'usage') ? p : 'home';
 }
 
 /** Every page, read from an opened HAR or saved log instead of the tab, under a banner with Close. */
@@ -1111,6 +1130,8 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   const log = useMemo(() => alignNotes(file.log), [file]);
   // A report pack opens on the page it was made on.
   const [page, setPage] = useState<PageId>(() => openingPage(file));
+  const fixBack = useFixBack(page, setPage);
+  usePageScroll(page, true);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
@@ -1129,6 +1150,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   const secrets = useMemo(() => secretsOf(log), [log]);
   const mask = useMemo(() => masker(masked, secrets), [masked, secrets]);
   const site = file.summary.site;
+  useUsageTrail(page, null, true, { file: true });
   const kindWord = file.summary.kind === 'har' ? 'a HAR' : 'a log';
   const noteBase = useMemo<NoteContext>(
     () => ({
@@ -1144,7 +1166,9 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
   const qaSince = file.report?.qa?.since ?? file.visit?.qa?.since ?? (Number.isFinite(first) ? first : 0);
   // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
   const logMarks = useMemo(readLogMarks, [page]);
-  const qaRun = useMemo(() => qaReport(log, qaSince, skipped, logMarkOf(reports.api, logMarks)), [log, qaSince, skipped, reports, logMarks]);
+  // A file's journey is over: every wait is up, even for a click that was the last thing it logged.
+  const fileEnd = (file.summary.last ?? 0) + 60_000;
+  const qaRun = useMemo(() => qaReport(log, qaSince, skipped, logMarkOf(reports.api, logMarks), fileEnd), [log, qaSince, skipped, reports, logMarks, fileEnd]);
   // Share: the fix list, built on the click, with the account manager's choices for the site. The
   // whole file is the journey, so QA shares the same list.
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
@@ -1244,6 +1268,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         onMask={setMasked}
         reporting={!!flow.stage}
         onReport={() => (flow.stage ? flow.cancel() : void flow.start())}
+        accounts={false}
       />
       <main class={mainClass(flow)}>
         <ReportLayer flow={flow} ctx={reportCtx} page={page} />
@@ -1263,6 +1288,8 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         ) : (
           <FileBanner file={file} onClose={props.onClose} />
         )}
+        <BackContext.Provider value={fixBack.back}>
+        <div class="page-fade" key={page}>
         {page === 'home' && (
           <DashboardPage d={dash} site={site} now={now} masked={masked} onMask={setMasked} onNavigate={setPage} qa={{ done: qaRun.done, total: qaRun.total }} share={share} />
         )}
@@ -1283,6 +1310,11 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             share={qaShare}
             onOpenApi={() => setPage('api')}
             ticket={() => validationTicket(log, { version: VERSION, qa: qaRun, reports })}
+            focusFix={fixBack.focusFix}
+            edits={fixBack.edits}
+            onEdit={fixBack.onEdit}
+            onShow={fixBack.onShow}
+            onValidate={fixBack.onValidate}
           />
         )}
         {page === 'setup' && (current ? <SetupPage group={current} report={reports.setup} /> : empty)}
@@ -1292,6 +1324,7 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
         {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} />}
         {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
         {page === 'errors' && <ErrorsPage r={reports.errors} />}
+        {page === 'usage' && <UsagePage />}
         {page === 'log' && (
           <>
             <PageHeader title="Log" where={`${file.name} · ${NAME} ${VERSION}`}>
@@ -1314,6 +1347,8 @@ function FileView(props: { file: OpenedFile; onClose: () => void; onOpen: () => 
             />
           </>
         )}
+        </div>
+        </BackContext.Provider>
       </main>
     </div>
     </ShareContext.Provider>
@@ -1353,6 +1388,11 @@ interface TabPanelProps {
   notice: ComponentChildren;
   onOpenFile: () => void;
   onOpenVisit: (v: VisitMeta) => void;
+  /** My accounts: opens a site in a new tab, maybe on a saved QA run. */
+  onOpenSite: OpenSite;
+  /** Opened from My accounts: where this tab's panel should land. Cleared once it has. */
+  intent: OpenIntent | null;
+  onIntentDone: (tabId: number) => void;
 }
 
 const NO_LOG: LogEntry[] = [];
@@ -1394,6 +1434,8 @@ function TabPanel(props: TabPanelProps) {
   // The page this tab was on, or the page you were on when you first came to it.
   const [page, setPage] = useState<PageId>(props.initialPage);
   useEffect(() => props.onPage(tab.tabId, page), [page]);
+  const fixBack = useFixBack(page, setPage);
+  usePageScroll(page, shown);
   const [filter, setFilter] = useState<Filter>('events');
   const [openRows, setOpenRows] = useState<Set<string>>(new Set());
   const [pageOpen, setPageOpen] = useState<Map<string, boolean>>(new Map());
@@ -1405,6 +1447,11 @@ function TabPanel(props: TabPanelProps) {
   const state = resetting ? 'watching' : panelState(host, allowed, groups, now);
   const latest = groups.length ? groups[groups.length - 1] : null;
   const dash = useMemo(() => dashboardReport(reports), [reports]);
+  // Each page load's DY ready time, kept per site for Setup's "Median load vs other sites".
+  const timing = live ? reports.setup?.timing ?? null : null;
+  useEffect(() => {
+    if (site && timing && allowed) recordLoadTime(site, reports.setup?.sectionId ?? null, timing);
+  }, [site, timing?.startedAt, timing?.ready, timing?.downloaded, allowed]);
   // The Context page's findings wait until the page load settles, so the dots don't flicker.
   const clockNow = Math.max(now, useWakeAt(reports.context.settleAt));
   const settled = clockNow >= reports.context.settleAt;
@@ -1447,6 +1494,10 @@ function TabPanel(props: TabPanelProps) {
   // Clicks marked found or not in DY's API logs on the API page: read again on each page change.
   const logMarks = useMemo(readLogMarks, [page]);
   const logMark = useMemo(() => logMarkOf(reports.api, logMarks), [reports, logMarks]);
+  // QA's API engagement step waits 10 s after a click for its Engagement call: wake when that's up,
+  // so a quiet page doesn't leave the step waiting until something else is logged.
+  const lastClick = reports.api.clicks.at(-1)?.t ?? 0;
+  const clickWake = useWakeAt(lastClick ? lastClick + CLICK_WINDOW_MS + 50 : 0);
   // A replay of a saved run on this site, going on in a window of its own: QA shows its tab's journey.
   const replay = useReplay(site, live);
   const replaying = !!replay && replay.phase !== 'done';
@@ -1454,8 +1505,9 @@ function TabPanel(props: TabPanelProps) {
   const replayLog = useMemo(() => (replaying ? alignNotes(replayRaw).filter((e) => e.t >= replay!.started) : null), [replaying, replayRaw, replay?.started]);
   const qaRun = useMemo(() => {
     if (replaying && replayLog) return qaReport(replayLog, replay!.started, replay!.skipped, logMark);
-    return qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMark) : null;
-  }, [log, qa, logMark, replaying, replayLog, replay?.started, replay?.skipped]);
+    return qa ? qaReport(log, qa.since, qa.skipped as QaStepId[], logMark, clickWake) : null;
+  }, [log, qa, logMark, replaying, replayLog, replay?.started, replay?.skipped, clickWake]);
+  useUsageTrail(page, site, shown, { qaDone: qaRun ? qaRun.done : null });
   // Runs kept for this site, and the account manager's choices on its fixes (src/checks/qa-runs.ts).
   const qaRuns = useStored<QaRun[]>('local', site ? qaRunsKey(site) : null) ?? NO_RUNS;
   const triage = useStored<Triage>('local', site ? triageKey(site) : null) ?? NO_TRIAGE;
@@ -1466,7 +1518,47 @@ function TabPanel(props: TabPanelProps) {
   }, [site, visitIndex]);
   // With no run going, QA shows a saved one: the newest, or the one picked from the list.
   const [shownRun, setShownRun] = useState<string | null>(null);
+  // Opened from My accounts: Go-live QA, on the run picked, on its Steps or Fixes.
+  const [qaView, setQaView] = useState<{ tab: 'steps' | 'fixes'; n: number } | null>(null);
+  useEffect(() => {
+    const intent = props.intent;
+    if (!intent) return;
+    setPage(intent.page);
+    setShownRun(intent.runId);
+    setQaView({ tab: intent.view, n: Date.now() });
+    props.onIntentDone(tab.tabId);
+  }, [props.intent]);
   const savedRun = qa || replaying ? null : qaRuns.find((r) => r.id === shownRun) ?? qaRuns[0] ?? null;
+  // Home (0.7.25): the account this site is in, the visit by page type, and where Go-live QA stands.
+  const onHome = shown && page === 'home';
+  const siteAccount = useSiteAccount(site, onHome, { section: dash.sectionId, host });
+  // Home shows its frame alone until the account is read, at most 300 ms (0.7.40).
+  const [homeWaited, setHomeWaited] = useState(false);
+  useEffect(() => {
+    setHomeWaited(false);
+    const t = setTimeout(() => setHomeWaited(true), 300);
+    return () => clearTimeout(t);
+  }, [site]);
+  const homeHolding = !!site && !siteAccount && !homeWaited;
+  const [acctOpen, setAcctOpen] = useState<{ id: string; n: number } | null>(null);
+  const homeTypes = useMemo(() => (onHome ? contextSummary(log, settled ? Infinity : -Infinity).tiles : undefined), [onHome, log, settled]);
+  const newestRun = qaRuns[0] ?? null;
+  const homeQa = useMemo(
+    () => ({
+      latest: newestRun ? { id: newestRun.id, when: agoText(newestRun.until, now), counts: countsOf(newestRun, triage) } : null,
+      onOpenFixes: (id: string) => {
+        setShownRun(id);
+        setQaView({ tab: 'fixes' as const, n: Date.now() });
+        setPage('qa');
+      },
+      onStart: () => {
+        setShownRun(null);
+        setQaView({ tab: 'steps' as const, n: Date.now() });
+        setPage('qa');
+      },
+    }),
+    [newestRun, triage, agoText(newestRun?.until ?? 0, now)],
+  );
   const qaLog = useMemo(() => (replaying ? replayLog : qa ? log.filter((e) => e.t >= qa.since) : null), [log, qa, replaying, replayLog]);
   const qaSince = replaying ? replay!.started : qa ? qa.since : savedRun ? savedRun.since : 0;
   const before = useMemo(() => previousRun(qaRuns, qaSince), [qaRuns, qaSince]);
@@ -1752,6 +1844,8 @@ function TabPanel(props: TabPanelProps) {
           {missed && !missed.starting && missed.group.page && (
             <MissedNotice path={pathOf(missed.group.page.url)} shown={current?.page ? pathOf(current.page.url) : null} onReload={() => void reload()} />
           )}
+          <BackContext.Provider value={fixBack.back}>
+          <div class="page-fade" key={page}>
           {page === 'home' && (
             <DashboardPage
               d={dash}
@@ -1762,9 +1856,26 @@ function TabPanel(props: TabPanelProps) {
               onNavigate={setPage}
               qa={qaRun ? { done: qaRun.done, total: qaRun.total } : null}
               share={share}
+              types={homeTypes}
+              qaCard={site ? homeQa : undefined}
+              inAccount={
+                siteAccount?.id && siteAccount.name
+                  ? {
+                      name: siteAccount.name,
+                      sites: siteAccount.sites,
+                      onOpen: () => {
+                        setAcctOpen({ id: siteAccount.id!, n: Date.now() });
+                        setPage('accounts');
+                      },
+                    }
+                  : null
+              }
+              section={siteAccount ? { typed: siteAccount.typed, onSave: siteAccount.saveSection } : undefined}
               visitor={site && <NewVisitor site={site} tabId={tab.tabId} log={log} resetAt={resetAt} busy={replaying || !!resetting} onNewVisitor={() => newVisitor(tabOrigins())} />}
+              account={site && dash.url ? <NewSiteLine url={dash.url} /> : undefined}
+              holding={homeHolding}
             >
-              {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={props.onOpenVisit} />}
+              {site && <EarlierVisits site={site} tabId={tab.tabId} onOpen={props.onOpenVisit} fold />}
               <SavedData />
             </DashboardPage>
           )}
@@ -1787,10 +1898,16 @@ function TabPanel(props: TabPanelProps) {
               share={qaShare}
               onOpenApi={() => setPage('api')}
               ticket={qaTicket}
-              tabId={qa ? tab.tabId : null}
+              focusFix={fixBack.focusFix}
+              edits={fixBack.edits}
+              onEdit={fixBack.onEdit}
+              onShow={fixBack.onShow}
+            onValidate={fixBack.onValidate}
               onDeleteRun={site ? (id) => void deleteRun(site, id).then(() => setShownRun((s) => (s === id ? null : s))) : null}
+              view={qaView}
             />
           )}
+          {page === 'accounts' && <AccountsPage onOpen={props.onOpenSite} open={acctOpen} />}
           {page === 'setup' &&
             (current ? <SetupPage group={current} report={reports.setup} /> : <Waiting>Waiting for the page to load…</Waiting>)}
           {page === 'context' && <ContextPage log={log} report={reports.context} now={clockNow} starting={missed?.starting ? missed.group.page?.url ?? null : null} />}
@@ -1799,6 +1916,7 @@ function TabPanel(props: TabPanelProps) {
           {page === 'experiences' && <ExperiencesPage log={log} report={reports.experiences} tabId={tab.tabId} />}
           {page === 'identity' && <IdentityPage log={log} report={reports.identity} masked={masked} onMask={setMasked} />}
           {page === 'errors' && <ErrorsPage r={reports.errors} />}
+          {page === 'usage' && <UsagePage />}
           {page === 'log' && (
             <>
               <PageHeader title="Log" where={site ? `${site} · ${NAME} ${VERSION}` : null}>
@@ -1810,6 +1928,8 @@ function TabPanel(props: TabPanelProps) {
               {footer}
             </>
           )}
+          </div>
+          </BackContext.Provider>
         </main>
       </div>
       </ShareContext.Provider>
@@ -1838,8 +1958,9 @@ function TabPanel(props: TabPanelProps) {
         <>
           <StateCard
             title="Open a customer site"
-            text="Go to the site you want to inspect. The panel follows the tab you're on, and asks to be allowed on each new site."
+            text="Go to the site you want to inspect, or pick one of your accounts below. The panel follows the tab you're on, and asks to be allowed on each new site."
           />
+          <AccountsPage onOpen={props.onOpenSite} compact />
           <OpenCard onChoose={chooseFile} />
           <SavedData compact />
         </>
@@ -1889,6 +2010,19 @@ function App() {
   const windowId = useWindowId();
   const followed = useActiveTab(windowId);
   const [masked, setMasked] = useRemembered<boolean>('ia:mask', false);
+  useCondensedFrame();
+  // The usage trail: on for everyone, kept on this computer (src/shared/usage.ts).
+  useUsageClicks();
+  // My accounts: sites opened in a new tab, and where each one's panel should land.
+  const [intents, setIntents] = useState<ReadonlyMap<number, OpenIntent>>(new Map());
+  const onIntentDone = useCallback((id: number) => {
+    setIntents((m) => {
+      if (!m.has(id)) return m;
+      const next = new Map(m);
+      next.delete(id);
+      return next;
+    });
+  }, []);
 
   // Each tab's panel, kept for a few tabs after you leave it, and shown once it has read its tab.
   const [kept, setKept] = useState<readonly TabInfo[]>([]);
@@ -2012,6 +2146,18 @@ function App() {
 
   const chooseFile = useCallback(() => picker.current?.click(), []);
 
+  /** My accounts: a site in a new tab, next to this one. With an intent, its panel opens on that QA run. */
+  const openSite = useCallback<OpenSite>((url, intent) => {
+    void chrome.tabs
+      .create({ url, active: true, ...(windowId !== null ? { windowId } : {}) })
+      .then((t) => {
+        if (t.id === undefined || !intent) return;
+        memory.current.set(t.id, { page: intent.page, y: 0 });
+        setIntents((m) => new Map(m).set(t.id!, intent));
+      })
+      .catch(() => undefined);
+  }, [windowId]);
+
   const notice = problem && <FileNotice problem={problem} onDismiss={() => setProblem(null)} />;
   const extras = (
     <>
@@ -2075,6 +2221,9 @@ function App() {
                   notice={settledOn ? notice : null}
                   onOpenFile={chooseFile}
                   onOpenVisit={showVisit}
+                  onOpenSite={openSite}
+                  intent={intents.get(t.tabId) ?? null}
+                  onIntentDone={onIntentDone}
                 />
               </div>
             );

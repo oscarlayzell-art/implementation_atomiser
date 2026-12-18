@@ -1,5 +1,5 @@
 // Replaying a Go-live QA run: the pages and clicks a run's journey is made of, the steps a replay
-// repeats, the site's test login and where each is kept. Types and small URL helpers, shared by the
+// repeats and where each is kept. Types and small URL helpers, shared by the
 // background, the panel, the page bridge and the tests. Nothing here reads the page or the network.
 
 /** The kinds of page a replay set keeps several of. Home, category, product and cart follow DY's page type. */
@@ -78,7 +78,7 @@ export interface RecAction {
   signal: string;
   /** In a few words: Add to Cart, Accept the cookie banner, Wishlist. */
   label: string;
-  /** For the test login: the fields to fill. Never their values. */
+  /** For a sign-in: the form's fields. Never their values. */
   login?: { user: Target | null; password: Target; submit: Target | null };
   first: number;
   last: number;
@@ -92,16 +92,9 @@ export interface RecAction {
 /** A replay repeats at most this many steps of a journey. */
 export const MAX_STEPS = 40;
 
-/** A test login for one site: test accounts only. Kept in this browser alone, never synced or exported. */
-export interface TestLogin {
-  user: string;
-  password: string;
-  saved: number;
-}
-
 // ---- Replay steps ----------------------------------------------------------------------------------
 
-/** page: open it. consent: accept the banner. cart, click: repeat a click. login: the test login.
+/** page: open it. consent: accept the banner. cart, click: repeat a click. login: the sign-in (the TAM signs in).
  * optout: withdraw consent, as the run did. order: hand the test order to the TAM (never run). */
 export type StepKind = 'page' | 'consent' | 'cart' | 'click' | 'login' | 'optout' | 'order';
 
@@ -110,10 +103,8 @@ export type StepStatus = 'done' | 'learned' | 'swapped' | 'skipped' | 'failed';
 
 // ---- Storage keys ------------------------------------------------------------------------------------
 
-/** chrome.storage.local, before 0.7.8: Re-check's recording and runs. Removed on update. */
-export const OLD_KEY = /^(rec|runs):/;
-/** chrome.storage.local: the site's test login. Never synced or exported. */
-export const loginKey = (site: string): string => `login:${site}`;
+/** chrome.storage.local: Re-check's recording and runs (before 0.7.8) and saved test logins (before 0.7.58). Removed on update. */
+export const OLD_KEY = /^(rec|runs|login):/;
 /** chrome.storage.session: tabs a replay opened, which never make visits of their own. */
 export const RUN_TABS_KEY = 'runTabs';
 /** chrome.storage.session: the replay in progress, for every panel to show. */

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dashboardReport, type Answer } from '../src/checks/dashboard.ts';
+import { dashboardReport, differingIn, type Answer } from '../src/checks/dashboard.ts';
 import { reportsOf } from '../src/checks/findings.ts';
 import type { LogEntry } from '../src/shared/log.ts';
-import { cookie, DYID, note, snapshot, STAT, T0 } from './fixtures.ts';
+import { choose, cookie, DYID, load, note, req, SECTION, snapshot, STAT, T0 } from './fixtures.ts';
 import { ADD, journey, LINE, MINUTE, shopLoad, SYNC } from './journey.ts';
 
 const upTo = (ms: number) => journey().filter((e) => e.t < T0 + ms);
@@ -55,10 +55,9 @@ test('a product page: the first Add to Cart is shown, and a later one with anoth
   const d = dash(log);
   const a = byId(d.answers);
   assert.equal(a.knows.answer, 'PRODUCT · SKU-1');
-  assert.equal(a.knows.status, 'differs');
-  assert.match(a.knows.sub, /^Differs: Same SKU as the Add to Cart on this page\. 1 of 2 Add to Cart events sent productId SKU-2/);
+  assert.equal(a.knows.status, 'ok', 'the SKU is judged once, under tracking (Events)');
   assert.deepEqual([a.tracking.answer, a.tracking.status], ['Page view and 3 events', 'differs']);
-  assert.equal(a.tracking.sub, 'Differs: Add to Cart: productId "SKU-2". The context says SKU-1');
+  assert.equal(a.tracking.sub, 'Differs: Add to Cart: productId "SKU-2". The context says "SKU-1"');
   assert.equal(d.body?.title, 'On this product page');
   assert.deepEqual(rows(d.body), [
     ['Add to Cart', 'productId SKU-1', 'ok'],
@@ -127,4 +126,117 @@ test('the identity card says when _dyid_server is missing', () => {
   assert.equal(d.identity?.title, '_dyid_server isn’t set');
   assert.equal(d.identity?.status, 'differs');
   assert.equal(d.identity?.value, DYID);
+});
+
+// ---- Home from 0.7.25: the implementation in four answers, one verdict, this page a line each ----
+
+const objects = (activeConsent: boolean | null, at = T0 + 600): LogEntry => note(at, 'objects', { hasDY: true, hasDYO: true, dyKeys: [], globals: [], activeConsent });
+const tilesOf = (d: ReturnType<typeof dash>) => Object.fromEntries(d.tiles.map((t) => [t.id, t]));
+const linesOf = (d: ReturnType<typeof dash>) => Object.fromEntries(d.lines.map((l) => [l.id, l]));
+/** DY's script's first request: noConsent=true when it started without the visitor's consent. */
+const stRequest = (t: number, noConsent: boolean): LogEntry =>
+  req(t, `https://st-eu.dynamicyield.com/st?sec=${SECTION}${noConsent ? '&noConsent=true' : ''}`, { params: noConsent ? { noConsent: 'true' } : {}, status: 200, tEnd: t + 50 });
+const noPageView = (log: LogEntry[]) => log.filter((e) => !(e.k === 'dy' && e.url.includes('/uia')));
+
+test('Home before any page load: four answers with a dash, no verdict, five lines', () => {
+  const d = dash([]);
+  assert.deepEqual(d.tiles.map((t) => [t.id, t.label, t.value, t.raw, t.status]), [
+    ['scripts', 'DY scripts', '–', null, 'unknown'],
+    ['type', 'Type', '–', null, null],
+    ['active-consent', 'Active Consent', '–', null, null],
+    ['visitor', 'Visitor consent', '–', null, 'unknown'],
+  ]);
+  assert.equal(d.verdict, null);
+  assert.deepEqual(d.lines.map((l) => l.topic), ['Context', 'Tracking', 'Campaigns', 'Identity', 'Errors']);
+  assert.ok(d.lines.every((l) => l.note === null && l.status !== 'differs'));
+});
+
+test('Home on a script-only site: scripts loaded from the head, Active Consent on, the visitor accepted, DY tracking', () => {
+  const d = dash([...upTo(1 * MINUTE), objects(true)]);
+  const t = tilesOf(d);
+  assert.deepEqual([t.scripts.value, t.scripts.note, t.scripts.status, t.scripts.page], ['Loaded', 'In the HTML head', 'ok', 'setup']);
+  assert.deepEqual([t.type.value, t.type.note, t.type.status], ['Client-side', 'No API calls seen', null]);
+  // Facts carry DY's own value and no mark.
+  assert.deepEqual([t['active-consent'].value, t['active-consent'].raw, t['active-consent'].status], ['On', { key: 'enabled', value: 'true' }, null]);
+  assert.deepEqual([t.visitor.value, t.visitor.raw, t.visitor.status], ['Accepted', { key: 'accepted', value: 'true' }, 'ok']);
+  assert.deepEqual(d.verdict, { text: 'DY is tracking this visitor', sub: null, status: 'ok', page: 'events' });
+  const l = linesOf(d);
+  assert.deepEqual([l.context.value, l.context.note, l.context.status, l.context.page], ['HOMEPAGE', null, 'ok', 'context']);
+  assert.deepEqual([l.tracking.value, l.tracking.note, l.tracking.status], ['Page view + 1 event', null, 'ok']);
+  assert.deepEqual([l.campaigns.value, l.campaigns.status], ['None served', 'unknown']);
+  assert.deepEqual([l.identity.value, l.identity.note, l.identity.status], ['IDs match', null, 'ok']);
+  assert.deepEqual([l.errors.value, l.errors.note, l.errors.status], ['Nothing broken', null, 'ok']);
+});
+
+test('Home says who added the scripts when a tag manager did, in two words', () => {
+  const gtm = 'https://www.googletagmanager.com/gtm.js?id=GTM-TEST1:1:2000';
+  const t = tilesOf(dash(load({ tag: { insertedBy: [gtm], async: true } })));
+  assert.deepEqual([t.scripts.value, t.scripts.note, t.scripts.status], ['Loaded', 'Added by GTM', 'differs']);
+});
+
+test('Home with Active Consent off: every visitor is tracked, whatever the visitor chose', () => {
+  const d = dash([...load({ consentValue: { accepted: false } }), objects(false)]);
+  const t = tilesOf(d);
+  assert.deepEqual([t['active-consent'].value, t['active-consent'].raw], ['Off', { key: 'enabled', value: 'false' }]);
+  assert.deepEqual([t.visitor.value, t.visitor.raw], ['Declined', { key: 'accepted', value: 'false' }]);
+  assert.deepEqual([d.verdict?.text, d.verdict?.sub, d.verdict?.status], ['DY is tracking this visitor', 'Active Consent is off: every visitor is tracked', 'ok']);
+});
+
+test('Home says so, without a verdict, when DY tracked a load whose consent now reads false', () => {
+  const d = dash(load({ consentValue: { accepted: false } }));
+  assert.equal(tilesOf(d)['active-consent'].value, 'Not known');
+  assert.deepEqual([d.verdict?.text, d.verdict?.sub, d.verdict?.status, d.verdict?.page], ['DY is tracking this visitor', 'Visitor consent reads false', 'unknown', 'identity']);
+});
+
+test('Home when the visitor declined: DY is not tracking, which is DY doing as told', () => {
+  const d = dash([...noPageView(load({ consentValue: { accepted: false } })), stRequest(T0 + 140, true), objects(true)]);
+  assert.deepEqual([d.verdict?.text, d.verdict?.sub, d.verdict?.status], ['DY is not tracking this visitor', 'The visitor declined', 'na']);
+  const l = linesOf(d);
+  assert.deepEqual([l.tracking.value, l.tracking.note], ['No page view', 'Not until the visitor consents']);
+  assert.notEqual(l.tracking.status, 'differs');
+});
+
+test('Home when the banner was accepted and DY never told: Not told, with DY’s own value, and the verdict differs', () => {
+  const click = note(T0 + 3000, 'user-click', { selector: '#usercentrics-cmp-ui >>> #accept', tag: 'button', role: 'button', text: 'Accept all', attrs: { id: 'accept', 'aria-label': 'Accept all' }, link: false });
+  const opted = (t0: number) => [...noPageView(load({ t0, consentValue: {} })), stRequest(t0 + 140, true)];
+  const d = dash([...opted(T0), click, ...opted(T0 + 60_000), objects(true, T0 + 60_600)]);
+  const t = tilesOf(d);
+  assert.deepEqual([t.visitor.value, t.visitor.raw, t.visitor.status, t.visitor.note], ['Not told', { key: 'value', value: '{}' }, 'differs', null]);
+  assert.deepEqual(d.verdict, { text: 'DY is not tracking this visitor', sub: 'Banner accepted. DY was never told.', status: 'differs', page: 'identity' });
+  assert.deepEqual([linesOf(d).tracking.note, linesOf(d).tracking.status], ['DY wasn’t told of the consent', 'differs']);
+});
+
+test('Home on a Pure API site: no script is expected, consent is read from Choose, and no section is seen', () => {
+  const d = dash([...load({ files: [], contextAt: null, consentAt: null }), ...choose(T0 + 300)]);
+  const t = tilesOf(d);
+  assert.deepEqual([t.scripts.value, t.scripts.note, t.scripts.status], ['None', 'Expected for Pure API', 'na']);
+  assert.deepEqual([t.type.value, t.type.note], ['Pure API', 'Calls from the browser']);
+  assert.deepEqual([t['active-consent'].value, t['active-consent'].note, t['active-consent'].raw], ['Not known', 'Read from DY’s script', null]);
+  assert.deepEqual([t.visitor.value, t.visitor.raw, t.visitor.status], ['Accepted', { key: 'accepted', value: 'true' }, 'ok']);
+  assert.deepEqual([d.verdict?.text, d.verdict?.status, d.verdict?.page], ['Choose says this visitor consented', 'ok', 'api']);
+  assert.equal(d.sectionId, null);
+});
+
+test('Home’s lines name the check that differs, and the values count what differs', () => {
+  const log = [...upTo(2 * MINUTE), ...shopLoad(2 * MINUTE, '/p/sku-1', { type: 'PRODUCT', data: ['SKU-1'] }, [
+    SYNC([]),
+    [1500, 'Add to Cart', ADD('SKU-1', [LINE('SKU-1')])],
+    [2500, 'Add to Cart', ADD('SKU-2', [LINE('SKU-1'), LINE('SKU-2')])],
+  ])];
+  const d = dash(log);
+  const l = linesOf(d);
+  // context.sku left in 0.7.37 (test change R3): the context line no longer judges the Add to Cart's SKU.
+  assert.deepEqual([l.context.value, l.context.note, l.context.status], ['PRODUCT · SKU-1', null, 'ok']);
+  assert.deepEqual([l.tracking.value, l.tracking.status], ['Page view + 3 events', 'differs']);
+  assert.ok(l.tracking.note && l.tracking.note.length <= 64);
+  // The first Add to Cart is shown and passes; the one more that differs is counted.
+  assert.equal(differingIn([d.purchase, d.body]), 1);
+  assert.equal(differingIn([null, null]), 0);
+});
+
+test('Home’s identity line: a missing _dyid_server leads, and a cookie attribute is named in a word', () => {
+  const none = dash([...load(), snapshot(T0 + 600, [cookie('_dyid', DYID)])]);
+  assert.deepEqual([linesOf(none).identity.value, linesOf(none).identity.note, linesOf(none).identity.status], ['No _dyid_server', 'Only _dyid, the script’s cookie, is on this site', 'differs']);
+  const noCookies = dash([...noPageView(load({ consentValue: { accepted: false } })), stRequest(T0 + 140, true)]);
+  assert.deepEqual([linesOf(noCookies).identity.value, linesOf(noCookies).identity.status], ['No DY cookies', 'na']);
 });

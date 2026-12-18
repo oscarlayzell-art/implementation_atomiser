@@ -2,19 +2,21 @@
 // check rows and page headers.
 
 import { createContext, type ComponentChildren } from 'preact';
-import { useCallback, useContext, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { noteText, type Evidence, type NoteContext } from '../checks/notes.ts';
 import { fixForCheck, type FixList } from '../checks/fixes.ts';
 import { ticketMarkdown } from '../checks/share.ts';
 import type { Check, CheckStatus } from '../checks/types.ts';
+import { newTestOf, newTestTitle } from '../checks/new-tests.ts';
 import type { FileSummary } from '../shared/har.ts';
 import type { VisitMeta } from '../shared/visits.ts';
 import type { ReportPack } from '../checks/report-pack.ts';
 import type { LogEntry } from '../shared/log.ts';
 import { NO_MASK, type Masker } from '../shared/mask.ts';
+import { midCut } from '../shared/text.ts';
 import { drawAtomise, LOOP_MS, SPIN_ENTER_MS, type AtomiseKind, type LogoLook } from './atomise.ts';
 
-export type PageId = 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log';
+export type PageId = 'accounts' | 'home' | 'qa' | 'setup' | 'context' | 'events' | 'api' | 'experiences' | 'identity' | 'errors' | 'log' | 'usage';
 
 type StorageListener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => void;
 
@@ -117,6 +119,12 @@ export function OpenIcon({ size = 18 }: { size?: number }) {
 }
 
 const ICONS: Record<PageId, preact.JSX.Element> = {
+  accounts: (
+    <>
+      <rect x="3" y="7" width="18" height="13" rx="2" />
+      <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 12h18" />
+    </>
+  ),
   home: (
     <>
       <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -155,6 +163,7 @@ const ICONS: Record<PageId, preact.JSX.Element> = {
     </>
   ),
   log: <path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />,
+  usage: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
 };
 
 export function RailIcon({ id }: { id: PageId }) {
@@ -287,7 +296,17 @@ export function CopyTicket({ c }: { c: Check }) {
 const STATUS_WORDS: Record<CheckStatus, string> = { ok: 'As expected', differs: 'Differs', unknown: 'Not known yet', na: "Doesn't apply" };
 
 /** ✓ as expected, ✕ differs, ? not known yet, – doesn't apply. */
-export function StatusIcon({ status, size = 12 }: { status: CheckStatus; size?: number }) {
+export function StatusIcon({ status, size = 12, id }: { status: CheckStatus; size?: number; /** The check's ID: a test not merged yet shows a circle. */ id?: string }) {
+  const test = id ? newTestOf(id) : null;
+  if (test) {
+    // A test from the test catalogue that isn't merged yet: a circle in the status colour, not a tick or cross.
+    return (
+      <svg class={`status-icon status-icon--${status} status-icon--new`} role="img" aria-label={`${STATUS_WORDS[status]}. ${newTestTitle(test)}`} width={size} height={size} viewBox="0 0 24 24">
+        <title>{`${STATUS_WORDS[status]}. ${newTestTitle(test)}`}</title>
+        <circle cx="12" cy="12" r="6.5" fill="currentColor" />
+      </svg>
+    );
+  }
   const path =
     status === 'ok' ? 'M5 12.5l4.5 4.5L19 7.5'
     : status === 'differs' ? 'M7 7l10 10M17 7L7 17'
@@ -343,6 +362,8 @@ export function reportAttrs(t: {
 }): Record<string, string> {
   const a: Record<string, string> = { 'data-report-id': t.id, 'data-report-kind': t.kind, 'data-report-label': t.label };
   if (t.status) a['data-report-status'] = t.status;
+  const nt = newTestOf(t.id);
+  if (nt) a['data-report-test'] = `${nt.ref} (${nt.version})`;
   if (t.detail) a['data-report-detail'] = t.detail;
   if (t.fix) a['data-report-fix'] = t.fix;
   if (t.load) {
@@ -356,16 +377,28 @@ export function reportAttrs(t: {
 const copyable = (c: Check) => c.status === 'differs' || c.status === 'unknown';
 
 /** One check: its label with an icon; the detail, next step and Copy note open beneath. Differs opens by itself. */
-export function CheckRow({ c, label, evidence }: { c: Check; label?: ComponentChildren; evidence?: Evidence | null }) {
+export function CheckRow({ c, label, evidence, value, before, extra }: {
+  c: Check;
+  label?: ComponentChildren;
+  evidence?: Evidence | null;
+  /** Shown at the end of the label line, such as "365 days" (Go-live QA). */
+  value?: string | null;
+  /** Under the label line, above the detail. */
+  before?: ComponentChildren;
+  /** At the end of the Copy row, such as a link to validate on a tab. */
+  extra?: ComponentChildren;
+}) {
   const mask = useMask();
   const base = useContext(NoteBase);
   return (
     <li class={`check check--${c.status}`} {...reportAttrs({ kind: 'check', id: c.id, label: c.label, status: c.status, detail: c.detail, fix: c.fix, load: evidence ?? base.evidence ?? base.page })}>
       <details open={c.status === 'differs'}>
         <summary>
-          <StatusIcon status={c.status} />
+          <StatusIcon status={c.status} id={c.id} />
           <span class="check-label">{label ?? c.label}</span>
+          {value && <span class="check-value">{mask.text(value)}</span>}
         </summary>
+        {before}
         <p class="check-detail">{mask.text(c.detail)}</p>
         {c.fix && (
           <p class="check-fix">
@@ -376,6 +409,7 @@ export function CheckRow({ c, label, evidence }: { c: Check; label?: ComponentCh
           <p class="check-copy">
             <CopyNote c={c} evidence={evidence} />
             <CopyTicket c={c} />
+            {extra}
           </p>
         )}
       </details>
@@ -390,7 +424,7 @@ export function CheckResult({ c, evidence }: { c: Check; evidence?: Evidence | n
   return (
     <div class={`result result--${c.status}`} {...reportAttrs({ kind: 'check', id: c.id, label: c.label, status: c.status, detail: c.detail, fix: c.fix, load: evidence ?? base.evidence ?? base.page })}>
       <span class="result-line">
-        <StatusIcon status={c.status} />
+        <StatusIcon status={c.status} id={c.id} />
         <span>{mask.text(c.detail)}</span>
       </span>
       {c.fix && <span class="result-fix">{c.fix}</span>}
@@ -404,15 +438,61 @@ export function CheckResult({ c, evidence }: { c: Check; evidence?: Evidence | n
   );
 }
 
-export function PageHeader(props: { title: string; where?: string | null; aside?: ComponentChildren; children?: ComponentChildren }) {
+/** Where a page was opened from, when its eyebrow takes you back there (0.7.38): Go-live QA's
+ *  "Validate on <page>", or a fix on its Fixes tab. */
+export interface BackTo {
+  label: string;
+  onBack: () => void;
+}
+export const BackContext = createContext<BackTo | null>(null);
+
+function BackIcon() {
   return (
-    <header class="page-header">
-      {props.where && <span class="where">{props.where}</span>}
-      <div class="title-row">
+    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M15 6l-6 6 6 6" />
+    </svg>
+  );
+}
+
+/**
+ * Every page's frame (0.7.38): the same 112 px on every page, so nothing hops as you switch. An
+ * eyebrow (where you are, or the way back), the page's name in one line with one status chip and
+ * one action, then a summary of up to two lines. Once the page scrolls past it, a 44 px bar keeps
+ * the name, the chip and the way back in view (the panel sets html.ia-condensed).
+ */
+export function PageHeader(props: { title: string; where?: ComponentChildren; aside?: ComponentChildren; action?: ComponentChildren; children?: ComponentChildren }) {
+  const back = useContext(BackContext);
+  const backBtn = back && (
+    <button type="button" class="frame-back" onClick={back.onBack}>
+      <BackIcon />
+      Back to {back.label}
+    </button>
+  );
+  return (
+    <header class="page-header frame">
+      <div class="frame-eyebrow">{backBtn ?? <span class="where">{props.where}</span>}</div>
+      <div class="title-row frame-row">
         <h1>{props.title}</h1>
-        {props.aside}
+        {props.aside && <span class="frame-chip">{props.aside}</span>}
+        <span class="frame-grow" />
+        {props.action && <span class="frame-action">{props.action}</span>}
       </div>
-      {props.children && <p class="lead">{props.children}</p>}
+      <p class="lead frame-sum">{props.children}</p>
+      <div class="frame-mini">
+        {back ? (
+          <button type="button" class="frame-back" tabIndex={-1} onClick={back.onBack}>
+            <BackIcon />
+            {back.label}
+          </button>
+        ) : (
+          <span class="frame-mini-title">{props.title}</span>
+        )}
+        {props.aside && (
+          <span class="frame-chip" aria-hidden="true">
+            {props.aside}
+          </span>
+        )}
+      </div>
     </header>
   );
 }
@@ -528,4 +608,141 @@ export function useRemembered<T extends string | boolean>(key: string, initial: 
     [key],
   );
   return [value, set];
+}
+
+/**
+ * Lands a page on a check (0.7.38): the check that differs first among `ids`, centred before the
+ * page's 120 ms fade has shown anything, then outlined once for 1.5 s. Waits a few frames for a page
+ * that is still drawing; gives up quietly when the check isn't on it.
+ */
+export function focusCheck(ids: string[]): void {
+  let tries = 0;
+  const find = (): void => {
+    const els = [...document.querySelectorAll<HTMLElement>('[data-report-kind="check"]')].filter((e) => e.offsetParent !== null && ids.includes(e.dataset.reportId ?? ''));
+    const el = els.find((e) => e.dataset.reportStatus === 'differs') ?? els[0];
+    if (!el) {
+      if (++tries < 30) requestAnimationFrame(find);
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    window.scrollTo({ top: Math.max(0, window.scrollY + r.top + r.height / 2 - window.innerHeight / 2), behavior: 'instant' as ScrollBehavior });
+    el.classList.remove('check--focus');
+    void el.offsetWidth;
+    el.classList.add('check--focus');
+    setTimeout(() => el.classList.remove('check--focus'), 1600);
+  };
+  requestAnimationFrame(find);
+}
+
+/**
+ * The way back from a page opened from Go-live QA (0.7.38): from a fix (back to Fixes) or from a
+ * failed test's "Validate on <page>" (back to the steps), shown in that page's eyebrow. Also the
+ * account manager's edits to fixes (this panel session only).
+ */
+export function useFixBack(page: PageId, setPage: (p: PageId) => void) {
+  const [back, setBack] = useState<{ key: string | null; label: string; on: PageId } | null>(null);
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [focusFix, setFocusFix] = useState<string | null>(null);
+  // Leaving for any other page than the one opened drops the way back.
+  useEffect(() => {
+    if (back && page !== 'qa' && page !== back.on) setBack(null);
+    if (back && page === 'qa') setBack(null);
+    if (page !== 'qa' && (!back || page !== back.on)) setFocusFix(null);
+  }, [page]);
+  return {
+    focusFix: page === 'qa' ? focusFix : null,
+    back: back && page === back.on ? { label: back.label, onBack: () => setPage('qa') } : null,
+    edits,
+    onEdit: (key: string, text: string | null) =>
+      setEdits((e) => {
+        const n = { ...e };
+        if (text) n[key] = text;
+        else delete n[key];
+        return n;
+      }),
+    onShow: (key: string, fix: { page: string; checks: string[]; ticket?: { title: string }; business: { title: string } }) => {
+      const to = fix.page as PageId;
+      setFocusFix(key);
+      setBack({ key, label: 'Fixes', on: to });
+      setPage(to);
+      focusCheck(fix.checks);
+    },
+    onValidate: (to: PageId, checks: string[]) => {
+      setFocusFix(null);
+      setBack({ key: null, label: 'Go-live QA', on: to });
+      setPage(to);
+      focusCheck(checks);
+    },
+  };
+}
+
+/**
+ * Each page keeps its own scroll (0.7.38): leave Events far down, open Home and it starts at its
+ * top; come back to Events and it is where you left it. `active`: this panel is the one on screen.
+ */
+export function usePageScroll(page: PageId, active: boolean): void {
+  const ys = useRef(new Map<PageId, number>());
+  const cur = useRef(page);
+  useEffect(() => {
+    if (!active) return;
+    const on = (): void => {
+      ys.current.set(cur.current, window.scrollY);
+    };
+    window.addEventListener('scroll', on, { passive: true });
+    return () => window.removeEventListener('scroll', on);
+  }, [active]);
+  useLayoutEffect(() => {
+    if (cur.current === page) return;
+    cur.current = page;
+    if (active) window.scrollTo({ top: ys.current.get(page) ?? 0, behavior: 'instant' as ScrollBehavior });
+  }, [page]);
+}
+
+/** html.ia-condensed once a page has scrolled past its frame: the 44 px bar shows. */
+export function useCondensedFrame(): void {
+  useEffect(() => {
+    const root = document.documentElement;
+    const on = (): void => {
+      root.classList.toggle('ia-condensed', window.scrollY > 104);
+    };
+    on();
+    window.addEventListener('scroll', on, { passive: true });
+    return () => window.removeEventListener('scroll', on);
+  }, []);
+}
+
+let measureCtx: CanvasRenderingContext2D | null = null;
+
+/**
+ * A path that fits its line by losing its middle, not its end (0.7.40): the start and the last
+ * part stay readable at 360 px. The whole path is in the tooltip. The span needs a set width
+ * (flex: 1 and min-width: 0, or a block), as the path classes have.
+ */
+export function MidPath(props: { text: string; class?: string; title?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [max, setMax] = useState(Infinity);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const fit = (): void => {
+      const w = el.clientWidth;
+      if (!w) return;
+      measureCtx ??= document.createElement('canvas').getContext('2d');
+      if (!measureCtx) return;
+      const cs = getComputedStyle(el);
+      measureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const cw = measureCtx.measureText(props.text).width / Math.max(1, props.text.length) || 7;
+      setMax(Math.max(5, Math.floor(w / cw)));
+    };
+    fit();
+    void document.fonts?.ready.then(fit);
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [props.text]);
+  return (
+    <span ref={ref} class={props.class} title={props.title ?? props.text}>
+      {midCut(props.text, max)}
+    </span>
+  );
 }

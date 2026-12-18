@@ -25,13 +25,16 @@ import {
 import { parseSetCookie } from '../shared/decode.ts';
 import { decisionHash, findDyIds, type DyId } from '../shared/dyids.ts';
 import { hash53 } from '../shared/hash.ts';
-import { blindCookieReads, groupByPage, pageIndexAt, pagesOf, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
+import { blindCookieReads, groupByPage, pageIndexAt, pagesOf, type CookieChangeEntry, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { formatMs } from '../shared/text.ts';
+import { consentSteps } from './identity.ts';
 import { clockOf, HAR_ONLY, isKnownLoad, notesOf, scriptFileOf } from './setup.ts';
-import { ctxData, ctxMoments } from './signals.ts';
+import { ctxData, ctxMoments, ctxText, type Ctx } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 // The catalogue's next steps.
+const FIX_CONSENT = 'Send user.active_consent_accepted as the same true or false as DY.userActiveConsent.accepted, on every call';
+const FIX_CONTEXT = 'Send DY.recommendationContext’s type and data as Choose’s context.page, read when the call goes out (on a single-page site, after the route changes)';
 export const FIX_IDS_SENT = 'Send dyid, dyid_server and the session dy whenever the cookies exist';
 export const FIX_IDS_MATCH = 'Pass _dyid and _dyid_server as dyid and dyid_server, and _dyjsession as the session’s dy';
 export const FIX_ONE_DEVICE = 'Pass the same IDs in every later call, from the cookies or the first Choose response';
@@ -316,6 +319,39 @@ function idRow(field: string, cookie: IdCookieName, sent: string | null, at: Coo
     : { ...base, status: 'differs', text: `Not sent, though ${cookie} was on the page` };
 }
 
+/** Minutes, rounded, for "18 min". */
+const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
+
+/**
+ * Why a call sent a session other than the page's _dyjsession, when the log shows it: the value is
+ * a session that had already expired (DY's script ends one after 30 minutes without activity), and
+ * which other cookies on the page still held it (a site keeping its own copy reads that stale copy).
+ */
+function staleSessionRow(row: IdRow, log: LogEntry[], t: number): IdRow {
+  if (row.cookie !== '_dyjsession' || row.status !== 'differs' || !row.sent) return row;
+  const sent = row.sent;
+  const ended = log.filter((e): e is CookieChangeEntry => e.k === 'cookie-change' && e.t <= t && e.removed && e.cookie.name === '_dyjsession' && e.cookie.value === sent && /expired/.test(e.cause) && e.cause !== 'expired_overwrite').at(-1);
+  // Other cookies whose value at t was the session sent.
+  const held = new Map<string, string | null>();
+  const unread = blindCookieReads(log);
+  for (const e of [...log].sort((a, b) => a.t - b.t)) {
+    if (e.t > t) break;
+    if (e.k === 'cookies' && !unread.has(e.t)) {
+      for (const name of [...held.keys()]) if (!e.cookies.some((c) => c.name === name)) held.set(name, null);
+      for (const c of e.cookies) if (!TRACKED.includes(c.name)) held.set(c.name, c.value);
+    } else if (e.k === 'cookie-change' && !TRACKED.includes(e.cookie.name)) {
+      held.set(e.cookie.name, e.removed ? null : e.cookie.value);
+    }
+  }
+  const copies = [...held].filter(([, v]) => v === sent).map(([name]) => name);
+  const parts: string[] = [];
+  const endedAt = ended ? (ended.cookie.expirationDate ? Math.min(ended.t, ended.cookie.expirationDate * 1000) : ended.t) : 0;
+  if (ended) parts.push(`${idTail(sent)} is the session that expired ${minutes(t - endedAt)} before, after 30 minutes without activity, and DY’s script had started ${idTail(row.onPage ?? '')}`);
+  if (copies.length) parts.push(`the site’s own cookie ${list(copies)} still held ${idTail(sent)}`);
+  if (!parts.length) return row;
+  return { ...row, text: `${row.text}: ${parts.join('; ')}` };
+}
+
 /**
  * An ID row on a HAR. Its cookies show only when a request carries them, so the value the page had
  * at the last request may have changed before the call (a script changes cookies unseen). A
@@ -414,9 +450,18 @@ export const SETUP_LABEL: Record<LoadSetup, string> = {
   'api-only': 'API only',
 };
 
+/** The kind of implementation, in the words a TAM uses, for Home (0.7.25). */
+export interface ImplType {
+  /** null until a page load has run DY's script or called the Experience API. */
+  name: 'Client-side' | 'Hybrid' | 'Pure API' | null;
+  /** What tells it apart within its kind, such as "API first". */
+  detail: string | null;
+}
+
 export interface SetupFound {
   /** For the capsule: "script + API · Choose first". */
   label: string;
+  type: ImplType;
   /** What it rests on, in a sentence. */
   detail: string;
   /** The loads with Choose that went each way. */
@@ -439,23 +484,25 @@ function setupFound(loads: ApiLoad[], engagementOnly: boolean, server: ServerCho
     ? ` The page held ${serverText(server)} that no Choose in the browser returned, so the customer’s server called Choose${withChoose ? ' too' : ''}.`
     : '';
   if (!withChoose) {
-    if (!scripted && !server.length) return { label: 'nothing seen yet', detail: 'No page load in this tab has run DY’s script or called the Experience API yet.', counts };
+    if (!scripted && !server.length) return { label: 'nothing seen yet', type: { name: null, detail: null }, detail: 'No page load in this tab has run DY’s script or called the Experience API yet.', counts };
     if (server.length) {
       return {
         label: scripted ? 'script + API · Choose on the server' : 'API · Choose on the server',
+        type: { name: scripted ? 'Hybrid' : 'Pure API', detail: 'Choose on the server' },
         detail: `${scripted ? `DY’s script ran on ${plural(scripted, 'page load')}, and no` : 'No'} page called Choose from the browser.${onServer}${engagementOnly ? ' Engagement calls go out from the browser.' : ''}`,
         counts,
       };
     }
     return {
       label: engagementOnly ? 'script + API · Choose not in the browser' : 'script only',
+      type: engagementOnly ? { name: 'Hybrid', detail: 'Engagement only' } : { name: 'Client-side', detail: 'No API calls seen' },
       detail: engagementOnly
         ? 'Engagement calls go out from the browser, but no Choose call does: Choose may run on the customer’s server.'
         : `DY’s script ran on ${plural(scripted, 'page load')} and no page called the Experience API from the browser. Choose could still run on the customer’s server: see the signs below.`,
       counts,
     };
   }
-  if (!scripted) return { label: 'API only', detail: `Choose went out on ${plural(withChoose, 'page load')}, and DY’s script didn’t run on any.${onServer}`, counts };
+  if (!scripted) return { label: 'API only', type: { name: 'Pure API', detail: server.length ? 'Browser and server' : 'Calls from the browser' }, detail: `Choose went out on ${plural(withChoose, 'page load')}, and DY’s script didn’t run on any.${onServer}`, counts };
   const label =
     counts['api-first'] && !counts['script-first'] ? 'script + API · Choose first'
     : counts['script-first'] && !counts['api-first'] ? 'script + API · script first'
@@ -469,7 +516,8 @@ function setupFound(loads: ApiLoad[], engagementOnly: boolean, server: ServerCho
     : after ? `On ${every(after)} with Choose, the first Choose went out after DY’s script ran.`
     : `Choose went out on ${plural(counts['api-only'], 'page load')} without DY’s script.`;
   const without = counts.script ? ` ${plural(counts.script, 'other page load')} ran the script with no Choose.` : '';
-  return { label: server.length ? `${label} · server too` : label, detail: `${order}${without}${onServer}`, counts };
+  const how = first && after ? 'Both orders' : first ? 'API first' : after ? 'Script first' : 'On separate pages';
+  return { label: server.length ? `${label} · server too` : label, type: { name: 'Hybrid', detail: how }, detail: `${order}${without}${onServer}`, counts };
 }
 
 // ---- Content a Choose on the customer's server picked ---------------------------------------------
@@ -514,6 +562,11 @@ export interface DyClick {
   opened: string | null;
   /** A Choose on the customer's server picked it. */
   server: boolean;
+  /** The one slot clicked, when the content held one: its place among its decision's slots, its SKU,
+   * and its whole ID when the page held it on the element (from 0.7.34), for DY's API logs. */
+  slot: { id: string | null; sku: string | null; n: number | null; variations: number[] } | null;
+  /** What the element is called (aria-label or title), when that says more than its text. */
+  label: string | null;
   reported: { call: ApiCall; type: string } | null;
   /** Engagement calls went out after it, but named other content. */
   other: number;
@@ -642,6 +695,38 @@ function routeStart(n: NoteEntry, group: PageGroup): number {
   return start;
 }
 
+/** The one slot a click landed on: from the IDs the page held, else from a Choose answer before it. */
+function slotOf(hashes: string[], dy: Record<string, unknown>, pageIds: PageId[], calls: ApiCall[], t: number): DyClick['slot'] {
+  const held = pageIds.filter((x) => x.kind === 'slot' && hashes.includes(x.hash));
+  const one = [...new Set(held.map((x) => x.hash))];
+  const raw = dataOf(dy.slot).id;
+  const id = typeof raw === 'string' && one.length === 1 && hash53(raw) === one[0] ? raw : null;
+  if (one.length === 1) {
+    const it = held[0];
+    // Its place: the order its decision's slots came in (the site's answer, else the page), where it was held.
+    const order = [...new Set(pageIds.filter((x) => x.kind === 'slot' && x.decision === it.decision && x.load === it.load).map((x) => x.hash))];
+    const i = order.indexOf(it.hash);
+    return { id, sku: it.sku, n: i >= 0 ? i + 1 : null, variations: it.variations };
+  }
+  if (hashes.length !== 1) return null;
+  for (const call of [...calls].reverse()) {
+    if (call.kind !== 'choose' || call.t > t) continue;
+    for (const choice of call.answer?.choices ?? [])
+      for (const v of choice.variations) {
+        const i = v.slots.findIndex((x) => x.slot === hashes[0]);
+        if (i >= 0) return { id, sku: v.slots[i].sku, n: i + 1, variations: v.id && /^\d+$/.test(v.id) ? [Number(v.id)] : [] };
+      }
+  }
+  return null;
+}
+
+/** The element's name (aria-label, else title), when its text alone says little. */
+function labelOf(d: Record<string, unknown>, text: string): string | null {
+  const a = dataOf(d.attrs);
+  const name = [a['aria-label'], a.title].find((x): x is string => typeof x === 'string' && x.trim().length > 0)?.replace(/\s+/g, ' ').trim();
+  return name && name !== text && name.length > text.length ? name : null;
+}
+
 function clicksOf(log: LogEntry[], loadOf: Map<LogEntry, number>, groups: PageGroup[], calls: ApiCall[], server: ServerChoice[], pageIds: PageId[]): DyClick[] {
   const onServer = new Set(server.map((c) => c.decision));
   // Only IDs read as DY's count: a click credited to anything else wasn't on content Choose picked.
@@ -689,11 +774,14 @@ function clicksOf(log: LogEntry[], loadOf: Map<LogEntry, number>, groups: PageGr
       }
       if (call.items.some((item) => CLICK_TYPES.has(item.type))) other++;
     }
+    const text = clickText(d);
     out.push({
       t: n.t,
       load,
       at: group?.page ? clockOf(group).rel(n.t) : null,
-      text: clickText(d),
+      text,
+      slot: slotOf(hashes, dy, pageIds, calls, n.t),
+      label: labelOf(d, text),
       where,
       hashes,
       decisions,
@@ -847,7 +935,7 @@ export function apiReport(log: LogEntry[]): ApiReport {
       ? ID_FIELDS.map((f) => {
         const at = timeline.at(f.cookie, e.t);
         const row = idRow(f.field, f.cookie, ids[f.key], at);
-        return timeline.har ? harIdRow(row, timeline, e.t) : row;
+        return timeline.har ? harIdRow(row, timeline, e.t) : staleSessionRow(row, log, e.t);
       })
       : ID_FIELDS.map((f) => ({ field: f.field, cookie: f.cookie, sent: null, onPage: null, known: false, status: 'unknown' as const, text: 'The request body was too long to read' }));
     return {
@@ -1027,6 +1115,11 @@ function loadChecks(load: ApiLoad, timeline: CookieTimeline, bucket: Bucket | nu
     }
   }
 
+  const consent = consentCheck(load);
+  if (consent) out.push(consent);
+  const sameContext = contextCheck(load, chooses);
+  if (sameContext) out.push(sameContext);
+
   // Only the first Choose goes out without IDs: every call without IDs makes a new visitor.
   const bare = chooses.filter((c) => c.readable && !c.ids.dyid && !c.ids.dyidServer && !c.ids.session);
   if (bare.length > 1) {
@@ -1052,6 +1145,69 @@ function loadChecks(load: ApiLoad, timeline: CookieTimeline, bucket: Bucket | nu
     else out.push(check('api.decisions', label, 'differs', `${what}${bucket ? ` ${bucketText(bucket)}` : ''}`, FIX_DECISIONS));
   }
   return out;
+}
+
+/**
+ * Each browser API call's user.active_consent_accepted against DY.userActiveConsent on its page
+ * (0.7.39, Oscar's rescope). The page resolves consent on every load, so a call sent before the
+ * page has settled is judged against the first true or false the page sets after it. DY counts an
+ * omitted value as not opted in. A site that never sets DY.userActiveConsent and never sends the
+ * field has nothing to compare.
+ */
+function consentCheck(load: ApiLoad): Check | null {
+  const LABEL = 'The API’s consent matches the page’s';
+  const calls = load.calls.filter((c) => c.readable && (c.kind === 'choose' || c.kind === 'engagement'));
+  if (!calls.length) return null;
+  const steps = consentSteps(load.group).filter((x) => x.accepted !== null);
+  if (!steps.length && calls.every((c) => c.ids.consent === null)) return null;
+  const rel = clockOf(load.group).rel;
+  const name = (c: ApiCall) => (c.kind === 'choose' ? 'Choose' : 'Engagement');
+  const sentText = (v: boolean | null) => (v === null ? 'no active_consent_accepted' : `active_consent_accepted: ${v}`);
+  type Verdict = { c: ApiCall; status: CheckStatus; text: string; late: number | null };
+  const verdicts: Verdict[] = calls.map((c) => {
+    const sent = c.ids.consent;
+    const now = steps.filter((x) => x.t <= c.t).at(-1)?.accepted ?? null;
+    const next = steps.find((x) => x.t > c.t) ?? null;
+    if (now !== null && (sent ?? false) === now) return { c, status: 'ok', text: '', late: null };
+    if (now === null && next && (sent ?? false) === next.accepted) return { c, status: 'ok', text: '', late: Math.round(next.t - c.t) };
+    if (now === null && !next) return { c, status: 'unknown', text: `The ${name(c)} at ${formatMs(rel(c.t))} sent ${sentText(sent)}, but the page never set DY.userActiveConsent to true or false on this load.`, late: null };
+    const page = now ?? next!.accepted;
+    return { c, status: 'differs', text: `The ${name(c)} at ${formatMs(rel(c.t))} sent ${sentText(sent)}, but the page’s DY.userActiveConsent was accepted: ${page}${sent === null ? ', and DY counts a call without it as not opted in' : ''}.`, late: null };
+  });
+  const bad = verdicts.filter((v) => v.status === 'differs');
+  const open = verdicts.filter((v) => v.status === 'unknown');
+  const late = verdicts.filter((v) => v.late !== null);
+  const lateText = late.length ? ` ${late.length === verdicts.length ? (late.length === 1 ? 'It' : 'All') : late.length} went out before the page set its consent; the page set the same value ${late.length === 1 ? `${late[0].late} ms` : `${Math.min(...late.map((v) => v.late!))} to ${Math.max(...late.map((v) => v.late!))} ms`} later.` : '';
+  if (bad.length) return check('api.consent', LABEL, 'differs', `${bad.length > 1 ? `${bad.length} of ${plural(verdicts.length, 'call')}. ` : ''}${bad[0].text}`, FIX_CONSENT);
+  if (open.length) return check('api.consent', LABEL, 'unknown', open[0].text);
+  return check('api.consent', LABEL, 'ok', `${verdicts.length === 1 ? 'The call sent' : `All ${verdicts.length} calls sent`} the consent the page settled on (accepted: ${steps.at(-1)!.accepted}).${lateText}`);
+}
+
+/**
+ * Each Choose's context.page against DY.recommendationContext on the page when the call went out
+ * (0.7.37, from 11 real calls). A single-page site whose API call keeps the last page's context
+ * would show here. A Choose before the page set any context has nothing to compare with.
+ */
+function contextCheck(load: ApiLoad, chooses: ApiCall[]): Check | null {
+  const LABEL = 'Choose sends the page’s own context';
+  const moments = ctxMoments(load.group).filter((m) => m.source !== 'dy');
+  const sent = chooses.filter((c) => c.readable && c.request?.pageType);
+  if (!sent.length) return null;
+  const rel = clockOf(load.group).rel;
+  const pairs = sent.map((c) => ({ c, page: moments.filter((m) => m.t <= c.t).at(-1)?.ctx ?? null }));
+  const compared = pairs.filter((x): x is { c: ApiCall; page: Ctx } => x.page !== null);
+  const early = pairs.length - compared.length;
+  const earlyText = early ? ` ${early === 1 ? 'One call' : `${early} calls`} went out before the page set any context.` : '';
+  if (!compared.length) return check('api.context', LABEL, 'na', `${sent.length === 1 ? 'The Choose call' : `All ${sent.length} Choose calls`} went out before the page set DY.recommendationContext, so there’s nothing to compare with.`);
+  const same = (c: ApiCall, page: Ctx) => c.request!.pageType === page.type && JSON.stringify(c.request!.pageData) === JSON.stringify(ctxData(page));
+  const off = compared.filter((x) => !same(x.c, x.page));
+  const sentText = (c: ApiCall) => ctxText({ type: c.request!.pageType, data: c.request!.pageData } as Ctx);
+  if (off.length) {
+    const o = off[0];
+    return check('api.context', LABEL, 'differs',
+      `${off.length > 1 ? `${off.length} of ${compared.length} calls. ` : ''}The Choose at ${formatMs(rel(o.c.t))} sent ${sentText(o.c)}, but the page’s context was ${ctxText(o.page)}.${earlyText}`, FIX_CONTEXT);
+  }
+  return check('api.context', LABEL, 'ok', `${compared.length === 1 ? 'The Choose call sent' : `All ${compared.length} Choose calls sent`} the context the page had set (${[...new Set(compared.map((x) => ctxText(x.page)))].join('; ')}).${earlyText}`);
 }
 
 // ---- Checks across the visit ---------------------------------------------------------------------
@@ -1080,6 +1236,14 @@ function oneDevice(calls: ApiCall[], loads: ApiLoad[]): Check | null {
   );
 }
 
+/** A line for the visit check when a call sent a session that had expired. */
+function staleNote(differ: ApiCall[]): string {
+  const stale = differ.flatMap((c) => c.idRows.filter((r) => r.cookie === '_dyjsession' && r.status === 'differs' && /expired/.test(r.text)));
+  if (!stale.length) return '';
+  const copy = stale.map((r) => /cookie (\S+(?: and \S+)*) still held/.exec(r.text)?.[1]).find(Boolean);
+  return ` ${stale.length === 1 ? 'It' : `${stale.length} of them`} sent a session that had expired after 30 minutes without activity${copy ? `, kept in the site’s own cookie ${copy}` : ''}. Read _dyjsession fresh for each call, after DY’s script has run.`;
+}
+
 function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeline: CookieTimeline, device: Check | null, server: ServerChoice[], clicks: DyClick[]): Check[] {
   const out: Check[] = [];
   const chooses = calls.filter((c) => c.kind === 'choose');
@@ -1102,7 +1266,7 @@ function visitChecks(log: LogEntry[], calls: ApiCall[], loads: ApiLoad[], timeli
     const label2 = 'IDs sent match the DY cookies on the page';
     if (differ.length) {
       const fields = [...new Set(differ.flatMap((c) => c.idRows.filter((r) => r.sent && r.status === 'differs').map((r) => `${r.field} (against ${r.cookie})`)))];
-      out.push(check('api.ids-match', label2, 'differs', `${differ.length} of ${plural(identified.length, 'call')} sent ${list(fields)} with another value than the page’s cookie, so the API and the script see two visitors.`, FIX_IDS_MATCH));
+      out.push(check('api.ids-match', label2, 'differs', `${differ.length} of ${plural(identified.length, 'call')} sent ${list(fields)} with another value than the page’s cookie, so the API and the script ${differ.every((c) => c.idRows.every((r) => !(r.sent && r.status === 'differs') || r.cookie === '_dyjsession')) ? 'count two sessions for one visitor' : 'see two visitors'}.${staleNote(differ)}`, FIX_IDS_MATCH));
     } else {
       const sent = identified.filter((c) => c.idRows.some((r) => r.sent));
       const compared = sent.filter((c) => c.idRows.some((r) => r.sent && r.status === 'ok'));

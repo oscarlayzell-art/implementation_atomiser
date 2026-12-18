@@ -118,13 +118,33 @@ test('a policy violation Chrome did report counts once, before the failed fetch'
 test('the page’s policy against DY’s list: unknown before 0.4.0, ok without one, differs when it blocks', () => {
   assert.equal(find(load(), 'errors.csp')?.status, 'unknown');
   assert.equal(find(load(), 'errors.csp')?.detail, 'This log is from a build before 0.4.0, which didn’t read the policy.');
-  const none = withCsp(load(), { enforce: [], report: ["default-src 'self'"] });
+  const none = withCsp(load(), { enforce: [], report: [] });
   assert.deepEqual([find(none, 'errors.csp')?.status, find(none, 'errors.csp')?.detail], ['ok', 'The page sets no Content Security Policy.']);
   const strict = withCsp(load(), { enforce: ["default-src 'self'; script-src 'self' https://*.dynamicyield.com 'unsafe-inline' 'unsafe-eval'; style-src * 'unsafe-inline'; img-src * data:"], report: [] });
   const c = find(strict, 'errors.csp')!;
   assert.equal(c.status, 'differs');
   assert.equal(c.detail, 'default-src doesn’t allow async-px-eu.dynamicyield.com, st-eu.dynamicyield.com or rcom-eu.dynamicyield.com.');
   assert.equal(c.fix, FIX_CSP);
+});
+
+test('a report-only policy blocks nothing: no failed request, and the CSP check notes it (0.7.37)', () => {
+  const STATIC = 'https://cdn-eu.dynamicyield.com/api/9876543/api_static.js';
+  const reported = withCsp(
+    load({ extra: [() => note(at(150), 'csp', { blocked: STATIC, directive: 'script-src-elem', disposition: 'report', source: '', line: 0 })] }),
+    { enforce: [], report: [] },
+  );
+  const r = errorsReport(reported);
+  assert.deepEqual(r.failed, [], 'the request went through');
+  assert.equal(find(reported, 'errors.failed')?.status, 'ok');
+  assert.deepEqual([find(reported, 'errors.csp')?.status, find(reported, 'errors.csp')?.detail], [
+    'na',
+    'The page enforces no Content Security Policy, so nothing of DY’s is blocked. A report-only policy reported api_static.js (script-src-elem): it only reports it for now, and would block it if the site enforced the policy.',
+  ]);
+  // Only the report-only header, no report raised yet: read against DY's list.
+  const header = withCsp(load(), { enforce: [], report: ["default-src 'self'"] });
+  assert.equal(find(header, 'errors.csp')?.status, 'na');
+  assert.match(find(header, 'errors.csp')?.detail ?? '', /^The page enforces no Content Security Policy, so nothing of DY’s is blocked\. A report-only policy would block DY if enforced: default-src doesn’t allow /);
+  assert.equal(find(header, 'errors.csp')?.fix, undefined, 'a note, not a fix');
 });
 
 test('the API hosts are checked once the site calls the API from the browser, and a <meta> policy counts', () => {

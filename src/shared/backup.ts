@@ -1,11 +1,13 @@
 // A backup of everything the Atomiser keeps in this browser: saved QA runs, earlier visits, fix
-// triage, test logins, recordings, and the panel's own settings and log marks. Saved as a JSON file
+// triage, recordings, and the panel's own settings and log marks. Saved as a JSON file
 // and restored into any build, so nothing is lost when the extension is loaded from a new folder or
 // on another computer. Pure: the panel reads and writes Chrome's storage (src/panel/saved-data.tsx).
 //
 // Restore adds, it never deletes: a key the browser lacks is taken from the file; lists are joined
 // (by id where items have one); objects are joined key by key; where both hold a plain value, the
 // browser's own wins.
+
+import { USAGE_KEY } from './usage.ts';
 
 export const BACKUP_TOOL = 'Implementation Atomiser';
 export const BACKUP_KIND = 'saved-data';
@@ -24,14 +26,17 @@ export interface Backup {
 }
 
 /** Keys that hold nothing worth carrying: stores removed from the Atomiser. */
-const DROPPED = [/^rec:/, /^runs:/];
+const DROPPED = [/^rec:/, /^runs:/, /^login:/];
 /** The panel's own localStorage keys. */
 export const isPanelKey = (k: string): boolean => /^ia[.:]/.test(k);
 
 export function makeBackup(local: Record<string, unknown>, panel: Record<string, string>, version: string, now: number): Backup {
   const p: Record<string, string> = {};
   for (const [k, v] of Object.entries(panel)) if (isPanelKey(k)) p[k] = v;
-  return { tool: BACKUP_TOOL, kind: BACKUP_KIND, version, exportedAt: now, local, panel: p };
+  // The usage trail stays on this computer: it leaves only by Export usage (0.7.40).
+  const { [USAGE_KEY]: _usage, ...rest } = local;
+  const kept = Object.fromEntries(Object.entries(rest).filter(([k]) => !DROPPED.some((re) => re.test(k))));
+  return { tool: BACKUP_TOOL, kind: BACKUP_KIND, version, exportedAt: now, local: kept, panel: p };
 }
 
 export const backupFileName = (now: number): string => {
@@ -111,6 +116,8 @@ export function restorePlan(current: Record<string, unknown>, currentPanel: Reco
     if (DROPPED.some((re) => re.test(k))) continue;
     // Which visits were open is the old browser's business; its visits are ended below.
     if (k === 'openVisits') continue;
+    // Usage stays with the computer it was recorded on.
+    if (k === USAGE_KEY) continue;
     const theirs = endOpenVisits(k, raw);
     const merged = mergeValue(current[k], theirs);
     if (JSON.stringify(merged) !== JSON.stringify(current[k])) local[k] = merged;
@@ -136,7 +143,6 @@ export interface SavedCounts {
   sites: number;
   qaRuns: number;
   visits: number;
-  logins: number;
 }
 
 /** What a store holds, in the terms the panel shows. */
@@ -144,25 +150,23 @@ export function countSaved(local: Record<string, unknown>): SavedCounts {
   const sites = new Set<string>();
   let qaRuns = 0;
   let visits = 0;
-  let logins = 0;
   for (const [k, v] of Object.entries(local)) {
-    const m = /^(qaRuns|visits|login|triage):(.+)$/.exec(k);
+    const m = /^(qaRuns|visits|triage):(.+)$/.exec(k);
     if (!m) continue;
     if (m[1] === 'qaRuns' && Array.isArray(v)) qaRuns += v.length;
     else if (m[1] === 'qaRuns' && isObj(v) && Array.isArray(v.runs)) qaRuns += v.runs.length;
     else if (m[1] === 'visits' && isObj(v) && Array.isArray(v.visits)) visits += v.visits.length;
-    else if (m[1] === 'login' && v) logins += 1;
     else continue;
     sites.add(m[2]);
   }
-  return { sites: sites.size, qaRuns, visits, logins };
+  return { sites: sites.size, qaRuns, visits };
 }
 
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 
-/** "3 QA runs, 7 earlier visits and 1 test login, on 2 sites" */
+/** "3 QA runs and 7 earlier visits, on 2 sites" */
 export function countsText(c: SavedCounts): string {
-  const parts = [c.qaRuns && n(c.qaRuns, 'QA run'), c.visits && n(c.visits, 'earlier visit'), c.logins && n(c.logins, 'test login')].filter(Boolean) as string[];
+  const parts = [c.qaRuns && n(c.qaRuns, 'QA run'), c.visits && n(c.visits, 'earlier visit')].filter(Boolean) as string[];
   if (!parts.length) return 'nothing saved yet';
   const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   return `${list}, on ${n(c.sites, 'site')}`;

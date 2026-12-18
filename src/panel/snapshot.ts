@@ -1,11 +1,11 @@
 // The picture of the panel for a report pack (0.8). Chrome can't photograph its own side panel
 // (captureVisibleTab takes the web page), so the panel draws itself: a copy of its page, with the
 // panel's own stylesheets and fonts inlined, inside an SVG <foreignObject>, painted onto a canvas.
-// The whole page, top to bottom, rail included, as on screen: masked IDs stay masked. The test
-// login is never drawn: its blocks are replaced by a line saying so.
+// The whole page, top to bottom, rail included, as on screen: masked IDs stay masked. Blocks
+// marked data-secret are never drawn: each is replaced by a line saying so.
 
-/** Elements that hold the test login, here or in Re-check. */
-const SECRET = '.qa-login, .rc-login, [data-secret]';
+/** Elements never drawn in a picture. */
+const SECRET = '[data-secret]';
 /** Chrome's canvas stops at 32,767 px a side; stay well inside it. */
 const MAX_SIDE = 30000;
 
@@ -95,7 +95,7 @@ export async function panelPicture(root: HTMLElement = document.getElementById('
     const note = document.createElement('div');
     note.className = el.className;
     note.setAttribute('style', 'padding:10px 12px;font-size:12px;color:#8a9088');
-    note.textContent = 'Test login: never in a report.';
+    note.textContent = 'Hidden: never in a report.';
     el.replaceWith(note);
   });
   // Nothing in the copy may load or run anything.

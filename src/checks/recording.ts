@@ -289,7 +289,7 @@ export function recordingOf(log: LogEntry[], site: string): Found {
         target: d.submit ?? d.password,
         before,
         signal: answered ? 'event:login-v1' : 'login',
-        label: login ? 'Sign in with the test login' : 'Sign up',
+        label: login ? 'Sign in: your turn' : 'Sign up',
         login: { user: d.user, password: d.password, submit: d.submit },
         first: n.t,
         last: n.t,
@@ -375,7 +375,7 @@ export function stepTitle(s: PlanStep): string {
   }
   if (s.kind === 'consent') return 'Cookie banner';
   if (s.kind === 'cart') return 'Add to Cart';
-  if (s.kind === 'login') return 'Sign in with the test login';
+  if (s.kind === 'login') return 'Sign in: your turn';
   if (s.kind === 'optout') return 'Withdraw consent';
   if (s.kind === 'order') return 'Test order: your turn';
   return s.action?.signal === 'engagement' ? 'Click on content Choose picked' : s.action?.label ?? 'Click';
@@ -430,7 +430,7 @@ export function journeyOf(log: LogEntry[], site: string): PlanStep[] {
   const steps: PlanStep[] = [];
   for (const { step } of items) {
     const prev = steps[steps.length - 1];
-    // The test login opens its own page.
+    // The sign-in opens its own page.
     if (step.kind === 'login' && prev?.kind === 'page' && prev.pageKey === step.pageKey) steps.pop();
     steps.push(step);
   }

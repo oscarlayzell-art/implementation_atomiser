@@ -5,7 +5,7 @@
 // fix is the catalogue's "Next step".
 
 import { fromPageClock, groupByPage, pageIndexAt, pagesOf, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
-import { formatGap, formatMs, formatOffset } from '../shared/text.ts';
+import { formatGap, formatMs, formatOffset, asSent } from '../shared/text.ts';
 import { clockOf, currentLoad, HAR_NO_HTML, HAR_ONLY, htmlHeadOf, isFullLoad, isHarLoad, isKnownLoad, notesOf, scriptFileOf, scriptRanAt, setByPage, unwatchedText } from './setup.ts';
 import {
   BURST_MS,
@@ -13,6 +13,7 @@ import {
   ctxData,
   ctxMoments,
   ctxOf,
+  clickedBetween,
   ctxText,
   dpxEvent,
   eventOrder,
@@ -25,7 +26,6 @@ import {
   pageFactsOf,
   pageViews,
   PAGE_TYPES,
-  productCtxAt,
   sameCtx,
   tabViews,
   type Ctx,
@@ -36,8 +36,6 @@ import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 const FIX_SET = "Set the context once, in the page's own code, above the DY scripts";
 const FIX_FORMAT = 'Send the type in capitals and data as an array of strings, with one SKU for a product page';
-const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
-const FIX_SKU_EMPTY = 'Send the SKU of the product added as productId';
 const FIX_CART = 'Build the cart context and Sync Cart from the same cart data';
 const FIX_SPA = 'Set the context on every route change, or enable context detection rules for the section';
 const FIX_CLEARED = 'Replace the context with the next one in a single step: never leave DY.recommendationContext empty, even for a moment between routes';
@@ -45,6 +43,21 @@ const FIX_LNG = 'Send lng as text: the locale your product feed uses, such as en
 
 /** Without a load event, a change this soon after the start still counts as during the load. */
 const LOADING_MS = 3000;
+
+/**
+ * Whether the visitor clicked after the context value before this one and up to this change: the
+ * change came from their action (a sign-in overlay, a variant picked), so it is a new page view
+ * they asked for, never a switch while the page loads, however late the window's load event fires.
+ */
+function afterClick(group: PageGroup, moments: CtxMoment[], i: number): boolean {
+  return i > 0 && clickedBetween(group, moments[i - 1].t, moments[i].t);
+}
+
+/** A change while the page still loads, with no click of the visitor's behind it. */
+function whileLoading(group: PageGroup, moments: CtxMoment[], i: number, loaded: number | null): boolean {
+  const m = moments[i];
+  return (loaded === null ? m.at < LOADING_MS : m.at <= loaded) && !afterClick(group, moments, i);
+}
 
 /** When DY's script read the context on a load: when api_dynamic.js ran, else api_static.js. */
 function readAt(group: PageGroup): number | null {
@@ -404,9 +417,10 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
   // A value the page replaced before DY's script read the context is no switch DY sees: it reads the
   // last one. A change after that, while the page still loads, is; later changes are page views.
   const before = ran === null ? [] : moments.filter((m) => m.at <= ran);
-  const during = (m: CtxMoment) => (ran === null || m.at > ran) && (loaded === null ? m.at < LOADING_MS : m.at <= loaded);
-  const switched = moments.findIndex((m, i) => i > 0 && during(m));
-  const later = moments.slice(1).filter((m) => !during(m) && (ran === null || m.at > ran));
+  const during = (i: number) => (ran === null || moments[i].at > ran) && whileLoading(group, moments, i, loaded);
+  const switched = moments.findIndex((_, i) => i > 0 && during(i));
+  const later = moments.slice(1).filter((m, j) => !during(j + 1) && (ran === null || m.at > ran));
+  const clicked = new Set(moments.filter((_, i) => afterClick(group, moments, i)));
   const resets = before.length > 1
     ? `Set ${before.length} different ways between ${formatMs(before[0].at)} and ${formatMs(before.at(-1)!.at)}, before ${file} ran at ${formatMs(ran!)}: DY read only the last.`
     : '';
@@ -422,7 +436,7 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
       : burst
         ? when(check('context.steady', STEADY, 'differs', `${burst.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}`).join(', then ')}: ${burst.length === 2 ? 'a change' : `${burst.length - 1} changes`} within ${formatGap(burst.at(-1)!.t - burst[0].t)}, with no click between. DY counts each change as a page view.`, FIX_BURST), burst[1].t)
         : later.length
-        ? check('context.steady', STEADY, 'ok', `${resets || 'Steady while the page loaded.'} Later it changed to ${list(later.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}`))}, and DY counts each change as a page view.`)
+        ? check('context.steady', STEADY, 'ok', `${resets || 'Steady while the page loaded.'} Later it changed to ${list(later.map((m) => `${ctxText(m.ctx)} at ${formatOffset(m.at)}${clicked.has(m) ? ' after a click' : ''}`))}, and DY counts each change as a page view.`)
         : resets
           ? check('context.steady', STEADY, 'ok', resets)
           : moments.length
@@ -432,22 +446,25 @@ function timingChecks(group: PageGroup, moments: CtxMoment[]): Check[] {
   return out;
 }
 
-/** SKUs in a cart array, such as Sync Cart's or Add to Cart's. */
-function cartSkus(cart: unknown): string[] {
-  return Array.isArray(cart) ? cart.map((x) => dataOf(x).productId).filter((x) => x !== undefined && x !== null).map(String) : [];
+/** SKUs in a cart array, such as Sync Cart's or Add to Cart's. With raw, notes each as it was sent. */
+function cartSkus(cart: unknown, raw?: Map<string, unknown>): string[] {
+  if (!Array.isArray(cart)) return [];
+  const ids = cart.map((x) => dataOf(x).productId).filter((x) => x !== undefined && x !== null);
+  if (raw) for (const x of ids) if (!raw.has(String(x))) raw.set(String(x), x);
+  return ids.map(String);
 }
 
 /**
  * The first event after a moment that lists the whole cart (Add to Cart, Sync Cart and others
  * send it), with the SKUs added or removed from that moment up to it.
  */
-function laterCart(log: LogEntry[], from: number): { t: number; name: string; skus: string[]; touched: Set<string> } | null {
+function laterCart(log: LogEntry[], from: number, raw?: Map<string, unknown>): { t: number; name: string; skus: string[]; touched: Set<string> } | null {
   const touched = new Set<string>();
   for (const e of log.filter(isDpx).filter((x) => x.t > from).sort((a, b) => a.t - b.t)) {
     const ev = dpxEvent(e);
     const id = ev.props?.productId;
     if ((ev.dyType === 'add-to-cart-v1' || ev.dyType === 'remove-from-cart-v1') && id !== undefined && id !== null && id !== '') touched.add(String(id));
-    if (Array.isArray(ev.props?.cart)) return { t: e.t, name: ev.name || 'event', skus: cartSkus(ev.props!.cart), touched };
+    if (Array.isArray(ev.props?.cart)) return { t: e.t, name: ev.name || 'event', skus: cartSkus(ev.props!.cart, raw), touched };
   }
   return null;
 }
@@ -494,7 +511,6 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
   const out: Check[] = [];
   const events = group.entries.filter(isDpx).map((e) => ({ e, ev: dpxEvent(e) }));
   const views = pageViews(group);
-  const types = new Set([...moments.map((m) => m.ctx.type), ...views.map((x) => x.ctx?.type)]);
 
   // Each page view should carry a context the page set: anything else came from somewhere else.
   const set = moments.filter((m) => m.source !== 'dy');
@@ -509,26 +525,8 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
       : check('context.received', RECEIVED, 'ok', `${views.length === 1 ? 'The page view' : `All ${views.length} page views`} carried the context the page set.`));
   }
 
-  if (types.has('PRODUCT')) {
-    const SKU = 'Same SKU as the Add to Cart on this page';
-    // Against the product page's own context, even where the page switched to CART as it added.
-    const adds = events
-      .filter((x) => x.ev.dyType === 'add-to-cart-v1')
-      .map((x) => ({ t: x.e.t, id: x.ev.props?.productId, ctx: productCtxAt(moments, views, x.e.t) }))
-      .filter((x) => x.ctx !== null);
-    const off = adds.filter((x) => String(x.id ?? '') !== ctxData(x.ctx)[0]);
-    const skus = [...new Set(adds.map((x) => ctxData(x.ctx)[0]))];
-    const sent = (id: unknown) => (id === undefined || id === null ? 'no productId' : id === '' ? 'an empty productId ("")' : `productId ${String(id)}`);
-    const which = off.length === adds.length ? (adds.length === 1 ? 'Add to Cart' : `All ${adds.length} Add to Cart events`) : `${off.length} of ${adds.length} Add to Cart events`;
-    out.push(when(
-      !adds.length
-        ? check('context.sku', SKU, 'unknown', 'No Add to Cart on this page yet.')
-        : off.length
-          ? check('context.sku', SKU, 'differs', `${which} sent ${list([...new Set(off.map((x) => sent(x.id)))])}, but the context said ${list([...new Set(off.map((x) => ctxData(x.ctx)[0] ?? '(none)'))])}.`, off.every((x) => x.id === undefined || x.id === null || x.id === '') ? FIX_SKU_EMPTY : FIX_SKU)
-          : check('context.sku', SKU, 'ok', `Add to Cart sent productId ${list(skus)}, the same SKU as the context${adds.length > 1 ? `, ${adds.length} times` : ''}.`),
-    // With no Add to Cart yet, the check belongs to the product page.
-    (off[0] ?? adds[0])?.t ?? moments.find((m) => m.ctx.type === 'PRODUCT')?.t ?? views.find((v) => v.ctx?.type === 'PRODUCT')?.e.t));
-  }
+  // An Add to Cart's productId against the product page's SKU is the Events page's productId check
+  // (it was judged here too until 0.7.37); the page's summary line still reads it.
 
   // DY credits an Add to Cart to the campaigns of the page context it last received.
   const added = events.filter((x) => x.ev.dyType === 'add-to-cart-v1');
@@ -556,11 +554,16 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
   if (cartAt) {
     const CART = "Cart context matches the cart in DY's cart events";
     const skus = ctxData(cartAt.ctx);
+    // Each SKU as it was sent, so a string shows in quotes and a number bare: the context's, then DY's events'.
+    const ctxRaw = new Map<string, unknown>(Array.isArray(cartAt.ctx.data) ? (cartAt.ctx.data as unknown[]).map((x) => [String(x), x]) : []);
+    const evRaw = new Map<string, unknown>();
+    const inCtx = (xs: string[]) => list(xs.map((x) => asSent(ctxRaw.has(x) ? ctxRaw.get(x) : x)));
+    const inEvents = (xs: string[]) => list(xs.map((x) => asSent(evRaw.has(x) ? evRaw.get(x) : x)));
     // Events sent with the cart context, or just before it, count; later ones change the cart again.
     const upTo = cartAt.t + PAIR_MS;
     const syncs = events.filter((x) => x.ev.dyType === 'sync-cart-v1');
     const sync = syncs.filter((x) => x.e.t <= upTo).at(-1) ?? syncs[0];
-    const synced = sync ? cartSkus(sync.ev.props?.cart) : null;
+    const synced = sync ? cartSkus(sync.ev.props?.cart, evRaw) : null;
     // The SKUs in the cart by DY's own events: the latest one before the cart context that listed
     // the whole cart (Add to Cart sends it, with items from earlier visits), then each add and
     // remove after it. Without one, the SKUs added in this visit and not removed since.
@@ -573,12 +576,13 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
       const ev = dpxEvent(e);
       const id = ev.props?.productId;
       const has = id !== undefined && id !== null && id !== '';
+      if (has && !evRaw.has(String(id))) evRaw.set(String(id), id);
       if (Array.isArray(ev.props?.cart) && (ev.dyType === 'add-to-cart-v1' || ev.dyType === 'sync-cart-v1' || ev.dyType === 'remove-from-cart-v1')) {
         inCart.clear();
         listedBy.clear();
         listing = { name: ev.name || 'event', t: e.t };
         addsSince = 0;
-        for (const sku of cartSkus(ev.props!.cart)) {
+        for (const sku of cartSkus(ev.props!.cart, evRaw)) {
           inCart.add(sku);
           listedBy.set(sku, listing);
         }
@@ -601,20 +605,20 @@ function signalChecks(log: LogEntry[], groups: PageGroup[], group: PageGroup, mo
     const offSync = synced ? [...new Set([...synced.filter((s) => !skus.includes(s)), ...skus.filter((s) => !synced.includes(s))])] : [];
     // A later event's cart lists the whole cart: what it holds that nothing added in between was
     // in the cart here too, such as an item added on an earlier visit.
-    const later = laterCart(log, upTo);
+    const later = laterCart(log, upTo, evRaw);
     const before = later ? later.skus.filter((s) => !later.touched.has(s) && !skus.includes(s)) : [];
     const was = (n: number) => (n === 1 ? 'was' : 'were');
     const missingText = [
-      missingAdded.length ? `${list(missingAdded)} ${was(missingAdded.length)} added in this visit` : '',
-      missingListed.length ? `the ${listedBy.get(missingListed[0])!.name} ${formatGap(cartAt.t - listedBy.get(missingListed[0])!.t)} before listed ${list(missingListed)} in the cart` : '',
+      missingAdded.length ? `${inEvents(missingAdded)} ${was(missingAdded.length)} added in this visit` : '',
+      missingListed.length ? `the ${listedBy.get(missingListed[0])!.name} ${formatGap(cartAt.t - listedBy.get(missingListed[0])!.t)} before listed ${inEvents(missingListed)} in the cart` : '',
     ].filter(Boolean).join(', and ');
     out.push(when(
       offSync.length
-        ? check('context.cart', CART, 'differs', `The cart context lists ${skus.length ? list(skus) : 'nothing'}, but Sync Cart lists ${synced!.length ? list(synced!) : 'nothing'}.`, FIX_CART)
+        ? check('context.cart', CART, 'differs', `The cart context lists ${skus.length ? inCtx(skus) : 'nothing'}, but Sync Cart lists ${synced!.length ? inEvents(synced!) : 'nothing'}.`, FIX_CART)
         : missing.length
-          ? check('context.cart', CART, 'differs', `${missingText[0].toUpperCase()}${missingText.slice(1)}, but the cart context lists ${skus.length ? list(skus) : 'nothing'}, and no Remove from Cart was seen.`, FIX_CART)
+          ? check('context.cart', CART, 'differs', `${missingText[0].toUpperCase()}${missingText.slice(1)}, but the cart context lists ${skus.length ? inCtx(skus) : 'nothing'}, and no Remove from Cart was seen.`, FIX_CART)
           : before.length
-            ? check('context.cart', CART, 'differs', `The cart context lists ${skus.length ? list(skus) : 'nothing'}, but the ${later!.name} ${formatGap(later!.t - cartAt.t)} later listed ${list(before)} in the cart, and no Add to Cart for ${before.length === 1 ? 'it' : 'them'} came in between, so ${before.length === 1 ? 'it was' : 'they were'} in the cart here already.`, FIX_CART)
+            ? check('context.cart', CART, 'differs', `The cart context lists ${skus.length ? inCtx(skus) : 'nothing'}, but the ${later!.name} ${formatGap(later!.t - cartAt.t)} later listed ${inEvents(before)} in the cart, and no Add to Cart for ${before.length === 1 ? 'it' : 'them'} came in between, so ${before.length === 1 ? 'it was' : 'they were'} in the cart here already.`, FIX_CART)
           : !synced && !adds && !listing
             ? check('context.cart', CART, 'unknown', 'No Sync Cart or Add to Cart to compare with yet.')
             : check('context.cart', CART, 'ok', `${skus.length} SKU${skus.length === 1 ? '' : 's'}, the same as ${[
@@ -722,10 +726,11 @@ function historyOf(groups: PageGroup[]): HistoryRow[] {
         // Replaced before DY's script read it: DY saw only the last value.
         rows.push({ t: m.t, ctx: m.ctx, path, note: `Set again at ${formatMs(m.at)}, before DY's script read it`, status: 'ok' });
       } else {
-        const during = loaded === null ? m.at < LOADING_MS : m.at <= loaded;
+        const during = whileLoading(group, moments, i, loaded);
+        const how = afterClick(group, moments, i) ? 'after a click' : 'after the page loaded';
         rows.push({
           t: m.t, ctx: m.ctx, path,
-          note: during ? `Switched at ${formatMs(m.at)}, while the page loaded` : `Changed at ${formatOffset(m.at)}, after the page loaded${m.by ? `, ${m.by}` : ''}`,
+          note: during ? `Switched at ${formatMs(m.at)}, while the page loaded` : `Changed at ${formatOffset(m.at)}, ${how}${m.by ? `, ${m.by}` : ''}`,
           status: during ? 'differs' : 'ok',
         });
       }
@@ -790,7 +795,7 @@ function statusOf(checks: Check[]): CheckStatus {
   return 'ok';
 }
 
-function lineOf(p: Omit<ContextPage, 'line'>): string {
+function lineOf(p: Omit<ContextPage, 'line'>, sameAdd = false): string {
   if (!p.ctx) return p.dyRan ? 'DY ran, the page set nothing' : 'No context';
   const bad = p.checks.find((c) => c.status === 'differs');
   if (bad) return shortOf(bad.detail);
@@ -799,7 +804,7 @@ function lineOf(p: Omit<ContextPage, 'line'>): string {
   const data = ctxData(p.ctx);
   const has = (id: string) => p.checks.some((c) => c.id === id && c.status === 'ok');
   if (p.ctx.type === 'CATEGORY' && data.length) return data.join(' › ');
-  if (p.ctx.type === 'PRODUCT' && data.length) return has('context.sku') ? `SKU ${data[0]}, the same as the Add to Cart` : `SKU ${data[0]}`;
+  if (p.ctx.type === 'PRODUCT' && data.length) return sameAdd ? `SKU ${data[0]}, the same as the Add to Cart` : `SKU ${data[0]}`;
   if (p.ctx.type === 'CART') return !data.length ? 'An empty cart' : `${data.length} SKU${data.length === 1 ? '' : 's'}${has('context.cart') ? ", the same as DY's cart events" : ''}`;
   if (p.index > 0) return 'Changed with the URL';
   return `Set before the scripts${p.views === 1 ? ', one page view' : p.views > 1 ? `, ${p.views} page views` : ''}`;
@@ -858,8 +863,17 @@ function pagesOfLoad(group: PageGroup, moments: CtxMoment[], timing: Check[], si
       views,
       dyRan,
     };
-    return { ...p, line: lineOf(p) };
+    // The Events page judges each Add to Cart's productId: every one on this page sent the page's SKU.
+    const sku = ctx?.type === 'PRODUCT' ? ctxData(ctx)[0] : undefined;
+    const adds = sku === undefined ? [] : group.entries.filter(isDpx).filter((e) => indexAt(e.t) === index).map(dpxEvent).filter((ev) => ev.dyType === 'add-to-cart-v1');
+    return { ...p, line: lineOf(p, adds.length > 0 && adds.every((ev) => ev.props?.productId === sku)) };
   });
+}
+
+/** The Context page's "Set before the scripts run" for one load: Setup shows the same verdict. */
+export function contextBeforeCheck(group: PageGroup): Check {
+  const timing = timingChecks(group, ctxMoments(group));
+  return timing.find((c) => c.id === 'context.before') ?? check('context.before', 'Set before the scripts run', 'unknown', unwatchedText(group));
 }
 
 /** One load's own checks and its pages, without the tab-wide parts (map, history). */

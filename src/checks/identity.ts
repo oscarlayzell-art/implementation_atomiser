@@ -3,6 +3,7 @@
 // Rules: the TAM identification write-up and the check catalogue (plan doc, tab 2); each fix is
 // that catalogue's "Next step".
 
+import { chooseAnswer, isApiUrl, type ChooseAnswer } from '../shared/api.ts';
 import { daysToExpiry, parseSetCookie } from '../shared/decode.ts';
 import { isDyHost, isDyName } from '../shared/dy.ts';
 import { blindCookieReads, cookiesUnread, fromPageClock, groupByPage, type CookieInfo, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
@@ -103,6 +104,8 @@ export interface ConsentReport {
   /** Each value it took on the latest load that had one, in order. */
   steps: ConsentStep[];
   checks: Check[];
+  /** The banner row's Accept part on its own (consent.accept also judges an opt-out, N11). */
+  accept: Check | null;
 }
 
 /** DY's copy of an ID in local storage. */
@@ -450,11 +453,135 @@ function arrivalsWithout(log: LogEntry[], loads: Load[], site: string | null): A
   return out;
 }
 
+/** A DY session's life: DY's script gives _dyjsession 30 minutes (max-age 1800), and Choose's maxAge says the same. */
+const SESSION_MIN_MS = 25 * 60_000;
+const SESSION_MAX_MS = 35 * 60_000;
+const FIX_SESSION_LIFE = 'Where the site writes _dyjsession, give it Max-Age=1800 (30 minutes), as DY’s script does';
+
+/** The _dyjsession values Choose returned in the browser, with the maxAge (seconds) each came with. */
+function chooseSessions(log: LogEntry[]): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  for (const e of log) {
+    if (e.k !== 'note' || (e.kind !== 'fetch-response' && e.kind !== 'xhr-response')) continue;
+    const d = dataOf(e.data);
+    if (typeof d.url !== 'string' || !isApiUrl(d.url)) continue;
+    let answer = d.api ? (d.api as ChooseAnswer) : null;
+    if (!answer && typeof d.body === 'string' && d.cut !== true) {
+      try {
+        answer = chooseAnswer(JSON.parse(d.body));
+      } catch {
+        answer = null;
+      }
+    }
+    for (const c of answer?.cookies ?? []) if (c.name === '_dyjsession' && c.value) out.set(c.value, c.maxAge);
+  }
+  return out;
+}
+
+/**
+ * _dyjsession lasts about 30 minutes, whoever writes it (N14, 0.7.56). A site may write it (one that
+ * calls the API before DY's script copies it from Choose's answer), but a session that outlives
+ * 30 minutes idle, or one that ends with the browser, isn't DY's session. For a value Choose
+ * returned in the browser, a life too short or none at all is api.cookies-set's finding (set
+ * without the maxAge Choose returned); this judges only a life longer than that maxAge.
+ */
+function sessionLifeCheck(log: LogEntry[], groups: PageGroup[], events: SetEvent[]): Check | null {
+  const LABEL = '_dyjsession lasts about 30 minutes';
+  const fromChoose = chooseSessions(log);
+  const writes = events.filter((x) => x.name === '_dyjsession' && !x.deleted && x.lifeMs !== undefined);
+  if (!writes.length) return null;
+  const off = writes.filter((x) => {
+    if (!fromChoose.has(x.value)) return x.lifeMs === null || x.lifeMs! < SESSION_MIN_MS || x.lifeMs! > SESSION_MAX_MS;
+    const age = fromChoose.get(x.value);
+    return x.lifeMs !== null && x.lifeMs! > Math.max(SESSION_MAX_MS, (age ?? 0) * 1000 + 5 * 60_000);
+  });
+  const who = (x: SetEvent) => (x.how === 'server' ? 'by the site’s server (Set-Cookie)' : x.how === 'script' ? (x.byDy ? 'by DY’s script' : x.by) : 'by something the log didn’t see');
+  if (off.length) {
+    const w = off[0];
+    const g = [...groups].reverse().find((x) => x.page && x.page.t <= w.t) ?? null;
+    const where = g ? ` at ${formatMs(clockOf(g).rel(w.t))} on ${pathOf(g.page!.url)}` : '';
+    const life = w.lifeMs === null ? 'no expiry, so it lasts until the browser closes' : `a life of ${lifeLabel(w.lifeMs!)}`;
+    const age = fromChoose.get(w.value);
+    const want = age ? ` and as Choose’s maxAge (${lifeLabel(age * 1000)}) said` : '';
+    return check('identity.session-life', LABEL, 'differs',
+      `_dyjsession was written ${who(w)}${where} with ${life}. A DY session lasts about 30 minutes, as DY’s script gives it${want}${off.length > 1 ? ` (${off.length} writes like this)` : ''}.`, FIX_SESSION_LIFE);
+  }
+  const count = (f: (x: SetEvent) => boolean, what: string) => {
+    const n = writes.filter(f).length;
+    return n ? `${n} ${what}` : null;
+  };
+  const parts = [count((x) => x.how === 'script' && x.byDy, 'by DY’s script'), count((x) => x.how === 'script' && !x.byDy, 'by the site’s code'),
+    count((x) => x.how === 'server', 'by the site’s server'), count((x) => x.how === 'unknown', 'by something the log didn’t see')].filter(Boolean);
+  return check('identity.session-life', LABEL, 'ok', `Every write gave it about 30 minutes (${parts.join(', ')}).`);
+}
+
 /**
  * The Identity report. When the visitor opted out and _dyid_server went with it, the cookie checks
  * judge it as it was just before it was removed (a go-live journey ends with the opt-out, and the
  * checks still have to say how the site set it); `before` says when, for the pages to say so.
  */
+const FIX_STABLE = 'Find what deletes or rewrites _dyid. Only DY’s script writes it, and only an opt-out should remove it';
+const FIX_WRITER = 'Remove the code that writes _dyid: DY’s script writes it';
+const FIX_FLIP = 'Set DY.userActiveConsent once per page, from the consent tool’s stored choice: never false first and then true';
+
+/**
+ * _dyid through the visit (0.7.41, Oscar's suggestion): it keeps one value, and it goes only when the
+ * visitor opts out. An opt-out is DY.userActiveConsent turning false around the deletion; one the
+ * page turns back to true on the same load with no click in between is the page flipping consent
+ * by itself, not the visitor. After a real opt-out, a new _dyid on opting back in is expected.
+ */
+function stableCheck(log: LogEntry[], groups: PageGroup[], steps: ConsentStep[], events: SetEvent[] = []): Check | null {
+  const LABEL = '_dyid stays the same all visit';
+  const changes = log
+    .filter((e): e is Extract<LogEntry, { k: 'cookie-change' }> => e.k === 'cookie-change' && e.cookie.name === '_dyid')
+    .filter((e) => !(e.removed && (e.cause === 'overwrite' || e.cause === 'expired')))
+    .sort((a, b) => a.t - b.t);
+  if (!changes.length) return null;
+  const where = (t: number) => {
+    const g = [...groups].reverse().find((x) => x.page && x.page.t <= t) ?? null;
+    return g ? `at ${formatMs(clockOf(g).rel(t))} on ${pathOf(g.page!.url)}` : '';
+  };
+  const tail = (v: string) => `…${v.slice(-6)}`;
+  const clicked = (from: number, to: number) => log.some((e) => e.k === 'note' && (e.kind === 'user-click' || e.kind === 'user-choice') && e.t >= from && e.t <= to);
+  let known: string | null = null;
+  let writes = 0;
+  let optOuts = 0;
+  for (let i = 0; i < changes.length; i++) {
+    const e = changes[i];
+    if (!e.removed) {
+      writes++;
+      if (known !== null && e.cookie.value !== known) {
+        return check('identity.stable', LABEL, 'differs', `_dyid changed from ${tail(known)} to ${tail(e.cookie.value)} ${where(e.t)}, and the visitor hadn’t opted out: one visitor, two IDs.`, FIX_STABLE);
+      }
+      known = e.cookie.value;
+      continue;
+    }
+    // Deleted: DY removes it when consent turns false, so the page's value just around it says why.
+    const off = steps.find((x) => x.accepted === false && Math.abs(x.t - e.t) <= 1000) ?? null;
+    if (!off) return check('identity.stable', LABEL, 'differs', `_dyid was deleted ${where(e.t)}, and the visitor hadn’t opted out.`, FIX_STABLE);
+    const back = steps.find((x) => x.t > off.t && x.accepted === true) ?? null;
+    const sameLoad = back && groups.some((g) => g.page && g.page.t <= off.t && !groups.some((h) => h.page && h.page.t > g.page!.t && h.page.t <= back.t) && g.entries.length);
+    if (back && sameLoad && !clicked(off.t - 1000, back.t)) {
+      const rewrite = changes.slice(i + 1).find((x) => !x.removed) ?? null;
+      const after = rewrite ? ` DY wrote it back ${Math.round(rewrite.t - e.t)} ms later${rewrite.cookie.value === e.cookie.value ? ' with the same value' : `, as a new ID (${tail(rewrite.cookie.value)}): the visitor became a new one`}.` : '';
+      return check('identity.stable', LABEL, 'differs', `The page set DY.userActiveConsent to accepted: false ${where(off.t)}${off.by ? ` (${off.by})` : ''}, and back to true ${Math.round(back.t - off.t)} ms later, with no click, so DY deleted _dyid.${after}`, FIX_FLIP);
+    }
+    optOuts++;
+    known = null;
+  }
+  // Only DY's script writes _dyid (N13, 0.7.57): a write by the site's code or server differs even
+  // when it keeps the value, as it sets the cookie's life and can leave a stale ID behind.
+  const bySite = events.filter((x) => x.name === '_dyid' && !x.deleted && ((x.how === 'script' && !x.byDy) || x.how === 'server'));
+  if (bySite.length) {
+    const w = bySite[0];
+    const who = w.how === 'server' ? 'by the site’s server (Set-Cookie)' : w.by;
+    const life = w.lifeMs === null ? ', as a session cookie' : w.lifeMs !== undefined ? `, with a life of ${lifeLabel(w.lifeMs)}` : '';
+    return check('identity.stable', LABEL, 'differs',
+      `_dyid was written ${who} ${where(w.t)}${life}. Only DY’s script writes _dyid; the site copies it into _dyid_server, never the other way${bySite.length > 1 ? ` (${bySite.length} writes like this)` : ''}.`, FIX_WRITER);
+  }
+  return check('identity.stable', LABEL, 'ok', `${known ? `One value all visit (${tail(known)}), written ${writes === 1 ? 'once' : `${writes} times`}` : 'Never rewritten with another value'}${optOuts ? `; deleted only when the visitor opted out${optOuts > 1 ? ` (${optOuts} times)` : ''}` : ', never deleted'}.`);
+}
+
 export function identityReport(log: LogEntry[]): IdentityReport {
   const r = judgeIdentity(log);
   const at = r.removedAt;
@@ -463,11 +590,12 @@ export function identityReport(log: LogEntry[]): IdentityReport {
   if (!before.dyidServer) return r;
   // One row per check: the cookie as it was before the opt-out, then what the opt-out did. The
   // cookie written again after it (with _dyid gone) mustn't add a second set of the same rows.
-  const carried = before.checks.filter((c) => c.id !== 'identity.present' && c.id !== 'identity.opt-out');
+  const carried = before.checks.filter((c) => c.id !== 'identity.present' && c.id !== 'identity.opt-out' && c.id !== 'identity.stable');
   const ids = new Set(carried.map((c) => c.id));
   const present = r.checks.filter((c) => c.id === 'identity.present');
   const optOut = r.checks.filter((c) => c.id === 'identity.opt-out');
   const rest = r.checks.filter((c) => c.id !== 'identity.present' && c.id !== 'identity.opt-out' && !ids.has(c.id));
+  // identity.stable follows the whole visit, so it comes from the full log (it isn't in carried).
   return {
     ...r,
     checks: [...present, ...carried, ...rest, ...optOut],
@@ -575,10 +703,10 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
       const load = loads[s.load];
       const fromPage = load?.group.page && s.by.split('#')[0] === load.group.page.url.split('#')[0];
       const also = scripted.at(-1);
-      checks.push(check('identity.server', BY, 'ok', `Set-Cookie${fromPage ? '' : ` from ${pathOf(s.by)}`}${at(s.at)}${also ? `. Also written ${also.by}${at(also.at)}` : ''}`));
+      checks.push({ ...check('identity.server', BY, 'ok', `Set-Cookie${fromPage ? '' : ` from ${pathOf(s.by)}`}${at(s.at)}${also ? `. Also written ${also.by}${at(also.at)}` : ''}`), value: 'Set-Cookie' });
     } else if (scripted.length) {
       const s = scripted.at(-1)!;
-      checks.push(check('identity.server', BY, 'differs', `Written ${s.by}${at(s.at)}, not by a Set-Cookie header`, "Set it in the server's Set-Cookie header"));
+      checks.push({ ...check('identity.server', BY, 'differs', `Written ${s.by}${at(s.at)}, not by a Set-Cookie header`, "Set it in the server's Set-Cookie header"), value: 'A script' });
     } else if (sets.length && har) {
       checks.push(check('identity.server', BY, 'unknown', 'Seen in a request’s Cookie header, but no Set-Cookie for it is in this HAR. A script set it (a HAR doesn’t show those), or it was set before the HAR began.'));
     } else if (sets.length) {
@@ -656,7 +784,26 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
     // A HAR shows Set-Cookie headers but not a script writing the cookie, so only the server's
     // sets count there, and a load without one may still have been renewed by a script.
     const setOn = eligible.filter((l) => sets.some((x) => x.load === l.index && (!har || x.how === 'server')));
-    checks.push(
+    // When every renewal came from one call that isn't the page itself (such as a site's own
+    // recommendations call), say so: that call, not the page response, is what renews it.
+    const renewals = sets.filter((x) => setOn.some((l) => l.index === x.load));
+    const notPage = (x: SetEvent) => x.how === 'server' && loads[x.load]?.group.page && x.by.split('#')[0] !== loads[x.load].group.page!.url.split('#')[0];
+    const callOf = (url: string) => {
+      try {
+        const u = new URL(url);
+        return u.search.length > 1 ? u.search.slice(1) : u.pathname;
+      } catch {
+        return url;
+      }
+    };
+    const onlyCall = renewals.length && renewals.every(notPage) && new Set(renewals.map((x) => callOf(x.by))).size === 1 ? callOf(renewals[0].by) : null;
+    const missedN = eligible.length - setOn.length;
+    const onlyText = onlyCall
+      ? `. Only the site’s ${onlyCall} call set it, never a page response, so on the other ${missedN} ${missedN === 1 ? 'load' : 'loads'} its year never restarts`
+      : null;
+    const marks = eligible.map((l) => ({ t: l.group.page?.t ?? 0, url: l.group.page?.url ?? '', ok: setOn.includes(l) }));
+    const counted = (c: Check): Check => (eligible.length ? { ...c, value: `${setOn.length} of ${eligible.length}`, loads: marks } : c);
+    checks.push(counted(
       !eligible.length
         ? check('identity.every-load', EVERY, 'unknown', har ? 'No page load in this HAR sent or set an ID.' : 'No full page load seen yet')
         : har && setOn.length < eligible.length
@@ -664,9 +811,9 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
             `A Set-Cookie for it on ${setOn.length} of ${plural(eligible.length, 'load')}${renewText(eligible.filter((l) => !setOn.includes(l)), setOn.length)}. A HAR doesn’t show a script writing it, which may have renewed it on the others.`)
         : setOn.length === eligible.length
           ? check('identity.every-load', EVERY, 'ok', `${setOn.length} of ${plural(eligible.length, 'load')}`)
-          : check('identity.every-load', EVERY, 'differs', `${setOn.length} of ${plural(eligible.length, 'load')}${renewText(eligible.filter((l) => !setOn.includes(l)), setOn.length)}`,
+          : check('identity.every-load', EVERY, 'differs', `${setOn.length} of ${plural(eligible.length, 'load')}${onlyText ?? renewText(eligible.filter((l) => !setOn.includes(l)), setOn.length)}`,
             'Send it in a Set-Cookie header on every page load, from the page response or another call to the site'),
-    );
+    ));
   }
 
   // ---- Removed on opt-out ---------------------------------------------------------------------
@@ -703,6 +850,8 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
 
   // ---- Consent --------------------------------------------------------------------------------
   const used = allSteps.length > 0;
+  // _dyid through the visit: judged here first, so consent.timing doesn't repeat its finding (R13).
+  const stable = har ? null : stableCheck(log, groups, allSteps, events);
   const consentChecks: Check[] = [];
   const latest = allSteps.at(-1);
   if (har) {
@@ -734,12 +883,18 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
     const last = timed.at(-1);
     const changedOn = timed.filter((x) => x.changed);
     const lastChange = changedOn.at(-1)?.changed;
-    const then = lastChange
+    // A page turning consent false and back by itself is identity.stable's finding, with its own
+    // ticket: consent.timing doesn't say it again (R13, 0.7.54).
+    const flipOwned = stable?.status === 'differs' && lastChange?.accepted === false && /back to true/.test(stable.detail);
+    const then = lastChange && !flipOwned
       ? ` ${changedOn.length === timed.length ? (timed.length > 1 ? 'On every load it' : 'It') : `On ${changedOn.length} of ${timed.length} loads it`} then changed to ${lastChange.accepted} after api_static.js ran${changedOn.length > 1 ? ` (${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)} on the last)` : `, ${lastChange.how === 'seen' ? 'seen ' : ''}at ${formatMs(lastChange.at)}`}.`
       : '';
     consentChecks.push(
       !timed.length
         ? check('consent.timing', TIMING, 'unknown', "api_static.js hasn't run on a watched page yet.")
+        // No true or false at all: consent.value already says so, so the timing can't be judged (R13).
+        : late.length && accepted(value) === null && timed.every((x) => x.set === null)
+          ? check('consent.timing', TIMING, 'unknown', 'No true or false value to time yet: see “Has a true or false value”.')
         : late.length
           ? check('consent.timing', TIMING, 'differs',
             `${late.every((x) => x.set === null) && allSteps.some((x) => x.accepted === null) ? 'No true or false accepted' : 'Not set'} before api_static.js ran on ${late.length} of ${plural(timed.length, 'load')}${late.at(-1)!.set !== null ? `: set at ${formatMs(late.at(-1)!.set!)}, after it ran at ${formatMs(late.at(-1)!.ran)}` : ''}.${then}`,
@@ -807,10 +962,12 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
   // update it whenever consent changes), and later loads start with it. A site can show its banner,
   // store the choice and never tell DY, which then keeps the visitor opted out.
   const accept = har ? null : acceptCheck(log, loads, allSteps, now, !!dyid);
-  if (accept) {
+  // Opting out in the banner must reach DY on that page too (N11): the same row, one banner finding.
+  const banner = bannerCheck(accept, har ? null : withdrawCheck(log, loads, allSteps, now));
+  if (banner) {
     // It leads: it says why the other consent rows differ.
-    if (accept.status === 'differs') consentChecks.unshift(accept);
-    else consentChecks.push(accept);
+    if (banner.status === 'differs') consentChecks.unshift(banner);
+    else consentChecks.push(banner);
   }
 
   // ---- Other DY storage -----------------------------------------------------------------------
@@ -842,6 +999,11 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
   }
   storage.sort((a, b) => a.where.localeCompare(b.where) || a.name.localeCompare(b.name));
 
+  if (stable) checks.push(stable);
+  // _dyjsession's life, whoever writes it (N14, 0.7.56).
+  const sessionLife = har ? null : sessionLifeCheck(log, groups, events);
+  if (sessionLife) checks.push(sessionLife);
+
   return {
     site,
     dyid,
@@ -859,6 +1021,7 @@ function judgeIdentity(log: LogEntry[]): IdentityReport & { removedAt?: number }
       by: latest?.by ?? null,
       steps: consentLoads.at(-1) ?? [],
       checks: consentChecks,
+      accept,
     },
     local,
     storage,
@@ -950,7 +1113,7 @@ export const ACCEPT_WAIT_MS = 10_000;
  * or DY's own request without noConsent). Null when the log has no such click.
  */
 function acceptCheck(log: LogEntry[], loads: Load[], allSteps: ConsentStep[], now: number, hasDyid: boolean): Check | null {
-  const LABEL = 'Accepting the cookie banner reaches DY';
+  const LABEL = BANNER_LABEL;
   const stateAt = (t: number) => allSteps.filter((x) => x.t <= t).at(-1)?.accepted ?? null;
   const seen = loads.filter((l) => seenLoad(l.group));
   // DY treats a load as not consented when its script said so, or the page never said true.
@@ -1002,4 +1165,89 @@ function acceptCheck(log: LogEntry[], loads: Load[], allSteps: ConsentStep[], no
     ? ` On ${out === later.length ? (later.length === 1 ? 'the page load' : `all ${later.length} page loads`) : `${out} of ${later.length} page loads`} after, DY’s own request still said noConsent=true, so DY kept the visitor opted out${!hasDyid && !views ? ': no _dyid, no page views' : !views ? ': no page views' : ''}.`
     : ` On the ${later.length === 1 ? 'page load' : `${later.length} page loads`} after, accepted never turned true.`;
   return check('consent.accept', LABEL, 'differs', `${what}, but DY was never told: ${stayed}, ${notCalled}.${evidence}`, FIX);
+}
+
+/** The banner row's label: Accept and opt-out are one finding about the banner (N11). */
+export const BANNER_LABEL = 'Banner choices reach DY on the same page';
+
+/** A banner button that saves the visitor's choices or turns optional cookies down. */
+const SAVE_WORDS = /reject|decline|refuse|deny|essential|necessary|\bonly\b|confirm|\bsave\b|set preferences|my choices|selection|ablehn|notwendig|speichern|auswahl|bestätig|refuser|enregistrer|rechaz|guardar|rifiut|salva|weiger|opslaan/i;
+/** A button that turns optional cookies down by itself. */
+const REFUSE_WORDS = /reject|decline|refuse|deny|essential|necessary|\bonly\b|ablehn|notwendig|refuser|rechaz|rifiut|weiger/i;
+
+/**
+ * The visitor withdrew consent in the site's banner while DY.userActiveConsent was true: was DY told
+ * accepted: false on that same page? DY's docs ask for an update whenever consent changes; until it
+ * comes, DY keeps its cookies and keeps counting the visitor. A withdrawal is a refusal button, or a
+ * saved choice whose switches all ended off, or a saved choice after which DY did get false. Null
+ * when the log has no such click.
+ */
+function withdrawCheck(log: LogEntry[], loads: Load[], allSteps: ConsentStep[], now: number): Check | null {
+  const stateAt = (t: number) => allSteps.filter((x) => x.t <= t).at(-1)?.accepted ?? null;
+  const notes = log.filter((e): e is NoteEntry => e.k === 'note' && (e.kind === 'user-click' || e.kind === 'user-choice')).sort((a, b) => a.t - b.t);
+  const saves = notes.filter((n) => n.kind === 'user-click' && CONSENT_UI.test(clickText(n)) && !isAcceptClick(n)
+    && SAVE_WORDS.test(clickLabel(n)) && stateAt(n.t) === true);
+  if (!saves.length) return null;
+  const click = saves.at(-1)!;
+  // The banner's switches the visitor changed before saving, by their final state: those turned after
+  // the first banner click of the minute before (the click that opened its settings), on that page.
+  // A switch's own name needn't say "cookie" (OneTrust's are ot-group-id-C0002).
+  const opened = notes.find((x) => x.kind === 'user-click' && x.url === click.url && x.t <= click.t && click.t - x.t <= 60_000 && CONSENT_UI.test(clickText(x)))?.t ?? click.t;
+  const switches = new Map<string, boolean>();
+  for (const n of notes.filter((x) => x.kind === 'user-choice' && x.t >= opened && x.t <= click.t && x.url === click.url)) {
+    const d = clickTargetOf(n);
+    const attrs = dataOf(d.attrs);
+    if (typeof d.checked !== 'boolean') continue;
+    switches.set(String(attrs.name ?? attrs.id ?? d.selector ?? ''), d.checked);
+  }
+  const offs = [...switches.values()].filter((x) => !x).length;
+  const refused = REFUSE_WORDS.test(clickLabel(click)) || (switches.size > 0 && offs === switches.size);
+  const mixed = offs > 0 && offs < switches.size;
+  // DY's answer: the first false after the click, before the visitor accepted again.
+  const reaccept = notes.find((n) => n.t > click.t && isAcceptClick(n))?.t ?? Infinity;
+  const told = allSteps.find((x) => x.accepted === false && x.t >= click.t - CONSENT_GRACE_MS && x.t < reaccept) ?? null;
+  if (!refused && !told && !mixed) return null;
+  const seen = loads.filter((l) => seenLoad(l.group));
+  const clickLoad = [...seen].reverse().find((l) => (l.group.page?.t ?? Infinity) <= click.t) ?? null;
+  const next = seen.find((l) => (l.group.page?.t ?? 0) > click.t) ?? null;
+  const pageEnd = next?.group.page?.t ?? Infinity;
+  const rel = clickLoad ? clockOf(clickLoad.group).rel : null;
+  let path = 'the page';
+  try {
+    path = new URL(clickLoad?.group.page?.url ?? '').pathname;
+  } catch { /* keeps "the page" */ }
+  const cmp = cmpOf(click);
+  const off = switches.size && offs ? `, with ${offs === switches.size ? (offs === 1 ? 'its group' : `all ${offs} groups you changed`) : `${offs} of ${switches.size} groups`} switched off` : '';
+  const what = `You pressed “${clickLabel(click)}” in the ${cmp ? `${cmp} ` : ''}consent banner${rel ? ` at ${formatMs(rel(click.t))} on ${path}` : ''}${off}`;
+  const FIX = `In the ${cmp ? `${cmp} ` : 'consent tool’s '}save callback${cmp === 'OneTrust' ? ' (the OneTrustGroupsUpdated event)' : ''}, set DY.userActiveConsent = { accepted: false } when DY’s group is switched off, the same way the Accept path passes true`;
+  if (told && told.t < pageEnd) {
+    const how = told.how === 'dyo' ? 'DY was told through DYO.ActiveConsent.updateConsentAcceptedStatus' : 'DY.userActiveConsent turned accepted: false';
+    return check('consent.accept', BANNER_LABEL, 'ok', `${what}; ${how} ${Math.max(0, Math.round(told.t - click.t)).toLocaleString('en-GB')} ms later.`);
+  }
+  if (told) {
+    // Told only once another page loaded: say how long DY kept going, and what it counted meanwhile.
+    const counted = log.filter((e) => e.k === 'dy' && (e.kind === 'pageview' || e.kind === 'event') && e.t > click.t && e.t < told.t).length;
+    const loadsAfter = seen.filter((l) => (l.group.page?.t ?? 0) > click.t && (l.group.page?.t ?? 0) <= told.t).length;
+    return check('consent.accept', BANNER_LABEL, 'differs',
+      `${what}, but DY wasn’t told on that page: DY.userActiveConsent stayed accepted: true. DY heard false only ${loadsAfter > 1 ? `${loadsAfter} page loads later` : 'on the next page load'}, ${(Math.round((told.t - click.t) / 100) / 10).toLocaleString('en-GB')} s later${counted ? `, and counted ${counted === 1 ? '1 request' : `${counted} requests`} in between` : ''}.`, FIX);
+  }
+  if (mixed && !refused) {
+    return check('consent.accept', BANNER_LABEL, 'unknown', `${what}. DY.userActiveConsent stayed accepted: true; the tool can’t tell whether DY’s group was one of those switched off.`);
+  }
+  const later = seen.filter((l) => (l.group.page?.t ?? 0) > click.t && consentSteps(l.group).length);
+  if (!later.length) {
+    if (now - click.t < ACCEPT_WAIT_MS) return check('consent.accept', BANNER_LABEL, 'unknown', `${what}. Waiting up to 10 s for DY to be told.`);
+    return check('consent.accept', BANNER_LABEL, 'differs', `${what}, but DY wasn’t told on that page: DY.userActiveConsent stayed accepted: true, so DY keeps its cookies and keeps counting the visitor. Load another page to see whether it starts with the stored choice.`, FIX);
+  }
+  return check('consent.accept', BANNER_LABEL, 'differs',
+    `${what}, but DY was never told: DY.userActiveConsent stayed accepted: true on that page and on the ${later.length === 1 ? 'page load' : `${later.length} page loads`} after.`, FIX);
+}
+
+/** Accept and opt-out in one banner row: whichever differs leads, and each fix that's needed is kept. */
+function bannerCheck(accept: Check | null, withdraw: Check | null): Check | null {
+  const rank: Record<string, number> = { differs: 0, unknown: 1, ok: 2, na: 3 };
+  const parts = [accept, withdraw].filter((c): c is Check => !!c).sort((a, b) => rank[a.status] - rank[b.status]);
+  if (!parts.length) return null;
+  const fixes = parts.filter((c) => c.status === 'differs' && c.fix).map((c) => c.fix!);
+  return check('consent.accept', BANNER_LABEL, parts[0].status, parts.map((c) => c.detail).join(' '), fixes.length ? fixes.join('; and ') : undefined);
 }

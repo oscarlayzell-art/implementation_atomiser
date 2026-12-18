@@ -3,7 +3,6 @@
 // same file Download log saves) and checks.json (this file's ReportPack: every check's status at
 // that moment, the QA run, the marks that change verdicts, the build and the browser), plus
 // site.png when they ticked it. Pure: the panel gathers the parts and zips them.
-// Never in a pack: the test login. Nothing here reads it, and the panel's picture hides it.
 
 import type { Reports } from './findings.ts';
 import type { QaReport } from './qa.ts';

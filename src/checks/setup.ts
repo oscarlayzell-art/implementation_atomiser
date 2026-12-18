@@ -6,6 +6,8 @@ import { classifyDyUrl, isDyHost, regionOfHost, regionOfSection, sectionIdFromSc
 import { fromPageClock, type DyRequestEntry, type LogEntry, type NoteEntry, type PageGroup } from '../shared/log.ts';
 import { callerLabel, formatMs, hostText, sizeLabel } from '../shared/text.ts';
 import { check, dataOf, type Check } from './types.ts';
+// A cycle with context.ts, used only when a report is built, after both modules have loaded.
+import { contextBeforeCheck } from './context.ts';
 
 export type ScriptFile = 'api_dynamic.js' | 'api_static.js';
 export const SCRIPT_FILES: ScriptFile[] = ['api_dynamic.js', 'api_static.js'];
@@ -62,6 +64,38 @@ export interface TimelineRow {
   end?: number;
 }
 
+/** One moment on the Setup page's Load timeline. */
+export interface TimingEvent {
+  id: 'pre' | 'ctx' | 'consent' | 'dom' | 'load' | 'script' | 'uia' | 'api';
+  label: string;
+  /** ms from navigation start (or from the page load's start when the page's clock isn't known). */
+  at: number;
+  /** A script: when its download ended. Equal to at when it came from the memory cache. */
+  downloaded?: number | null;
+  /** A script: when it had run (its tag's load event). */
+  ran?: number | null;
+  file?: ScriptFile;
+}
+
+/** The Setup page's Load timeline: this page load only, every time on one clock. */
+export interface LoadTiming {
+  /** True when times count from the browser's navigation start; false: from the page load's start. */
+  fromNavigation: boolean;
+  /** When the page load started, on the log's clock (ms since epoch): what keeps one load's sample once. */
+  startedAt: number;
+  /** Both DY scripts had run: the later of their load events. */
+  ready: number | null;
+  /** The first DY script was asked for. */
+  starts: number | null;
+  /** The later of the two scripts' download ends. */
+  downloaded: number | null;
+  domReady: number | null;
+  pageLoad: number | null;
+  /** DYO.sectionFeatures.ACTIVE_CONSENT as the page reported it; null when not read. */
+  activeConsent: boolean | null;
+  events: TimingEvent[];
+}
+
 export interface SetupReport {
   watched: boolean;
   installed: 'yes' | 'partly' | 'no' | 'unknown';
@@ -72,6 +106,7 @@ export interface SetupReport {
   scripts: ScriptRow[];
   position: HeadPosition | null;
   timeline: TimelineRow[];
+  timing: LoadTiming;
   checks: Check[];
 }
 
@@ -383,7 +418,6 @@ export function setupReport(group: PageGroup): SetupReport {
     }
   }
   const dynamic = scripts.find((s) => s.file === 'api_dynamic.js') ?? null;
-  const firstRun = scripts.map((s) => s.ran ?? s.end).filter((n): n is number => n !== null).sort((a, b) => a - b)[0] ?? null;
 
   // ---- Section, data centre and hosts ---------------------------------------------------------
   const sections = new Set<string>();
@@ -542,33 +576,13 @@ export function setupReport(group: PageGroup): SetupReport {
     );
   }
 
-  if (dynamic && har) {
-    // From the HTML alone: an inline script that sets the context, above DY's script tags.
-    const CTX = 'Context set before the scripts run';
-    const first = html && mainTags.length ? Math.min(...mainTags.map((x) => x.index)) : null;
-    const at = html?.context ?? null;
-    checks.push(
-      !html
-        ? check('setup.context-first', CTX, 'unknown', HAR_NO_HTML)
-        : at !== null && first !== null && at < first
-          ? check('setup.context-first', CTX, 'ok', `An inline script sets it in the page's HTML, at tag ${at + 1} of the head, above DY's scripts at tag ${first + 1}.`)
-          : check('setup.context-first', CTX, 'unknown', `${at !== null ? `The page's HTML sets it at tag ${at + 1} of the head, below DY's scripts` : "The page's HTML doesn't set it above DY's scripts"}, and a HAR can't show whether another script set it sooner.`),
-    );
-  } else if (dynamic) {
-    const CTX = 'Context set before the scripts run';
-    const ranAt = dynamic.ran ?? firstRun;
-    const ctxAt = context ? rel(context.t) : null;
-    const auto = notesOf(entries, 'context').find((n) => !setByPage(n));
-    checks.push(
-      ranAt === null
-        ? check('setup.context-first', CTX, 'unknown', "api_dynamic.js hasn't run yet.")
-        : ctxAt === null
-          ? check('setup.context-first', CTX, 'differs',
-            `The page set no context before api_dynamic.js ran at ${ms(ranAt)}${auto ? `, so DY used ${contextType(auto)}` : ''}.`, FIX_ORDER)
-          : ctxAt <= ranAt
-            ? check('setup.context-first', CTX, 'ok', `Set at ${ms(ctxAt)}, before api_dynamic.js ran at ${ms(ranAt)}.`)
-            : check('setup.context-first', CTX, 'differs', `Set at ${ms(ctxAt)}, after api_dynamic.js ran at ${ms(ranAt)}.`, FIX_ORDER),
-    );
+  if (dynamic) {
+    // One rule for "context before the scripts": the Context page's. Setup shows its verdict, so the
+    // two pages can never disagree (they did on 12 of 202 real page loads before 0.7.37).
+    const before = contextBeforeCheck(group);
+    checks.push(before.fix
+      ? { ...before, id: 'setup.context-first', label: 'Context set before the scripts run' }
+      : check('setup.context-first', 'Context set before the scripts run', before.status, before.detail));
   }
 
   // DY and DYO as the watcher last saw them once DY's scripts had run: at the page's load event, and
@@ -610,12 +624,8 @@ export function setupReport(group: PageGroup): SetupReport {
           ? 'no'
           : 'unknown';
 
-  return { watched, installed, sectionId, region, hosts: [...hosts].filter(isDyHost).sort(), scripts, position, timeline, checks };
-}
-
-function contextType(n: NoteEntry): string {
-  const type = dataOf(dataOf(n.data).value).type;
-  return typeof type === 'string' ? type : 'its own default';
+  const timing = loadTiming(entries, scripts, rel, timeOrigin, clockOf(group).t0, context ?? null, uia ?? null, choose ?? null);
+  return { watched, installed, sectionId, region, hosts: [...hosts].filter(isDyHost).sort(), scripts, position, timeline, timing, checks };
 }
 
 function loadSummary(s: ScriptRow): string {
@@ -623,4 +633,58 @@ function loadSummary(s: ScriptRow): string {
   const bits = [s.status ? String(s.status) : 'loaded', s.cache === 'disk' ? 'from cache' : null, s.bytes ? sizeLabel(s.bytes) : null,
     s.start !== null && s.end !== null ? `${Math.max(0, s.end - s.start)} ms` : null];
   return bits.filter(Boolean).join(', ');
+}
+
+/**
+ * The Load timeline's moments, in time order, all counted from navigation start where the page's
+ * clock is known (so they match the browser's own timings), else from the page load's start.
+ * DY ready is when both scripts had run; the Consent set row is only for sections with Active
+ * Cookie Consent on.
+ */
+function loadTiming(
+  entries: LogEntry[], scripts: ScriptRow[], rel: (t: number) => number, timeOrigin: number | null, t0: number,
+  context: NoteEntry | null, uia: DyRequestEntry | null, choose: DyRequestEntry | null,
+): LoadTiming {
+  const shift = timeOrigin !== null ? timeOrigin - t0 : 0;
+  const nav = (relMs: number | null | undefined): number | null => (relMs === null || relMs === undefined ? null : Math.round(relMs - shift));
+  const at = (t: number) => nav(rel(t))!;
+  const events: TimingEvent[] = [];
+  const pre = notesOf(entries, 'link').find((n) => String(dataOf(n.data).rel ?? '').includes('preconnect'));
+  if (pre) events.push({ id: 'pre', label: 'Preconnect tags seen', at: at(pre.t) });
+  if (context) events.push({ id: 'ctx', label: 'Context set', at: at(context.t) });
+  const flags = notesOf(entries, 'load').concat(notesOf(entries, 'objects'))
+    .map((n) => dataOf(n.data).activeConsent).filter((x): x is boolean => typeof x === 'boolean');
+  const activeConsent = flags.length ? flags.includes(true) : null;
+  const consent = notesOf(entries, 'consent')[0];
+  if (activeConsent && consent) events.push({ id: 'consent', label: 'Consent set', at: at(consent.t) });
+  const dom = notesOf(entries, 'dom-ready').find((n) => dataOf(n.data).html !== true);
+  const load = notesOf(entries, 'load')[0];
+  const domReady = dom ? at(dom.t) : null;
+  const pageLoad = load ? at(load.t) : null;
+  if (domReady !== null) events.push({ id: 'dom', label: 'DOM ready', at: domReady });
+  if (pageLoad !== null) events.push({ id: 'load', label: 'Page load', at: pageLoad });
+  for (const s of scripts) {
+    const start = nav(s.start);
+    const ran = nav(s.ran);
+    if (start !== null) events.push({ id: 'script', label: s.file, file: s.file, at: start, downloaded: nav(s.end ?? s.start), ran });
+    else if (ran !== null) events.push({ id: 'script', label: s.file, file: s.file, at: ran, downloaded: null, ran });
+  }
+  if (uia) events.push({ id: 'uia', label: 'Page view sent', at: at(uia.t) });
+  if (choose) events.push({ id: 'api', label: 'First Choose call', at: at(choose.t) });
+  events.sort((a, b) => a.at - b.at);
+  const both = scripts.length === SCRIPT_FILES.length;
+  const rans = scripts.map((s) => nav(s.ran));
+  const starts = scripts.map((s) => nav(s.start)).filter((x): x is number => x !== null);
+  const ends = scripts.map((s) => nav(s.end)).filter((x): x is number => x !== null);
+  return {
+    fromNavigation: timeOrigin !== null,
+    startedAt: t0,
+    ready: both && rans.every((x) => x !== null) ? Math.max(...(rans as number[])) : null,
+    starts: starts.length ? Math.min(...starts) : null,
+    downloaded: both && ends.length === SCRIPT_FILES.length ? Math.max(...ends) : null,
+    domReady,
+    pageLoad,
+    activeConsent,
+    events,
+  };
 }

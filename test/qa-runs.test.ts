@@ -137,9 +137,9 @@ test('what is shared after a re-test: priority, still there since, and what was 
   assert.match(html, /<h2>Fixed since our last check<\/h2>/);
 
   const tickets = ticketsMarkdown(l, o);
-  assert.match(tickets, /Fix 1 of 1 · Priority: High · Closes /);
+  assert.match(tickets, /## \[DY · Scripts\] .*\n\nPriority: High · /);
   assert.match(tickets, /Fixed since our last check: Basket adds now reach DY with their value\. No tickets for these\./);
-  assert.ok(!tickets.includes('## [DY] Add to Cart'));
+  assert.ok(!tickets.includes('## [DY · Events] Add to Cart'));
 
   const json = aiJson(l) as { tasks: Array<{ priority: string | null }>; done: Array<{ confirmed: boolean }> };
   assert.deepEqual(json.tasks.map((t) => t.priority), ['high']);

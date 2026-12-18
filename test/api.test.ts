@@ -86,6 +86,7 @@ test('script first: a returning visitor’s Choose and Engagement calls pass eve
   ]);
   const r = apiReport(log);
   assert.equal(r.setup.label, 'script + API · script first');
+  assert.deepEqual(r.setup.type, { name: 'Hybrid', detail: 'Script first' });
   assert.match(r.setup.detail, /the first Choose went out after DY’s script ran/);
   assert.deepEqual(r.counts, { choose: 1, engagement: 2, other: 0, failed: 0, server: 0 });
   const call = r.calls[0];
@@ -167,6 +168,7 @@ function firstVisit(over: { setAt?: number; scriptDyid?: string; answerAt?: numb
 test('API first on a first visit: no IDs is fine, and the script keeps the IDs Choose returned when they’re set in time', () => {
   const r = apiReport(firstVisit({}));
   assert.equal(r.setup.label, 'script + API · Choose first');
+  assert.deepEqual(r.setup.type, { name: 'Hybrid', detail: 'API first' });
   assert.deepEqual(r.calls[0].idRows.map((x) => x.status), ['ok', 'ok', 'ok']);
   assert.match(r.calls[0].idRows[0].text, /fine on a first visit/);
   const c = find(r, 'api.first-cookies')!;
@@ -280,6 +282,7 @@ test('a page response that sets _dyid_server on a first visit is a sign of Choos
   ];
   const r = apiReport(log);
   assert.equal(r.setup.label, 'script only');
+  assert.deepEqual(r.setup.type, { name: 'Client-side', detail: 'No API calls seen' });
   const s = find(r, 'api.server')!;
   assert.equal(s.status, 'unknown');
   assert.match(s.detail, /On a first visit \(no DY cookies sent\), the page response set _dyid_server/);
@@ -326,6 +329,7 @@ test('a page holding IDs no Choose in the browser returned reads as Choose on th
   const dec = decisionIdFor([2000001]);
   const r = apiReport(visit([idsNote(at(900), [dec, slotIdFor('SKU-1', dec, 1), slotIdFor('SKU-2', dec, 2)], '#recs … div.tile')]));
   assert.equal(r.setup.label, 'script + API · Choose on the server');
+  assert.deepEqual(r.setup.type, { name: 'Hybrid', detail: 'Choose on the server' });
   assert.match(r.setup.detail, /no page called Choose from the browser\. The page held IDs of 1 Choose decision \(2 products\) that no Choose in the browser returned, so the customer’s server called Choose\./);
   assert.equal(r.counts.server, 1);
   assert.deepEqual(r.server.map((c) => [c.variations, c.slots.map((x) => x.sku), c.where]), [[[2000001], ['SKU-1', 'SKU-2'], ['#recs … div.tile']]]);
@@ -369,6 +373,22 @@ test('a click on what the server picked: reported by a SLOT_CLICK from the brows
   assert.equal(row.status, 'ok');
   assert.equal(row.text, 'slotId matches one the page got from a Choose on the customer’s server (SKU SKU-1), variation 2000001');
   assert.equal(find(heard, 'api.engagement-ids')?.status, 'ok');
+});
+
+test('a click on one slot keeps its place, SKU, name and whole slotId for DY’s API logs', () => {
+  const dec = decisionIdFor([2000001]);
+  const slots = ['SKU-1', 'SKU-2', 'SKU-3'].map((sku, i) => slotIdFor(sku, dec, i + 1));
+  const page = idsNote(at(900), slots, '#recs … div.tile');
+  const on = (slot: string, raw?: string) =>
+    userClick(at(3000), 'KI', { hashes: [hash53(slot)], decisions: [decisionHash(dec)], count: 1, where: '#recs-slide03', ...(raw ? { slot: { id: raw, sku: 'SKU-3' } } : {}) }, `${SITE}/`, { 'aria-label': 'Ultralight sneaker' });
+
+  const c = apiReport(visit([page, on(slots[2], slots[2])])).loads.at(-1)!.clicks[0];
+  assert.deepEqual(c.slot, { id: slots[2], sku: 'SKU-3', n: 3, variations: [2000001] });
+  assert.equal(c.label, 'Ultralight sneaker');
+
+  // Builds before 0.7.34 kept only its fingerprint; a slotId that isn't the clicked slot's is never shown.
+  assert.deepEqual(apiReport(visit([page, on(slots[2])])).loads.at(-1)!.clicks[0].slot, { id: null, sku: 'SKU-3', n: 3, variations: [2000001] });
+  assert.equal(apiReport(visit([page, on(slots[2], slots[0])])).loads.at(-1)!.clicks[0].slot?.id, null);
 });
 
 test('a click on a tile holding no IDs counts by the product it opened, when a slot this route got named it', () => {
@@ -470,4 +490,98 @@ test('a click label that is CSS or script is dropped, other text is kept', () =>
 test('DY’s API logs link goes to the section’s data centre', () => {
   assert.equal(apiLogsUrl('9876543'), 'https://adm.dynamicyield.eu/r?redirectToSectionId=9876543#/r/api/logs');
   assert.equal(apiLogsUrl('8765432'), 'https://adm.dynamicyield.com/r?redirectToSectionId=8765432#/r/api/logs');
+});
+
+test('QA’s API engagement step: a click marked on the API page settles it at once, in one line', async () => {
+  const { qaReport } = await import('../src/checks/qa.ts');
+  const dec = decisionIdFor([2000001]);
+  const slots = ['SKU-1', 'SKU-2'].map((sku, i) => slotIdFor(sku, dec, i + 1));
+  const page = idsNote(at(900), slots, '#recs … div.tile');
+  const t = at(3000);
+  const log = visit([page, userClick(t, 'KI', { hashes: [hash53(slots[1])], decisions: [decisionHash(dec)], count: 1, where: '#recs-2' })]);
+  const eng = (mark?: 'found' | 'missing', clock = 0) => qaReport(log, at(0), [], () => mark, clock).steps.find((s) => s.id === 'engagement')!;
+  // The click is the last thing logged: unmarked, it waits; marked, it counts straight away.
+  assert.equal(eng().status, 'todo');
+  assert.deepEqual([eng('found').status, eng('found').text, eng('found').word, eng('found').goTo], ['ok', 'Your click found in DY’s API logs.', 'All found', undefined]);
+  assert.deepEqual([eng('missing').status, eng('missing').text, eng('missing').word, eng('missing').goTo], ['differs', 'Your click isn’t in DY’s API logs.', '1 missing', 'api']);
+  // The panel's clock ends the 10 s wait even when nothing else is logged.
+  assert.deepEqual([eng(undefined, t + 10_500).status, eng(undefined, t + 10_500).text, eng(undefined, t + 10_500).word], ['missed', '1 click to check in DY’s API logs.', '1 to check']);
+});
+
+test('Choose sends the page’s own context: ok when it matches, differs when it kept another page’s (0.7.37)', () => {
+  const product = { type: 'PRODUCT', data: ['SKU-1'] };
+  const page = (extra: LogEntry[]) => [...load({ sent: ['_dyid', '_dyid_server', '_dyjsession'], contextValue: product }), known(), ...extra];
+  const ok = find(apiReport(page(choose(at(600), { pageType: 'PRODUCT', pageData: ['SKU-1'] }))), 'api.context');
+  assert.deepEqual([ok?.status, ok?.detail], ['ok', 'The Choose call sent the context the page had set (PRODUCT · SKU-1).']);
+
+  // A single-page site's API call that still sends the last page's context.
+  const stale = find(apiReport(page(choose(at(600), { pageType: 'CATEGORY', pageData: ['Men', 'Jackets'] }))), 'api.context');
+  assert.equal(stale?.status, 'differs');
+  assert.match(stale?.detail ?? '', /^The Choose at \+?[\d.,]+ ?m?s sent CATEGORY · Men › Jackets, but the page’s context was PRODUCT · SKU-1\.$/);
+  assert.match(stale?.fix ?? '', /^Send DY\.recommendationContext’s type and data as Choose’s context\.page/);
+
+  // Before the page set any context, there's nothing to compare with.
+  const early = find(apiReport(page(choose(at(5), { pageType: 'PRODUCT', pageData: ['SKU-1'] }))), 'api.context');
+  assert.equal(early?.status, 'na');
+});
+
+test('the implementation type, in a word: nothing seen, Pure API from the browser, and Engagement only', () => {
+  assert.deepEqual(apiReport([]).setup.type, { name: null, detail: null });
+  const pure = apiReport([...load({ files: [], contextAt: null, consentAt: null }), ...choose(at(300))]);
+  assert.deepEqual(pure.setup.type, { name: 'Pure API', detail: 'Calls from the browser' });
+  const clicks = apiReport([...load(), engagement(at(5000), [{ type: 'CLICK', decisionId: 'dec-1', variations: [2000001] }])]);
+  assert.deepEqual(clicks.setup.type, { name: 'Hybrid', detail: 'Engagement only' });
+});
+
+test('a Choose sending a session that expired names the expiry and the site’s own copy, and counts two sessions, not two visitors', () => {
+  const fresh = 'freshsession000000000000000w8jr';
+  const log = visit([
+    cookieChange(at(50), '_dy_app_jsession', SESSION, null),
+    { k: 'cookie-change', t: at(31 * 60_000), removed: true, cause: 'expired', cookie: cookie('_dyjsession', SESSION, { expirationDate: (T0 + 30 * 60_000) / 1000 }) },
+    cookieChange(at(50 * 60_000), '_dyjsession', fresh, 1800),
+    ...choose(at(50 * 60_000 + 600), { ids: { dyid: DYID, dyid_server: DYID, session: SESSION } }),
+  ]);
+  const r = apiReport(log);
+  const c = find(r, 'api.ids-match')!;
+  assert.equal(c.status, 'differs');
+  assert.match(c.detail, /count two sessions for one visitor/);
+  assert.doesNotMatch(c.detail, /two visitors\./);
+  assert.match(c.detail, /expired after 30 minutes without activity, kept in the site’s own cookie _dy_app_jsession/);
+  const row = r.calls[0].idRows.find((x) => x.cookie === '_dyjsession')!;
+  assert.match(row.text, /^Differs from _dyjsession \(…w8jr\): …\w{4} is the session that expired 20 min before/);
+  assert.match(row.text, /_dy_app_jsession still held/);
+});
+
+test('a differing dyid still says two visitors', () => {
+  const r = apiReport(visit(choose(at(600), { ids: { dyid: '999', dyid_server: DYID, session: SESSION } })));
+  assert.match(find(r, 'api.ids-match')!.detail, /see two visitors\.$/);
+});
+
+test('the API’s consent matches the page’s, allowing the page to settle after the call (0.7.39)', () => {
+  const sent = ['_dyid', '_dyid_server', '_dyjsession'];
+  const page = (o: Parameters<typeof load>[0], extra: LogEntry[]) => [...load({ sent, ...o }), known(), ...extra];
+  const ids = (consent: boolean | null) => ({ dyid: DYID, dyid_server: DYID, session: SESSION, consent });
+
+  const same = find(apiReport(page({}, choose(at(600), { ids: ids(true) }))), 'api.consent');
+  assert.deepEqual([same?.status, same?.detail], ['ok', 'The call sent the consent the page settled on (accepted: true).']);
+
+  // The call goes out before the page resolves consent, and the page sets the same value 300 ms later.
+  const caught = find(apiReport(page({ consentAt: 900 }, choose(at(600), { ids: ids(true) }))), 'api.consent');
+  assert.equal(caught?.status, 'ok');
+  assert.match(caught?.detail ?? '', /It went out before the page set its consent; the page set the same value \d+ ms later\.$/);
+
+  const opposite = find(apiReport(page({ consentValue: { accepted: false } }, choose(at(600), { ids: ids(true) }))), 'api.consent');
+  assert.equal(opposite?.status, 'differs');
+  assert.match(opposite?.detail ?? '', /sent active_consent_accepted: true, but the page’s DY\.userActiveConsent was accepted: false\.$/);
+  assert.match(opposite?.fix ?? '', /^Send user\.active_consent_accepted as the same true or false/);
+
+  // Left out while the page says true: DY counts the visitor as not opted in.
+  const omitted = find(apiReport(page({}, choose(at(600), { ids: ids(null) }))), 'api.consent');
+  assert.equal(omitted?.status, 'differs');
+  assert.match(omitted?.detail ?? '', /sent no active_consent_accepted, but .* accepted: true, and DY counts a call without it as not opted in\.$/);
+
+  // A site that doesn't use Active Consent: nothing on the page, nothing sent, no verdict.
+  assert.equal(find(apiReport(page({ consentAt: null }, choose(at(600), { ids: ids(null) }))), 'api.consent'), undefined);
+  // Sent, but the page never set a value on this load.
+  assert.equal(find(apiReport(page({ consentAt: null }, choose(at(600), { ids: ids(true) }))), 'api.consent')?.status, 'unknown');
 });

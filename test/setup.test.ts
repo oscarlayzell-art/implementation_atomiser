@@ -38,7 +38,7 @@ test('a load as DY says passes every Setup check', () => {
   assert.ok(r.checks.every((c) => !c.fix), 'fixes only on differs');
   assert.equal(r.position?.label, 'High in the head');
   assert.equal(detail(r, 'setup.head'), 'High in the head: tag 5 of 30.');
-  assert.equal(detail(r, 'setup.context-first'), 'Set at +20 ms, before api_dynamic.js ran at +90 ms.');
+  assert.equal(detail(r, 'setup.context-first'), 'Set at +20 ms, 70 ms before api_dynamic.js ran.');
   assert.deepEqual(r.scripts.map((s) => [s.file, s.status, s.bytes, s.start, s.end, s.ran]), [
     ['api_dynamic.js', 200, 3000, 32, 80, 90],
     ['api_static.js', 200, 90000, 33, 120, 130],

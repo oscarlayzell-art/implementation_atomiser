@@ -61,11 +61,11 @@ export function ErrorsPage({ r }: { r: ErrorsReport }) {
   return (
     <>
       <PageHeader
-        title="Errors and speed"
+        title="Errors"
         where={url ? pathOf(url) : null}
         aside={<Capsule kind={r.current === null ? 'none' : count || cspBlocks ? 'differs' : 'ok'}>{summary}</Capsule>}
       >
-        Errors from DY’s code, DY requests that failed or were blocked, and how long DY took on this page load.
+        Errors from DY’s code, failed or blocked DY requests, and load speed.
       </PageHeader>
 
       <Section title="On this page load">

@@ -331,6 +331,7 @@ export function groupByPage(log: LogEntry[]): PageGroup[] {
     const cur = groups[i];
     if (!cur.page) continue;
     const stay: LogEntry[] = [];
+    const unseen: LogEntry[] = [];
     for (const e of cur.entries) {
       const from = e.t - cur.page.t < UNLOAD_WINDOW_MS ? sentFromUrl(e) : null;
       let home: PageGroup | null = null;
@@ -347,11 +348,25 @@ export function groupByPage(log: LogEntry[]): PageGroup[] {
         }
       }
       if (home) home.entries.push(e);
+      else if (from && !isFrom(from, cur) && beforeStart(e, cur)) unseen.push(e);
       else stay.push(e);
     }
     cur.entries = stay;
+    // Sent before this document ran a line, from a page that is neither this one nor an earlier
+    // one: a page the browser passed through on the way here (a sign-in redirect), whose start the
+    // watcher never saw. It goes in a load of its own with no page, so this load isn't judged on it.
+    if (unseen.length) {
+      groups.splice(i, 0, { page: null, entries: unseen });
+      i++;
+    }
   }
   return groups;
+}
+
+/** Whether a request came before the load's own document started: it can't have sent it. */
+function beforeStart(e: LogEntry, g: PageGroup): boolean {
+  const start = g.entries.find((x) => x.k === 'note' && x.kind === 'start');
+  return !!start && e.t < start.t;
 }
 
 /**

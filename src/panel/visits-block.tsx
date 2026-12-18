@@ -43,7 +43,7 @@ function TrashIcon() {
   );
 }
 
-export function EarlierVisits(props: { site: string; tabId: number | null; onOpen: (v: VisitMeta) => void }) {
+export function EarlierVisits(props: { site: string; tabId: number | null; onOpen: (v: VisitMeta) => void; fold?: boolean }) {
   const index = useStored<SiteVisits>('local', visitsKey(props.site));
   const [all, setAll] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -54,14 +54,8 @@ export function EarlierVisits(props: { site: string; tabId: number | null; onOpe
   const ended = visits.filter((v) => v.endedBy).length;
   const send = (msg: ToBackground) => (chrome.runtime.sendMessage(msg) as Promise<unknown>).catch(() => undefined);
 
-  return (
-    <section class="block visits" aria-label="Earlier visits">
-      <div class="block-head">
-        <h2>Earlier visits</h2>
-        <span class="block-aside">
-          {visits.length} kept · newest {MAX_VISITS}
-        </span>
-      </div>
+  const list = (
+    <>
       <ul class="visit-list">
         {shown.map((v) => (
           <li key={v.id} class="visit">
@@ -122,6 +116,34 @@ export function EarlierVisits(props: { site: string; tabId: number | null; onOpe
           ))}
       </div>
       <p class="note visit-note">Kept in this browser, incognito windows included, until you delete them.</p>
+    </>
+  );
+  // On Home (0.7.25) the visits wait behind one line, so the page's answers stay on the first screen.
+  if (props.fold) {
+    return (
+      <section class="folds visits visits--fold" aria-label="Earlier visits">
+        <details class="fold">
+          <summary>
+            <svg class="fold-chevron" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 6l6 6-6 6" />
+            </svg>
+            <span class="fold-title">Earlier visits</span>
+            <span class="fold-aside">{visits.length} kept</span>
+          </summary>
+          <div class="fold-body">{list}</div>
+        </details>
+      </section>
+    );
+  }
+  return (
+    <section class="block visits" aria-label="Earlier visits">
+      <div class="block-head">
+        <h2>Earlier visits</h2>
+        <span class="block-aside">
+          {visits.length} kept · newest {MAX_VISITS}
+        </span>
+      </div>
+      {list}
     </section>
   );
 }

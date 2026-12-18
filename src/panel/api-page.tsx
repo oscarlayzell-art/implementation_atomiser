@@ -18,7 +18,7 @@ import { dyidAt, LOG_MARKS_KEY, logMarkKey, readLogMarks, type LogMark } from '.
 import type { LogEntry, NoteEntry } from '../shared/log.ts';
 import { hostOf, siteOf } from '../shared/site.ts';
 import { lifeLabel, sizeLabel } from '../shared/text.ts';
-import { CheckRow, CopyButton, ExternalIcon, Led, loadsWord, NoteBase, PageHeader, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
+import { CheckRow, CopyButton, ExternalIcon, Led, loadsWord, MidPath, NoteBase, PageHeader, StatusIcon, useFile, useMask, type LedKind, type PageId } from './parts.tsx';
 import { clock, pathOf } from './view.ts';
 
 const SETUP_SHORT: Record<ApiLoad['setup'], string> = {
@@ -128,12 +128,15 @@ export function ApiPage({ log, report, onNavigate, tabId, now }: { log: LogEntry
   }, [opened, newest, all.length, log]);
   return (
     <LiveContext.Provider value={live}>
-      <PageHeader title="API calls" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} ${loadsWord(file)}` : null} aside={<span class="dsi-tag dsi-tag--api api-setup-tag" title={r.setup.detail}>{r.setup.label}</span>} />
+      <PageHeader title="API" where={host ? `${siteOf(host)} · ${watched} page load${watched === 1 ? '' : 's'} ${loadsWord(file)}` : null} aside={<span class="dsi-tag dsi-tag--api api-setup-tag" title={r.setup.detail}>{r.setup.label}</span>}>
+        Choose and engagement calls, checked against the cookies.
+      </PageHeader>
 
       <VisitCard r={r} onNavigate={onNavigate} />
 
       {shown ? (
-        <section class="block api-shown" aria-label={opened ? 'An earlier page' : 'This page'}>
+        // A new page is a new section, faded in, not the old one rewritten in place (0.7.40).
+        <section key={keyOf(shown)} class="block api-shown page-swap" aria-label={opened ? 'An earlier page' : 'This page'}>
           {opened && (
             <button type="button" class="link back api-back" onClick={() => setOpen(null)}>
               ‹ Back to this page
@@ -188,6 +191,17 @@ export function ApiPage({ log, report, onNavigate, tabId, now }: { log: LogEntry
 }
 
 /** The whole visit in one card: a headline, what differs, a line for each area, every check folded. */
+/** Issues with the same words, as one: the pages they're on, in order. */
+function sameIssues(issues: Array<{ c: { label: string }; where: string }>): Array<{ label: string; wheres: string[] }> {
+  const out = new Map<string, string[]>();
+  for (const { c, where } of issues) {
+    const w = out.get(c.label) ?? [];
+    if (where && !w.includes(where)) w.push(where);
+    out.set(c.label, w);
+  }
+  return [...out].map(([label, wheres]) => ({ label, wheres }));
+}
+
 function VisitCard({ r, onNavigate }: { r: ApiReport; onNavigate: (p: PageId) => void }) {
   const base = useContext(NoteBase);
   const loadChecks = r.loads.flatMap((l) => l.checks.map((c) => ({ c, l })));
@@ -209,6 +223,8 @@ function VisitCard({ r, onNavigate }: { r: ApiReport; onNavigate: (p: PageId) =>
     { label: 'IDs', checks: by('api.ids-sent', 'api.ids-match', 'api.one-device'), ok: `Sent on ${calls === 1 ? 'the call' : `all ${calls} calls`}, the same as the cookies` },
     { label: 'Cookies', checks: by('api.cookies-set', 'api.first-cookies', 'api.first-alone'), ok: 'Choose’s cookies set after every answer' },
     { label: 'Clicks', checks: by('api.clicks', 'api.engagement-ids'), ok: r.clicks.length ? `${r.clicks.length} click${r.clicks.length === 1 ? '' : 's'} on content Choose picked, each reported` : 'Every engagement named content Choose returned' },
+    { label: 'Consent', checks: by('api.consent'), ok: 'Each call sent the visitor’s consent, as the page set it' },
+    { label: 'Context', checks: by('api.context'), ok: 'Each Choose sent the page’s own context' },
     { label: 'Answers', checks: by('api.failed', 'api.decisions'), ok: `All ${calls} succeeded${timings(r.calls)}` },
     { label: 'Server', checks: by('api.server'), ok: 'Choose runs on the site’s server too' },
   ].filter((f) => f.checks.length);
@@ -241,12 +257,13 @@ function VisitCard({ r, onNavigate }: { r: ApiReport; onNavigate: (p: PageId) =>
       <h2 class="site-title">{headline}</h2>
       {issues.length > 0 && (
         <ul class="site-issues">
-          {issues.map(({ c, where }, n) => (
-            <li key={n} class="site-issue site-issue--differs">
+          {/* One line per issue, however many pages it's on, so the card holds its height as pages arrive (0.7.40). */}
+          {sameIssues(issues).map(({ label, wheres }, n) => (
+            <li key={n} class="site-issue site-issue--differs" title={wheres.length > 1 ? wheres.join('\n') : undefined}>
               <StatusIcon status="differs" size={11} />
               <span>
-                {c.label}
-                {where && <span class="dsi-mono">{` · ${where}`}</span>}
+                {label}
+                {wheres.length > 1 ? <span class="dsi-mono">{` · ${wheres.length} pages`}</span> : wheres[0] && <span class="dsi-mono">{` · ${wheres[0]}`}</span>}
               </span>
             </li>
           ))}
@@ -258,7 +275,7 @@ function VisitCard({ r, onNavigate }: { r: ApiReport; onNavigate: (p: PageId) =>
             const own = f.label === 'Clicks' ? clicksFact : null;
             const st = own?.st ?? worst(f.checks.map((c) => c.status));
             const off = f.checks.find((c) => c.status === st && st !== 'ok');
-            const text = own ? own.text : st === 'ok' ? f.ok : f.label === 'Server' && st === 'unknown' ? 'Can’t rule out Choose on the site’s server' : st === 'unknown' && off ? `Not known yet: ${off.label[0].toLowerCase()}${off.label.slice(1)}` : off?.label ?? f.ok;
+            const text = own ? own.text : st === 'ok' ? f.ok : f.label === 'Server' && st === 'unknown' ? 'Can’t rule out Choose on the site’s server' : f.label === 'Context' && st === 'na' ? 'Choose went out before the page set a context' : st === 'unknown' && off ? `Not known yet: ${off.label[0].toLowerCase()}${off.label.slice(1)}` : off?.label ?? f.ok;
             return (
               <div key={f.label} class="site-fact">
                 <dt>{f.label}</dt>
@@ -326,7 +343,7 @@ function PageLine({ p, onOpen }: { p: ApiPageView; onOpen: () => void }) {
     <button type="button" class={`api-line api-line--${st}`} onClick={onOpen}>
       <Led kind={LED[st]} />
       <span class="api-line-text">
-        <span class="api-line-path dsi-mono">{p.url ? pathOf(p.url) : 'Before a page load'}</span>
+        <MidPath class="api-line-path dsi-mono" text={p.url ? pathOf(p.url) : 'Before a page load'} />
         <span class="api-line-what">{pageSummary(p)}</span>
       </span>
       <span class="api-line-time dsi-mono">{clock(p.t)}</span>
@@ -384,13 +401,11 @@ function PageCalls({ load, heading }: { load: ApiPageView; heading: 'This page' 
   return (
     <>
       <div class="block-head api-page-head">
-        {heading === 'This page' ? <h2>This page</h2> : <span class="api-load-path dsi-mono">{path}</span>}
+        {heading === 'This page' ? <h2>This page</h2> : <MidPath class="api-load-path dsi-mono" text={path} />}
         <span class="api-load-meta dsi-mono">{meta}</span>
       </div>
       {heading === 'This page' && (
-        <span class="api-page-path dsi-mono" title={load.url}>
-          {path}
-        </span>
+        <MidPath class="api-page-path dsi-mono" text={path} title={load.url} />
       )}
       {load.checks.length > 0 && (
         <ul class="checks api-load-checks card">
@@ -835,8 +850,18 @@ function ClickCard({ click: c }: { click: DyClick }) {
   const row = call?.engagementRows.find((r) => r.item.type === c.reported?.type) ?? call?.engagementRows[0] ?? null;
   const idIssue = call?.idRows.find((r) => r.status === 'differs');
   const slot = row ? /slot (\d+) \(SKU ([^)]+)\)/.exec(row.text) : null;
-  const what = c.opened ? `You opened ${c.opened}` : slot ? `You clicked slot ${slot[1]}, SKU ${slot[2]}` : c.text ? `You clicked “${c.text}”` : 'You clicked content Choose picked';
-  const where = c.where ? (c.opened ? `from a slot in ${c.where}` : `in ${c.where}`) : '';
+  const what = c.opened
+    ? `You opened ${c.opened}`
+    : slot
+      ? `You clicked slot ${slot[1]}, SKU ${slot[2]}`
+      : c.slot?.sku
+        ? `You clicked ${c.slot.n ? `slot ${c.slot.n} · ` : ''}SKU ${c.slot.sku}`
+        : c.text
+          ? `You clicked “${c.text}”`
+          : 'You clicked content Choose picked';
+  // The product's own name says more than the tile's place, when the element carries one.
+  const named = !c.opened && !!c.label && !!(slot || c.slot?.sku);
+  const where = named ? c.label! : c.where ? (c.opened ? `from a slot in ${c.where}` : `in ${c.where}`) : '';
   const live = useContext(LiveContext);
   const isLive = live.tabId !== null;
   const waiting = !c.reported && isLive && live.now - c.t < CLICK_WINDOW_MS;
@@ -861,7 +886,7 @@ function ClickCard({ click: c }: { click: DyClick }) {
         </div>
         <span class="api-asked">
           {what}
-          {where && <span class="api-where dsi-mono">{where.trim()}</span>}
+          {where && <span class={`api-where${named ? ' api-where--name' : ' dsi-mono'}`} title={named ? `in ${c.where}` : undefined}>{where.trim()}</span>}
         </span>
       </div>
       <ul class="checks api-lines">
@@ -1011,6 +1036,17 @@ function CheckInDy({ click: c }: { click: DyClick }) {
             <NoDyid v={visitor} />
           )}
         </li>
+        {c.slot?.id ? (
+          <li>
+            Look for a SLOT_CLICK at about <span class="dsi-mono">{clock(c.t)}</span> with this slot{' '}
+            <span class="dsi-mono api-dyid api-slotid" title="The slotId of the slot you clicked">{mask.on ? mask.id(c.slot.id) : `${c.slot.id.slice(0, 7)}…${c.slot.id.slice(-5)}`}</span>
+            <CopyButton text={() => c.slot?.id ?? ''} label="Copy" title="Copy the full slotId" class="copy-btn api-copy-slot" />
+          </li>
+        ) : c.slot?.sku ? (
+          <li>
+            Look for a SLOT_CLICK at about <span class="dsi-mono">{clock(c.t)}</span> for SKU <span class="dsi-mono">{c.slot.sku}</span>
+          </li>
+        ) : (
         <li>
           Look for a CLICK or SLOT_CLICK{campaign ? (
             <>
@@ -1020,6 +1056,7 @@ function CheckInDy({ click: c }: { click: DyClick }) {
           ) : null}{' '}
           at about <span class="dsi-mono">{clock(c.t)}</span>
         </li>
+        )}
       </ol>
       <div class="api-mark">
         <button type="button" class="btn api-mark-found" onClick={() => live.setMark(key, 'found')}>

@@ -53,7 +53,8 @@ test('restore adds what is missing, ends visits that were open, and skips stores
     9,
   );
   const plan = restorePlan({ 'login:shop.test': { user: 'new', password: 'new' }, visitSites: ['other.test'] }, { 'ia.api-log-marks': '{"j":"missing"}' }, backup);
-  assert.equal(plan.local['login:shop.test'], undefined, 'the browser keeps its own test login');
+  assert.equal(backup.local['login:shop.test'], undefined, 'a test login saved by an older build is never backed up');
+  assert.equal(plan.local['login:shop.test'], undefined);
   assert.equal(plan.local.openVisits, undefined);
   assert.equal(plan.local['rec:shop.test'], undefined);
   assert.equal(plan.local['runs:shop.test'], undefined);
@@ -62,7 +63,7 @@ test('restore adds what is missing, ends visits that were open, and skips stores
   assert.equal(visits.find((v) => v.id === 'v1')?.endedBy, 'restart');
   assert.equal(visits.find((v) => v.id === 'v2')?.endedBy, 'tab-closed');
   assert.deepEqual(JSON.parse(plan.panel['ia.api-log-marks']), { j: 'missing', k: 'found' });
-  assert.deepEqual(plan.counts, { sites: 1, qaRuns: 1, visits: 2, logins: 1 });
+  assert.deepEqual(plan.counts, { sites: 1, qaRuns: 1, visits: 2 });
 });
 
 test('restoring the same backup twice changes nothing the second time', () => {
@@ -75,5 +76,12 @@ test('restoring the same backup twice changes nothing the second time', () => {
 test('counts read as the panel shows them', () => {
   assert.equal(countsText(countSaved({})), 'nothing saved yet');
   const c = countSaved({ 'qaRuns:a.test': [run('a', 1), run('b', 2)], 'login:b.test': { user: 'u' }, 'visits:a.test': { visits: [{ id: 'v' }] } });
-  assert.equal(countsText(c), '2 QA runs, 1 earlier visit and 1 test login, on 2 sites');
+  assert.equal(countsText(c), '2 QA runs and 1 earlier visit, on 1 site');
+});
+
+test('test logins saved by builds before 0.7.58 are removed on update and never restored', async () => {
+  const { OLD_KEY } = await import('../src/shared/recheck.ts');
+  assert.ok(OLD_KEY.test('login:shop.test') && OLD_KEY.test('rec:shop.test') && !OLD_KEY.test('qaRuns:shop.test'));
+  const plan = restorePlan({}, {}, { tool: 'Implementation Atomiser', kind: 'saved-data', version: '0.7.57', exportedAt: 1, local: { 'login:shop.test': { user: 'u', password: 'p' } }, panel: {} });
+  assert.deepEqual(plan.local, {});
 });

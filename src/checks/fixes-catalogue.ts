@@ -15,7 +15,7 @@ function servedText(where: string): string {
 }
 
 /** "gtm.js from sgtm.example.com (line 1233)" → "gtm.js (from sgtm.example.com, line 1233)". */
-function writerText(where: string): string {
+export function writerText(where: string): string {
   const m = /^(\S+)(?: from (\S+))?(?: \(line (\d+)\))?$/.exec(where);
   if (!m) return where;
   const bits = [m[2] ? `from ${m[2]}` : null, m[3] ? `line ${m[3]}` : null].filter(Boolean);
@@ -46,7 +46,7 @@ export interface SnippetFacts {
   preconnectNote: string | null;
 }
 
-function snippetCode(f: SnippetFacts): Code {
+export function snippetCode(f: Pick<SnippetFacts, 'region' | 'contexts' | 'sectionId' | 'contextByManager' | 'managerName'>): Code {
   const eu = f.region !== 'US';
   const hosts = eu ? ['cdn-eu', 'st-eu', 'rcom-eu'] : ['cdn', 'st', 'rcom'];
   const home = f.contexts.find((c) => c.json?.includes('"HOMEPAGE"'))?.json ?? '{"type":"HOMEPAGE","data":[""]}';
@@ -486,7 +486,7 @@ export function serverQuestion(f: ServerCallFacts, checks: string[]): FixQuestio
     developer: [
       `What we saw: the pages held ${plural(f.decisions, 'Choose decision')} (${plural(f.products, 'product')}) in the answer${from} that no Choose in the browser returned.${clicks}`,
       'Please confirm: which calls run on the server (Choose, events, engagement)? Does the server report SLOT_CLICK or CLICK when a visitor clicks what it served? Does every call pass dyid, dyid_server and the session (dy) from the visitor\'s cookies?',
-      `${list(checks)} stay unknown until this is answered.`,
+      'Until this is answered, the tool can\'t judge the calls your server makes.',
     ],
     ai: `The pages held ${plural(f.decisions, 'Choose decision')} (${plural(f.products, 'product')}) in the answer${from} that no Choose in the browser returned, so a server calls DY's Choose.${clicks} If that server code is in this codebase, report what you find: whether each call passes \`dyid\`, \`dyid_server\` and the session (\`dy\`) from the visitor's cookies, and whether clicks on what it served are reported with SLOT_CLICK or CLICK. Don't change it until a human confirms.`,
     ask: 'Which DY calls does the server make? Does each pass dyid, dyid_server and dy, and are clicks on what it served reported with SLOT_CLICK or CLICK?',
@@ -680,7 +680,7 @@ const MISSED: Partial<Record<MissedStepFacts['step'], MissedSpec>> = {
     why: 'DY doesn’t learn which products visitors add to the basket, so recommendations, targeting and reports that rely on basket adds miss them.',
     done: 'every add to basket sends DY an Add to Cart event.',
     dev: 'Send Add to Cart (add-to-cart-v1) on every add to basket',
-    expects: '`add-to-cart-v1` with `value` (price × quantity, a number), `currency`, `productId` (the SKU in your product feed), `quantity` and `cart`, each time a product is added.',
+    expects: '`add-to-cart-v1` with `value` (price × quantity, a number), `currency` (the three-letter code of the price shown; without it DY uses the section’s primary currency), `productId` (the SKU in your product feed), `quantity` and `cart`, each time a product is added.',
     docs: { title: 'Add to Cart', url: 'https://dy.dev/docs/add-to-cart' },
     code: {
       lang: 'js',
@@ -696,7 +696,7 @@ const MISSED: Partial<Record<MissedStepFacts['step'], MissedSpec>> = {
     why: 'DY doesn’t see purchases, so revenue in DY’s reports, and every test or campaign measured on revenue, misses them.',
     done: 'every order sends DY a Purchase event on the confirmation page.',
     dev: 'Send Purchase (purchase-v1) on the order confirmation page',
-    expects: '`purchase-v1` once per order with `uniqueTransactionId`, `value`, `currency` and `cart` (each line’s `productId`, `quantity` and `itemPrice`).',
+    expects: '`purchase-v1` once per order with `uniqueTransactionId`, `value`, `currency` (the order’s three-letter code; without it DY uses the section’s primary currency) and `cart` (each line’s `productId`, `quantity` and `itemPrice`).',
     docs: null,
     code: {
       lang: 'js',
@@ -1110,7 +1110,7 @@ export const WORKING = {
   loaded: (n: number) => `DY's scripts loaded on all ${n} page loads.`,
   types: (names: string[]) => `${names.length >= 4 ? 'Every page type' : `${list(names).replace(/^./, (c) => c.toUpperCase())} pages`} tell${names.length >= 4 ? 's' : ''} DY what kind of page ${names.length === 1 && names.length < 4 ? 'it is' : 'they are'}, before DY starts.`,
   consent: "Your consent choice reaches DY before it starts, and DY's script only stored its cookies with consent.",
-  basket: 'Basket adds carry the right product, quantity and currency.',
+  basket: 'Basket adds carry the right product and quantity, with a valid currency code wherever one is sent.',
   ids: "Returning visitors' IDs match on every page: _dyid_server is the same as _dyid.",
   /** Every click tested on content DY's API chose reached DY: from the browser, or found in DY's API logs. */
   clicks: (n: number, types: string[], found: number) =>

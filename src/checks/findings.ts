@@ -17,6 +17,8 @@ export type FindingPage = 'setup' | 'context' | 'events' | 'api' | 'identity' | 
 export const FINDING_PAGES: FindingPage[] = ['setup', 'context', 'events', 'api', 'identity', 'errors'];
 
 export interface Reports {
+  /** The log the reports were made from. */
+  log: LogEntry[];
   groups: PageGroup[];
   /** The page load shown: the newest one the watcher saw start. */
   current: PageGroup | null;
@@ -33,6 +35,7 @@ export function reportsOf(log: LogEntry[]): Reports {
   const groups = groupByPage(log);
   const current = currentLoad(groups);
   return {
+    log,
     groups,
     current,
     setup: current ? setupReport(current) : null,
@@ -105,7 +108,7 @@ export function rowFindings(row: EventRow): Check[] {
   const name = row.label ?? row.name;
   const out: Check[] = row.props
     .filter((p) => p.status === 'differs')
-    .map((p) => ({ id: `event.${p.key.replace(/\s+/g, '-')}`, label: `${name}: ${p.key}`, status: 'differs' as const, detail: `Sent ${p.sent}: ${p.check}`, ...(p.fix ? { fix: p.fix } : {}) }));
+    .map((p) => ({ id: `event.${p.key.replace(/\s+/g, '-')}`, label: `${name}: ${p.key}`, status: 'differs' as const, detail: `Sent ${p.sent}: ${p.check}`, value: p.sent, ...(p.fix ? { fix: p.fix } : {}) }));
   for (const c of row.checks) if (c.status === 'differs') out.push({ ...c, label: `${name}: ${c.label}` });
   return out;
 }

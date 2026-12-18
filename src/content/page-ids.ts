@@ -3,7 +3,7 @@
 // can report clicks on it. Runs in the bridge, which sees the page's DOM but not its scripts. It
 // only reads: it never marks or changes an element.
 
-import { findDyIds, mayHoldDyId, type DyId } from '../shared/dyids.ts';
+import { findDyIds, findDyIdTokens, mayHoldDyId, type DyId } from '../shared/dyids.ts';
 import { placeOf } from './selector.ts';
 
 /** An ID found in the page, with where it was: the element's place and the attribute, or 'script'. */
@@ -19,6 +19,8 @@ export interface ClickIds {
   /** How many distinct IDs that element holds: 1 when the click is on one product or banner. */
   count: number;
   where: string;
+  /** The slot clicked, when the content holds exactly one: its whole ID, for the TAM to find in DY's API logs. */
+  slot?: { id: string; sku: string | null };
 }
 
 const MAX_ITEMS = 600;
@@ -35,6 +37,8 @@ const MAX_BLOCK = 300;
 export class PageIdScanner {
   private seen = new Set<string>();
   private holders = new Map<Element, DyId[]>();
+  /** Each slot ID's own text, by its fingerprint: read only when a click lands on that one slot. */
+  private slotText = new Map<string, string>();
   private scripts = new WeakSet<Element>();
   private pending = new Set<Node>();
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -91,8 +95,10 @@ export class PageIdScanner {
       for (const attr of Array.from(el.attributes)) {
         const v = attr.value;
         if (v.length < 40 || !mayHoldDyId(v)) continue;
-        const found = findDyIds(v, 50);
+        const tokens = findDyIdTokens(v, 50);
+        const found = tokens.map((x) => x.found);
         if (!found.length) continue;
+        for (const x of tokens) if (x.found.kind === 'slot' && this.slotText.size < MAX_ITEMS) this.slotText.set(x.found.hash, x.id);
         const had = this.holders.get(el) ?? [];
         const fresh = found.filter((x) => !had.some((y) => y.hash === x.hash));
         if (fresh.length) this.holders.set(el, [...had, ...fresh]);
@@ -142,7 +148,15 @@ export class PageIdScanner {
       if (!inside.some(([h]) => h === around) && around.getElementsByTagName('*').length > MAX_BLOCK) return null;
       const ids = inside.flatMap(([, v]) => v);
       const hashes = [...new Set(ids.map((x) => x.hash))];
-      return { hashes: hashes.slice(0, 8), decisions: [...new Set(ids.map((x) => x.decision))].slice(0, 8), count: hashes.length, where: placeOf(around) };
+      const slots = [...new Map(ids.filter((x) => x.kind === 'slot').map((x) => [x.hash, x])).values()];
+      const text = slots.length === 1 ? this.slotText.get(slots[0].hash) : undefined;
+      return {
+        hashes: hashes.slice(0, 8),
+        decisions: [...new Set(ids.map((x) => x.decision))].slice(0, 8),
+        count: hashes.length,
+        where: placeOf(around),
+        ...(text ? { slot: { id: text, sku: slots[0].sku } } : {}),
+      };
     }
     return null;
   }

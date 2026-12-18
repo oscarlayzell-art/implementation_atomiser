@@ -86,7 +86,7 @@ const dataRecs = `<script id="page-data" type="application/json">${JSON.stringif
 <script>function openRec() {
   const { slotId } = JSON.parse(document.getElementById('page-data').textContent).recs[0];
   fetch('https://direct-collect.dy-api.com/v2/collect/user/engagement', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ user: { dyid: '${DYID}', dyid_server: '${DYID}' }, session: { dy: '${JSESSION}' }, engagements: [{ type: 'SLOT_CLICK', slotId }] }) })
+    body: JSON.stringify({ user: { dyid: '${DYID}', dyid_server: '${DYID}', active_consent_accepted: true }, session: { dy: '${JSESSION}' }, engagements: [{ type: 'SLOT_CLICK', slotId }] }) })
     .finally(() => { location.href = '/product/scarf'; });
 }</script>`;
 const serverRecs = `<div id="recs"><h2>Picked for you</h2>${['SKU-31', 'SKU-32'].map((sku, i) => `<div class="tile" data-dy-slot="${slotIdFor(sku, serverDecision, i + 1)}"><span>${sku}</span><button class="rec-add">Add</button></div>`).join('')}</div>
@@ -140,7 +140,7 @@ const staticJs = `
   if (location.pathname === '/product/socks') {
     try { document.querySelector('#no-such-slot').appendChild(document.createElement('div')); } catch (e) { console.error(e); }
   }
-  const ids = { user: { dyid: '${DYID}', dyid_server: '${DYID}' }, session: { dy: '${JSESSION}' } };
+  const ids = { user: { dyid: '${DYID}', dyid_server: '${DYID}', active_consent_accepted: true }, session: { dy: '${JSESSION}' } };
   fetch('https://direct.dy-api.com/v2/serve/user/choose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
     ...ids, selector: { names: ['PDP Hero', 'PDP Recs', 'Free delivery bar'] },
     context: { page: { type: DY.recommendationContext.type, data: DY.recommendationContext.data, location: location.href } } }) })
@@ -178,6 +178,9 @@ const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir()
     `--disable-extensions-except=${ext}`,
     `--load-extension=${ext}`,
     '--no-first-run',
+    // The side panel is always drawn while open; here it sits in a background tab, so keep it drawn
+    // (0.7.40: folds and live updates move with transitions that only run while drawn).
+    '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
     // No proxy: the shop is local, and nothing else should leave this machine.
     '--no-proxy-server',
     // A safety net: anything for DY that escapes route() below goes nowhere instead of to DY.
@@ -311,47 +314,77 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(/Home[\s\S]*QA[\s\S]*Setup[\s\S]*Context[\s\S]*Events[\s\S]*API[\s\S]*Experiences[\s\S]*Identity[\s\S]*Errors[\s\S]*Log[\s\S]*Open\s*Wrong\?\s*$/.test(rail) && !rail.includes('Re-check') && (await panel.locator('.live-dot').count()) === 1,
     'rail shows Home, QA, Setup, Context, Events, API, Experiences, Identity, Errors, Log, Open and Wrong? (no Re-check since 0.7.8), with the live dot');
   let text = await panel.locator('main').innerText();
-  const head = (await panel.locator('.dash-head').innerText()).replace(/\s+/g, ' ');
-  check((await panel.locator('main h1').innerText()) === 'localhost' && head.includes('/product/socks') && head.includes('section 8765432') && head.includes('data centre US') && head.includes('setup script + API · script first'),
-    `Home: the header names the site, the page, the section, the data centre and the setup (${head.slice(0, 200)})`);
-  // Labels are set in capitals by the stylesheet, which innerText follows.
-  const tiles = (await panel.locator('.dash-pair .tile').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ').toLowerCase());
-  check(tiles[0] === 'dy was told product' && /^context set \+\d+ ms once, before the scripts$/.test(tiles[1] ?? ''), `Home: what DY was told, and when (${tiles.join(' | ')})`);
-  const counts = (await panel.locator('.dash-counts .tile').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
-  check(counts.join(' | ') === '4 events | 2 API calls | 1 DY error', `Home: live counts of events, API calls and errors (${counts.join(' | ')})`);
-  const answers = await panel.locator('.answers .answer').evaluateAll((els) => els.map((el) => [el.querySelector('.answer-q')?.textContent, el.querySelector('.dsi-card__answer')?.textContent, el.className.replace(/.*answer--/, ''), el.querySelector('.dsi-card__detail')?.textContent]));
-  const answer = (q) => answers.find(([x]) => x === q) ?? [];
-  check(answers.map(([q]) => q).join(' | ') === 'Is DY installed? | Does DY know this page? | Is it tracking? | Is it personalising? | Is anything broken?', `Home: the five answers, in order (${answers.map(([q]) => q).join(' | ')})`);
-  check(answer('Is DY installed?')[1] === 'Both scripts loaded' && answer('Is DY installed?')[2] === 'ok', `Home: installed (${answer('Is DY installed?').join(' / ')})`);
-  check(answer('Does DY know this page?')[1] === 'PRODUCT · SKU-123' && answer('Does DY know this page?')[2] === 'differs' && answer('Does DY know this page?')[3].startsWith('Differs: Same SKU as the Add to Cart on this page.'),
-    `Home: knows the page, and the SKU-2 adds differ (${answer('Does DY know this page?').join(' / ')})`);
-  check(answer('Is it tracking?')[1] === 'Page view and 3 events' && answer('Is it tracking?')[2] === 'differs', `Home: tracking (${answer('Is it tracking?').join(' / ')})`);
-  check(/^\d+ campaigns served$/.test(answer('Is it personalising?')[1] ?? '') && answer('Is it personalising?')[2] === 'ok', `Home: personalising (${answer('Is it personalising?').join(' / ')})`);
-  check(answer('Is anything broken?')[1] === '1 error from DY' && answer('Is anything broken?')[2] === 'differs' && (answer('Is anything broken?')[3] ?? '').includes("Cannot read properties of null (reading 'appendChild')"),
-    `Home: the error from DY's code (${answer('Is anything broken?').join(' / ')})`);
+  // From 0.7.40 every page has the same frame: the title is the rail's name, the site and page above it.
+  const head = (await panel.locator('main .frame').first().innerText()).replace(/\s+/g, ' ');
+  check((await panel.locator('main h1').first().innerText()) === 'Home' && head.includes('localhost') && head.includes('/product/socks') && head.includes('Live') && head.includes('New visitor'),
+    `Home: the header names the site and the page, with New visitor (${head.slice(0, 200)})`);
+  // Home from 0.7.25: the implementation first, in four large answers. Labels are set in capitals
+  // by the stylesheet, which innerText follows.
+  const homeTiles = async () => Object.fromEntries(await panel.locator('.home-tiles .home-tile').evaluateAll((els) => els.map((el) => [el.dataset.tile, {
+    label: el.querySelector('.home-label')?.textContent, value: el.querySelector('.home-value')?.textContent, under: el.querySelector('.home-under')?.textContent.replace(/\u00a0/g, '').trim(),
+    led: el.querySelector('.home-value .dsi-led') ? el.querySelector('.home-value .dsi-led').className.replace(/^dsi-led( dsi-led--)?/, '') || 'ok' : null, differs: el.classList.contains('home-tile--differs'),
+  }])));
+  const homeLines = async () => Object.fromEntries(await panel.locator('.home-lines .home-line').evaluateAll((els) => els.map((el) => [el.dataset.line, {
+    topic: el.querySelector('.home-line-topic')?.textContent, value: el.querySelector('.home-line-value')?.textContent, note: el.querySelector('.home-note')?.textContent ?? null,
+    status: el.className.replace(/.*home-line--/, ''),
+  }])));
+  const implTiles = await homeTiles();
+  check(Object.keys(implTiles).join(' | ') === 'scripts | type | active-consent | visitor' && Object.values(implTiles).map((t) => t.label).join(' | ') === 'DY scripts | Type | Active Consent | Visitor consent',
+    `Home: the four implementation answers, in order (${Object.keys(implTiles).join(' | ')})`);
+  check(implTiles.scripts.value === 'Loaded' && implTiles.scripts.led === 'ok' && implTiles.scripts.under === 'In the HTML head', `Home: DY scripts loaded, and how they were added (${JSON.stringify(implTiles.scripts)})`);
+  check(implTiles.type.value === 'Hybrid' && implTiles.type.under === 'Script first' && implTiles.type.led === null, `Home: the implementation type, a fact with no mark (${JSON.stringify(implTiles.type)})`);
+  check(implTiles['active-consent'].value === 'On' && implTiles['active-consent'].under === 'enabledtrue' && implTiles['active-consent'].led === null, `Home: Active Consent with DY's own value (${JSON.stringify(implTiles['active-consent'])})`);
+  check(implTiles.visitor.value === 'Accepted' && implTiles.visitor.under === 'acceptedtrue' && implTiles.visitor.led === 'ok', `Home: the visitor's consent with DY's own value (${JSON.stringify(implTiles.visitor)})`);
+  const homeVerdict = (await panel.locator('.home-verdict').innerText()).replace(/\s+/g, ' ');
+  check(homeVerdict === 'DY is tracking this visitor', `Home: whether DY is tracking the visitor, in one line (${homeVerdict})`);
+  const implBlock = panel.locator('section[aria-label="Implementation"]');
+  const sectionLine = (await implBlock.locator('.home-section').innerText()).replace(/\s+/g, ' ');
+  const adminHref = await implBlock.getByRole('link', { name: /Open section 8765432 in DY's admin/ }).getAttribute('href');
+  const logsHref = await implBlock.getByRole('link', { name: /API logs/ }).getAttribute('href');
+  check(/^SECTION 8765432 US Copy API logs$/i.test(sectionLine) && adminHref === 'https://adm.dynamicyield.com/bridge#/sites/8765432/features' && /^https:\/\/adm\.dynamicyield\.com\/.*8765432/.test(logsHref ?? ''),
+    `Home: the section with its links to DY's admin and API logs (${sectionLine} | ${adminHref} | ${logsHref})`);
+  await implBlock.getByRole('button', { name: 'Copy' }).click();
+  check((await lastCopied()) === '8765432', `Home: Copy gives the section ID (${await lastCopied()})`);
+  const pageLines = await homeLines();
+  check(Object.values(pageLines).map((l) => l.topic).join(' | ') === 'Context | Tracking | Campaigns | Identity | Errors', `Home: this page in five lines, in order (${Object.values(pageLines).map((l) => l.topic).join(' | ')})`);
+  // From 0.7.37 (R3) the SKU-2 adds are an Events finding, not a context one.
+  check(pageLines.context.value === 'PRODUCT · SKU-123' && pageLines.context.status === 'ok' && !pageLines.context.note, `Home: the context, as DY was told it (${JSON.stringify(pageLines.context)})`);
+  check(pageLines.tracking.value === 'Page view + 3 events' && pageLines.tracking.status === 'differs' && !!pageLines.tracking.note, `Home: tracking (${JSON.stringify(pageLines.tracking)})`);
+  check(/^\d+ served$/.test(pageLines.campaigns.value ?? '') && pageLines.campaigns.status === 'ok' && pageLines.campaigns.note === null, `Home: campaigns (${JSON.stringify(pageLines.campaigns)})`);
+  check(pageLines.identity.value === 'IDs match' && pageLines.identity.status === 'differs' && /Secure/.test(pageLines.identity.note ?? ''), `Home: identity, with the cookie's missing Secure (${JSON.stringify(pageLines.identity)})`);
+  check(pageLines.errors.value === '1 DY error' && pageLines.errors.status === 'differs' && (pageLines.errors.note ?? '').includes('Cannot read properties of null'), `Home: the error from DY's code (${JSON.stringify(pageLines.errors)})`);
+  const pageAside = (await panel.locator('.home-page-aside').innerText()).replace(/\s+/g, ' ');
+  check(/^PRODUCT · \d+ s ago$/.test(pageAside), `Home: this page's type and when it loaded (${pageAside})`);
+  // The page's values wait behind one line, which opens by itself when one differs.
+  const valuesFold = panel.locator('.home-values details');
+  check((await valuesFold.evaluate((el) => el.open)) && /1 differs$/.test((await valuesFold.locator('summary').innerText()).replace(/\s+/g, ' ')), `Home: the values open by themselves when one differs (${(await valuesFold.locator('summary').innerText()).replace(/\s+/g, ' ')})`);
   const body = (await panel.locator('section[aria-label="On this product page"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
   check(body.includes('Add to Cart productId SKU-123') && body.includes('2 Add to Cart events on this page, the first shown; 1 more differs') && body.includes('Category Clothing › Socks'),
     `Home: the product page's SKU against its next Add to Cart, and the category it was reached from (${body.slice(0, 260)})`);
-  const idCard = (await panel.locator('.dsi-card', { hasText: 'Identity' }).last().innerText()).replace(/\s+/g, ' ');
-  check(idCard.includes('_dyid matches _dyid_server') && idCard.includes(DYID) && idCard.includes('Differs: Secure'), `Home: the identity card (${idCard.replace(DYID, 'the ID')})`);
+  const typeBoxes = (await panel.locator('.home-types .home-type').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ').trim());
+  check(typeBoxes.length === 4 && typeBoxes.map((x) => x.replace(/^– /, '').split(' ')[0]).join(' | ') === 'HOMEPAGE | CATEGORY | PRODUCT | CART' && typeBoxes[3].endsWith('Not seen'), `Home: the visit by page type (${typeBoxes.join(' | ')})`);
+  const homeQaCard = (await panel.locator('section[aria-label="Go-live QA"]').innerText()).replace(/\s+/g, ' ');
+  check(/No run on this site yet Start Go-live QA$/.test(homeQaCard), `Home: Go-live QA with no run yet (${homeQaCard})`);
+  check(!(await panel.locator('.dash-counts, .dash-pair, .answers, .frame .facts').count()), 'Home: no count tiles, chips or tall answer cards any more');
   check(text.includes('Watching only. Nothing leaves this browser.'), 'Home: says it only watches');
   await shots('dashboard');
 
   // Alert dots on the rail for findings not yet opened, and the same count on the toolbar icon.
   const dots1 = await dots();
   const total1 = Object.values(dots1).reduce((a, b) => a + b, 0);
-  check(['Context', 'Events', 'Identity', 'Errors'].every((p) => dots1[p] > 0) && !dots1.Setup && !dots1.API, `dots on the pages with findings (${JSON.stringify(dots1)})`);
+  // The SKU-2 adds are one finding, on Events (from 0.7.37): Context has none on the shop.
+  check(['Events', 'Identity', 'Errors'].every((p) => dots1[p] > 0) && !dots1.Setup && !dots1.API && !dots1.Context, `dots on the pages with findings (${JSON.stringify(dots1)})`);
   const badge1 = await badge();
   check(badge1 === String(total1), `the toolbar icon counts the same findings (${badge1} for ${total1})`);
-  await panel.locator('.answers .answer', { hasText: 'Does DY know this page?' }).click();
+  await panel.locator('.home-lines .home-line[data-line="context"]').click();
   await wait(400);
-  check((await panel.locator('main h1').innerText()) === 'Context' && !(await dots()).Context, 'an answer opens its page, which clears its dot');
+  check((await panel.locator('main h1').innerText()) === 'Context' && !(await dots()).Context, 'a line opens its page, which clears its dot');
   const badge2 = await badge();
-  check(badge2 === String(total1 - dots1.Context), `the toolbar count drops by the findings opened (${badge2})`);
+  check(badge2 === String(total1 - (dots1.Context ?? 0)), `the toolbar count drops by the findings opened (${badge2})`);
   await openPage('Home');
 
   // Masking: one click hides IDs and cookie values everywhere, and is remembered.
-  await panel.locator('main').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
+  await panel.locator('nav.rail').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
   await wait(200);
   const shown = [];
   for (const name of ['Home', 'API', 'Events', 'Identity', 'Log']) {
@@ -368,6 +401,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check((await panel.locator('nav.rail .rail-mask').getAttribute('aria-pressed')) === 'true', 'masking is remembered');
   await panel.locator('nav.rail .rail-mask').click();
   await wait(200);
+  await openPage('Identity');
   check((await panel.locator('main').innerText()).includes(DYID), 'one more click shows them again');
 
   // Setup, as before.
@@ -388,7 +422,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   text = await panel.locator('main').innerText();
   check((await panel.locator('.type-capsule').innerText().catch(() => '')) === 'PRODUCT', 'Context shows the type capsule');
   const siteCard = (await panel.locator('.site-card').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  check(/^Context on this site 2 page loads/i.test(siteCard) && siteCard.includes('Set well on 1 of 2 page types') && siteCard.includes('PRODUCT: 1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123')
+  check(/^Context on this site 2 page loads/i.test(siteCard) && siteCard.includes('Set well on all 2 page types')
     && siteCard.includes('Set by an inline script, on every page load') && /Timing Before api_dynamic\.js every time, \d+ (to \d+ )?ms ahead/.test(siteCard),
     `Context: the site's summary (${siteCard.slice(0, 400)})`);
   // Any lng is fine if it matches the product feed: en and en_GB are noted, never flagged.
@@ -396,7 +430,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     && !siteCard.includes('CATEGORY:'), `Context: lng noted on the site summary, not flagged (${siteCard.slice(0, 600)})`);
   const typeTiles = (await panel.locator('.type-grid .type-tile').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '));
   check(typeTiles.length === 4 && /^HOMEPAGE Not seen yet$/.test(typeTiles[0]) && /^CATEGORY ×1 Clothing › Socks \d\d:\d\d:\d\d · \/category\/socks$/.test(typeTiles[1])
-    && /^PRODUCT ×1 1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123 This page · \d\d:\d\d:\d\d$/.test(typeTiles[2]) && /^CART Not seen yet$/.test(typeTiles[3]),
+    && /^PRODUCT ×1 SKU SKU-123 This page · \d\d:\d\d:\d\d$/.test(typeTiles[2]) && /^CART Not seen yet$/.test(typeTiles[3]),
     `Context: the page-type tiles, latest of each (${typeTiles.join(' | ')})`);
   check(/Set \d+ ms before api_dynamic\.js, once\. One page view\./.test(text) && !text.includes('api_dynamic.js ran'), `Context: timing in one line, the run order folded (${(/Set \d+ ms[^\n]*/.exec(text) ?? ['none'])[0]})`);
   await panel.locator('.page-checks').getByRole('button', { name: 'Timeline' }).click();
@@ -406,8 +440,8 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(text.includes('DY.recommendationContext = {') && text.includes('type: "PRODUCT"') && text.includes('by an inline script (line 3)'), 'Context shows the code as set, and who set it');
   const ctxChecks = await panel.locator('.checks .check').evaluateAll((els) => els.map((el) => [el.querySelector('.check-label')?.textContent, el.className.replace('check check--', '')]));
   const ctxState = (label) => ctxChecks.find(([l]) => l === label)?.[1];
-  check(ctxState('Same SKU as the Add to Cart on this page') === 'differs' && text.includes('1 of 2 Add to Cart events sent productId SKU-2, but the context said SKU-123.'),
-    `Context: the SKU-2 adds differ from the product page's SKU (${ctxChecks.map((c) => c.join('=')).join(', ')})`);
+  check(ctxState('Same SKU as the Add to Cart on this page') === undefined,
+    `Context: no second SKU verdict; Events judges the adds (${ctxChecks.map((c) => c.join('=')).join(', ')})`);
   check(ctxState('DY received the context the page set') === 'ok' && /Format: type, data and lng as DY expects/.test(text), `Context format and page view as expected (${(/Format:[^\n]*/.exec(text) ?? ['none'])[0]})`);
   // An ok check keeps its detail folded: read it from the row.
   const orderDetail = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).first().locator('.check-detail').textContent();
@@ -446,9 +480,10 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const leavingDetail = await panel.locator('.ev-row-wrap', { hasText: 'Leaving' }).first().locator('.ev-detail').innerText().catch(() => '');
   check(evRow('Leaving')?.[2] === 'differs' && leavingDetail.includes('Not delivered: net::ERR_CONNECTION_REFUSED'), `Events: the custom Leaving event from the category page, refused here (${evRow('Leaving')?.join(' / ')})`);
   await panel.locator('.ev-row', { hasText: 'Leaving' }).first().click();
-  const visitOrder = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).first().locator('.check-detail').textContent();
-  check(text.includes('Sync Cart on every page load') && text.includes('The same currency on every revenue event') && visitOrder === 'All 2 Add to Cart events reached DY before the next page context.',
-    `Events: checks across the visit, the Add to Cart order among them (${visitOrder})`);
+  // Each Add to Cart's row judges its order: no second row for the visit (R10, 0.7.55).
+  const visitOrder = await panel.locator('.check', { hasText: 'Reached DY before the next page context' }).count();
+  check(text.includes('Sync Cart') && visitOrder === 0,
+    `Events: checks across the visit, with no second Add to Cart order row (${visitOrder})`);
   await panel.locator('.ev-row', { hasText: 'productId SKU-123' }).first().click();
   await wait(200);
   const detailText = await panel.locator('.ev-detail').first().innerText();
@@ -456,7 +491,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.locator('.ev-row', { hasText: 'productId SKU-2' }).first().click();
   await wait(200);
   const differsDetail = await panel.locator('.ev-row-wrap', { hasText: 'productId SKU-2' }).first().locator('.ev-detail').innerText();
-  check(differsDetail.includes('The context says SKU-123') && differsDetail.includes('Check both SKUs in the feed'), 'Events: the differing add says why, with the next step');
+  check(differsDetail.includes('The context says "SKU-123"') && differsDetail.includes('Check both SKUs in the feed'), 'Events: the differing add says why, with the next step');
   check(/\d+ events on 2 pages since \d\d:\d\d:\d\d\./.test(text), 'Events footer counts events and pages');
   await shots('events');
   // Custom events hide with one chip; a custom event that differs stays under Differs and in the note.
@@ -569,7 +604,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(text.includes('DY cookies were written after consent.'), 'DY cookies judged by the consent at the time');
   check(text.includes('Also in local storage, same value'), "Identity shows DY's copy of _dyid in local storage");
   await shots('identity');
-  await panel.locator('main').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
+  await panel.locator('nav.rail').getByRole('button', { name: 'Mask IDs and cookie values for screen sharing' }).click();
   await wait(200);
   text = await panel.locator('main').innerText();
   check(!text.includes(DYID) && text.includes('Show IDs'), 'Mask IDs hides both IDs');
@@ -725,9 +760,12 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(/Waiting for a CLICK or SLOT_CLICK · \d+ s of 10/.test(waitingText) || waitingText.includes('no engagement'), `API calls: the click waits for its engagement (${waitingText.replace(/\s+/g, ' ').slice(0, 160)})`);
   await panel.locator('.api-card--check').first().waitFor({ timeout: 15000 });
   const clicksCard = await clickCard.innerText();
-  check(clicksCard.includes('No CLICK or SLOT_CLICK left the browser: the customer\u2019s server may report it') && /Check it in DY[\s\S]*DY\u2019s API logs for section 8765432[\s\S]*Filter by this visitor\u2019s _dyid \S+[\s\S]*Look for a CLICK or SLOT_CLICK at about \d\d:\d\d:\d\d/i.test(clicksCard),
+  check(clicksCard.includes('No CLICK or SLOT_CLICK left the browser: the customer\u2019s server may report it') && /Check it in DY[\s\S]*DY\u2019s API logs for section 8765432[\s\S]*Filter by this visitor\u2019s _dyid \S+[\s\S]*Look for a SLOT_CLICK at about \d\d:\d\d:\d\d with this slot \S+…\S+/i.test(clicksCard) && /You clicked slot 1 · SKU SKU-31/.test(clicksCard),
     `API calls: the click on a recommendation, with no Engagement from the browser, and how to check DY's logs (${clicksCard.replace(/\s+/g, ' ').slice(0, 300)})`);
   check((await clickCard.locator('.api-copy-dyid').count()) === 1 && !(await clickCard.locator('.api-nodyid').count()), 'API calls: the steps give the _dyid cookie with a Copy button');
+  await clickCard.locator('.api-copy-slot').click();
+  const slotCopied = await panel.evaluate(() => window.copied?.at(-1) ?? '');
+  check(slotCopied.length > 40 && slotCopied.includes('*'), `API calls: Copy gives the clicked slot's whole slotId (${slotCopied.slice(0, 24)}…)`);
   check((await panel.locator('.api-visit .site-title').innerText()) === '1 click to check in DY\u2019s API logs', `API calls: the visit card asks for the check (${await panel.locator('.api-visit .site-title').innerText()})`);
   await shots('api-noeng');
   await clickCard.locator('.api-mark-missing').click();
@@ -815,19 +853,27 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(!flips.length && headlines.length <= 2, `Context while the cart loads: no check changes once shown, the summary changes once (${flips.join('; ') || 'none'} | ${headlines.join(' > ')})`);
   await wait(500);
   await openPage('Home');
+  // The cart's values wait behind their line while none differs.
+  const cartFold = panel.locator('.home-values details');
+  if (!(await cartFold.evaluate((el) => el.open))) await cartFold.locator('summary').click();
   const cartBody = (await panel.locator('section[aria-label="On this cart page"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
   check(cartBody.includes('Cart context SKU-123, SKU-2, SKU-888') && cartBody.includes('Sync Cart 3 items') && cartBody.includes('Added in this visit 4 Add to Cart events'),
     `Home on the cart page: the cart context, Sync Cart and the adds (${cartBody.slice(0, 260)})`);
-  check((await panel.locator('.answers .answer').first().locator('.dsi-card__answer').innerText()) === 'Both scripts loaded' && (await panel.locator('.answers .answer', { hasText: 'Does DY know this page?' }).locator('.dsi-card__answer').innerText()) === 'CART · 3 SKUs',
-    'Home on the cart page: DY knows it as CART with 3 SKUs');
+  const cartLines = await homeLines();
+  check((await homeTiles()).scripts.value === 'Loaded' && cartLines.context.value === 'CART · 3 SKUs', `Home on the cart page: DY knows it as CART with 3 SKUs (${JSON.stringify(cartLines.context)})`);
+  const cartTypes = (await panel.locator('.home-types .home-type').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ').trim());
+  check(cartTypes[0].endsWith('HOMEPAGE Not seen') && cartTypes[1] === 'CATEGORY 1 page' && /^PRODUCT \d pages?$/.test(cartTypes[2]) && cartTypes[3] === 'CART 1 page',
+    `Home on the cart page: the visit by page type, the home page never opened (${cartTypes.join(' | ')})`);
   await shop.click('#order');
   await shop.waitForURL('**/confirmation');
   await wait(2500);
   const purchase = (await panel.locator('section[aria-label="Purchase on this page"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  const blocks = await panel.locator('main section.block').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
-  check(purchase.includes('Value 199.96') && purchase.includes('GBP') && purchase.includes('Cart 3 lines') && purchase.includes('ORDER-1001') && blocks[blocks.indexOf('At a glance') + 1] === 'Purchase on this page',
-    `Home on the confirmation page: the Purchase leads (${purchase.slice(0, 260)})`);
-  check((await panel.locator('.qa-strip').innerText().catch(() => '')).replace(/\s+/g, ' ').includes('3 of 9 steps seen pass'), 'Home: the QA journey\u2019s progress');
+  const blocks = await panel.locator('.home-values section.block').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+  const purchaseFold = await panel.locator('.home-values details').evaluate((el) => ({ open: el.open, title: el.querySelector('.fold-title')?.textContent }));
+  check(purchase.includes('Value 199.96') && purchase.includes('GBP') && purchase.includes('Cart 3 lines') && purchase.includes('ORDER-1001') && purchaseFold.open && /^Purchase/.test(purchaseFold.title ?? '') && blocks[0] === 'Purchase on this page',
+    `Home on the confirmation page: the values open by themselves for a Purchase, which leads them (${purchaseFold.title}, ${purchaseFold.open ? 'open' : 'closed'}, ${blocks.join(' > ')}: ${purchase.slice(0, 200)})`);
+  check((await panel.locator('.qa-strip').innerText().catch(() => '')).replace(/\s+/g, ' ').includes('3 of 9 steps seen pass') && !(await panel.locator('section[aria-label="Go-live QA"]').count()),
+    'Home: the QA journey\u2019s progress, in place of the Go-live QA card while a run is going');
 
   // The QA journey: the product, cart and order steps ticked; Identity differs on http (no Secure).
   await openPage('QA');
@@ -840,41 +886,32 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     // The click on the tile the server's Choose picked sent no CLICK or SLOT_CLICK: the optional step was tried, so it counts.
     && stepState(steps1, 'API engagement') === 'missed',
     `QA: the steps this journey covered (${steps1.map((x) => x.join('=')).join(', ')})${stepState(steps1, 'Consent') === 'todo' ? '' : ` Consent: ${(await panel.locator('.qa-steps .qa-step', { hasText: 'Consent' }).innerText()).replace(/\s+/g, ' ').slice(0, 400)}`}`);
-  const identityStep = (await panel.locator('.qa-step', { hasText: 'Identity' }).innerText()).replace(/\s+/g, ' ');
-  check(identityStep.includes('Secure') && identityStep.includes('clear this site\u2019s cookies before Home'), `QA: Identity names what differs, and that the journey began with DY's cookies set (${identityStep.slice(0, 240)})`);
-  // The Login step keeps the site's test login in view (panel only), and fills it into the sign-in form on the page.
-  const loginStep = panel.locator('.qa-step', { hasText: 'Login or signup' });
-  const loginForm = (await loginStep.locator('.qa-login').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  check(/^test login for localhost/i.test(loginForm), `QA Login: asks for the site's test login once (${loginForm.slice(0, 120)})`);
-  await loginStep.getByLabel('Test user or email').fill('qa-tester@example.com');
-  await loginStep.getByLabel('Test password').fill('Smoke-Pass-77');
-  await loginStep.getByRole('button', { name: 'Save test login' }).click();
-  await wait(300);
-  await loginStep.getByRole('button', { name: 'Fill the sign-in form' }).click();
-  await wait(300);
-  const noForm = (await loginStep.locator('.qa-login-said').innerText().catch(() => '')).trim();
-  // A sign-in form on the page: Fill types the login, and the site's own button is left to the TAM.
-  await shop.evaluate(() => {
-    const f = document.createElement('form');
-    f.id = 'smoke-login';
-    f.innerHTML = '<input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button>';
-    f.addEventListener('submit', (e) => {
-      e.preventDefault();
-      window.smokeSent = true;
-    });
-    document.body.prepend(f);
-  });
-  await loginStep.getByRole('button', { name: 'Fill the sign-in form' }).click();
+  // 15 Dec: no step opens by itself. A failed step names its component and how many tests pass.
+  const idStep = panel.locator('.qa-step', { hasText: 'Identity' }).first();
+  const closedText = (await idStep.innerText()).replace(/\s+/g, ' ');
+  check(!(await idStep.locator('.qa-step-detail').count()) && closedText.includes('Secure') && /ITP\s*\d+ of \d+ tests pass/.test(closedText),
+    `QA: Identity starts closed, with its component and test count (${closedText.slice(0, 200)})`);
+  await idStep.locator('.qa-step-head').click();
+  await wait(150);
+  const identityStep = (await idStep.innerText()).replace(/\s+/g, ' ');
+  check(identityStep.includes('clear this site\u2019s cookies before Home') && (await idStep.locator('.qa-step-note').count()) === 1 && (await idStep.locator('.check-value').count()) > 0,
+    `QA: Identity opened shows each test's value, and the cookies-already-set note on its own line (${identityStep.slice(0, 240)})`);
+  // Left open, it is still open after another tab.
+  await openPage('Setup');
+  await openPage('QA');
+  check((await panel.locator('.qa-step', { hasText: 'Identity' }).first().locator('.qa-step-detail').count()) === 1, 'QA: a step left open is open again after another tab');
+  const validate = panel.locator('.qa-step', { hasText: 'Identity' }).first().locator('.qa-validate');
+  check((await validate.count()) > 0 && (await validate.first().innerText()).startsWith('Validate on Identity'), 'QA: a failed test offers Validate on its tab');
+  await validate.first().click();
   await wait(400);
-  const typed = await shop.evaluate(() => [document.querySelector('#smoke-login [name=email]').value, document.querySelector('#smoke-login [name=password]').value, !!window.smokeSent]);
-  const filled = (await loginStep.locator('.qa-login-said').innerText().catch(() => '')).trim();
-  check(noForm.startsWith('No sign-in form showing on this page') && typed[0] === 'qa-tester@example.com' && typed[1] === 'Smoke-Pass-77' && !typed[2] && filled === 'Filled. Now click the site\u2019s own sign-in button.',
-    `QA Login: Fill types the test login into the page's form and leaves the sending to you (${noForm} | ${typed.join(', ')} | ${filled})`);
+  check((await panel.locator('h1', { hasText: 'Identity' }).count()) > 0, 'QA: Validate on Identity opens the Identity tab');
+  await openPage('QA');
+  // The Login step: the TAM signs in on the site. The panel keeps no login and fills no form (0.7.58).
+  const loginStep = panel.locator('.qa-step', { hasText: 'Login or signup' });
+  const loginBits = await loginStep.locator('input, form').count();
+  check(loginBits === 0 && (await panel.getByRole('button', { name: /sign-in form|test login/i }).count()) === 0, `QA Login: no saved login and no autofill (${loginBits} inputs or forms)`);
   await shots('qa-login');
-  // Spot something wrong, live, with the test login on screen: the pack never carries it. The
-  // whole flow is in test/smoke/report.mjs; this checks what only a live panel has.
-  await loginStep.getByRole('button', { name: 'Show' }).click();
-  check((await loginStep.innerText()).includes('Smoke-Pass-77'), 'QA Login: Show puts the password on screen');
+  // Spot something wrong, live. The whole flow is in test/smoke/report.mjs; this checks what only a live panel has.
   await panel.locator('nav.rail .rail-wrong').click();
   await panel.locator('.pick-bar').waitFor({ timeout: 15000 });
   await loginStep.locator('.qa-step-head').click();
@@ -895,24 +932,29 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const liveDone = (await panel.locator('section.report').innerText()).replace(/\s+/g, ' ');
   const zipText = (code) => execFileSync('python3', ['-I', '-c', `import sys,zipfile,json\nz=zipfile.ZipFile(sys.argv[1])\n${code}`, livePack]).toString();
   const liveNames = JSON.parse(zipText('print(json.dumps(z.namelist()))'));
-  const leaks = JSON.parse(zipText('print(json.dumps([n for n in z.namelist() if any(w in z.read(n) for w in (b"Smoke-Pass-77", b"qa-tester@example.com"))]))'));
   const liveChecks = JSON.parse(zipText('sys.stdout.write(z.read("checks.json").decode())'));
   const siteSaved = liveNames.includes('site.png');
+  // 0.7.40: the pack carries the last 30 minutes of the usage trail, sites numbered, never named.
+  const packUsage = liveNames.includes('usage.json') ? zipText('sys.stdout.write(z.read("usage.json").decode())') : '';
+  check(packUsage.includes('"k": "page"') && !packUsage.includes('localhost'), `Wrong? live: usage.json holds the panel's last 30 minutes and no site name (${packUsage.length} bytes)`);
   check(siteSaved || liveDone.includes('Chrome didn’t allow a picture of the site’s page'), `Wrong? live: the site picture saved, or the done card says Chrome refused it (${liveNames.join(', ')})`);
-  check(leaks.length === 0, `Wrong? live: the test login is in none of the pack’s files${leaks.length ? ` (found in ${leaks.join(', ')})` : ''}`);
   check(liveChecks.where.source.kind === 'tab' && liveChecks.where.panelPage === 'qa' && liveChecks.target.kind === 'step' && liveChecks.qa?.steps?.length > 0 && liveChecks.where.url?.startsWith('http://localhost'),
     `Wrong? live: from the tab, on QA, with the QA run (${liveChecks.target.id}, ${liveChecks.qa?.steps?.length} steps)`);
   await panel.getByRole('button', { name: 'Back to Go-live QA' }).click();
   await wait(200);
-  check((await loginStep.innerText()).includes('Smoke-Pass-77') && (await panel.locator('section.report').count()) === 0, 'Wrong? live: back on QA as it was');
-  await loginStep.getByRole('button', { name: 'Hide' }).click();
+  check((await loginStep.count()) === 1 && (await panel.locator('section.report').count()) === 0, 'Wrong? live: back on QA as it was');
   await shop.evaluate(() => document.querySelector('#smoke-login')?.remove());
   await loginStep.locator('.qa-step-head').click();
   await loginStep.getByRole('button', { name: 'Skip: doesn\u2019t apply to this site' }).click();
   await wait(300);
   const steps2 = await qaSteps();
   const engagementStep = (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  check(/^No CLICK or SLOT_CLICK left the browser within 10 s of your click on .+ check DY’s API logs for this visitor’s dyid, then mark it on the API page\.$/.test(engagementStep), `QA: the optional engagement step says what to check (${engagementStep})`);
+  const engWord = await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-word').innerText().catch(() => '');
+  check(/^1 click to check in DY’s API logs\.$/.test(engagementStep) && engWord === '1 to check', `QA: the optional engagement step says what to check, in one line (${engWord}: ${engagementStep})`);
+  await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-go').click();
+  await wait(200);
+  check((await panel.locator('.api-card[aria-label="Your click on content Choose picked"]').count()) > 0 || (await panel.locator('.api-line', { hasText: 'not reported' }).count()) > 0, 'QA: Check on API calls opens the API page');
+  await openPage('QA');
   check(stepState(steps2, 'Login or signup') === 'na' && (await qaMark()) === '3/8' && (await panel.locator('.page-header .capsule').first().innerText().catch(() => '')).includes('3 of 8'),
     `QA: a skipped step leaves the count (${await qaMark()})`);
   // The click marked on the API page: found in DY's API logs ticks the step, not there makes it differ.
@@ -931,16 +973,16 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
     return [stepState(await qaSteps(), 'API engagement'), (await panel.locator('.qa-step', { hasText: 'API engagement' }).locator('.qa-step-text').innerText().catch(() => '')).replace(/\s+/g, ' '), await qaMark()];
   };
   const [foundState, foundText, foundMark] = await markClick('.api-mark-found');
-  check(foundState === 'ok' && /^(Your click on .+ reached DY from outside the browser: you found it|1 of 2 clicks was followed by SLOT_CLICK naming it; you found the other one) in DY’s API logs\.$/.test(foundText) && foundMark === '4/8', `QA: a click found in DY's API logs ticks the engagement step (${foundState}, ${foundMark}: ${foundText})`);
+  check(foundState === 'ok' && /^(Your click found in DY’s API logs|1 of 2 clicks followed by SLOT_CLICK; 1 found in DY’s API logs)\.$/.test(foundText) && foundMark === '4/8', `QA: a click found in DY's API logs ticks the engagement step (${foundState}, ${foundMark}: ${foundText})`);
   await markClick(null);
   const [goneState, goneText] = await markClick('.api-mark-missing');
-  check(goneState === 'differs' && goneText.includes('as not in DY’s API logs: DY never heard about it'), `QA: a click not in DY's API logs makes the step differ (${goneState}: ${goneText})`);
+  check(goneState === 'differs' && /^(Your click isn’t|1 of 2 clicks isn’t) in DY’s API logs\.$/.test(goneText), `QA: a click not in DY's API logs makes the step differ (${goneState}: ${goneText})`);
   // Shared, a click not in DY's API logs is a fix of its own.
   await panel.locator('main .share-btn').first().click();
   await panel.locator('.share-menu').getByRole('menuitem', { name: /^Copy fixes as tickets/ }).click();
   await wait(300);
   const clickTickets = await lastCopied();
-  check(clickTickets.includes('\n## [DY] Report clicks on API campaigns with SLOT_CLICK or CLICK\n') && clickTickets.includes('/v2/collect/user/engagement'), `Share: a click not in DY's API logs is a fix (${clickTickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
+  check(/\n## \[DY · Engagement API\] [^\n]*\n/.test(clickTickets) && clickTickets.includes('/v2/collect/user/engagement'), `Share: a click not in DY's API logs is a fix (${clickTickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
   const [backState, , backMark] = await markClick(null);
   check(backState === 'missed' && backMark === '3/8', `QA: Undo on the API page puts the step back (${backState}, ${backMark})`);
   // Share: the checklist as plain text, as before; then the fix list for the site's team.
@@ -954,16 +996,15 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check(/^Go-live QA on localhost, started \d{1,2} \w{3} \d{4}, \d\d:\d\d:\d\d: 3 of 8 steps seen pass\n/.test(checklist) && checklist.includes('\n✓ Product: Add to Cart: ') && checklist.includes('\n✓ Confirmation: Purchase: ')
     && checklist.includes('\n✕ Identity: ') && /\n {4}Secure: .+Next step: /.test(checklist) && checklist.includes('\n– Login or signup: Skipped') && checklist.includes('\n○ Home: '),
     `QA: the checklist copies every step (${checklist.replace(/\n/g, ' ⏎ ').slice(0, 400)})`);
-  check(!checklist.includes('Smoke-Pass-77') && !checklist.includes('qa-tester@example.com'), 'QA: the test login never goes into the checklist');
   // For DY's QA team: the implementation validation ticket, filled from the run.
   await share(/^Copy validation ticket/);
   const vticket = await lastCopied();
   const tline = (name) => (vticket.split('\n').find((l) => l.startsWith(`* ${name}: `)) ?? '').slice(2);
   check(vticket.startsWith('* Type of Validation: ') && vticket.split('\n').length === 18 && tline('Full Account Name') === 'Full Account Name: [Add yourself]' && tline('Section Number').startsWith('Section Number: 8765432 + https://adm.dynamicyield.')
-    && /^Additional Events: Add to Cart \(.+; Login \(not seen in this run\)/.test(tline('Additional Events')) && tline('Username/Password') === 'Username/Password: qa-tester@example.com / Smoke-Pass-77'
+    && /^Additional Events: Add to Cart \(.+; Login \(not seen in this run\)/.test(tline('Additional Events')) && tline('Username/Password') === 'Username/Password: [Add yourself] If the site requires a login'
     && /^Other Notes: Go-live QA with Implementation Atomiser [\d.]+ on /.test(tline('Other Notes'))
     && tline('Active Cookie Consent').startsWith('Active Cookie Consent: Yes (DYO.sectionFeatures.ACTIVE_CONSENT is enabled; '),
-    `Share: Copy validation ticket fills what the run shows, adds the saved test login, and marks the rest (${vticket.split('\n').slice(0, 18).join(' ⏎ ').slice(0, 900)})`);
+    `Share: Copy validation ticket fills what the run shows and marks the rest (${vticket.split('\n').slice(0, 18).join(' ⏎ ').slice(0, 900)})`);
   await shots('qa');
   // QA's Fixes: the API clicks with no engagement to check in DY's logs first, and questions that go
   // out only once asked.
@@ -984,8 +1025,8 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   // Share's outputs for this journey: _dyid_server without Secure is a fix, and the server's Choose a question.
   await share(/^Copy fixes as tickets/);
   const tickets = await lastCopied();
-  check(tickets.startsWith('# DY implementation fixes: localhost\n') && tickets.includes('\n## [DY] Add Secure to the Set-Cookie header (_dyid_server)\n')
-    && /\nFix \d of \d · Closes identity\.secure · /.test(tickets) && tickets.includes('\n## Question for your team\n') && tickets.includes(`Implementation Atomiser ${manifest.version}`),
+  check(tickets.startsWith('# DY implementation fixes: localhost\n') && /\n## \[DY · ITP\] [^\n]*_dyid_server[^\n]*\n/.test(tickets)
+    && tickets.includes('\n**Done when.**') && !tickets.includes('Closes ') && tickets.includes('\n## Question for your team\n') && tickets.includes(`Implementation Atomiser ${manifest.version}`),
     `Share: Copy fixes as tickets gives one ticket per fix, then the question (${tickets.split('\n').filter((x) => x.startsWith('## ')).join(' | ')})`);
   await share(/^Copy for email/);
   const emailPlain = await lastCopied();
@@ -1008,7 +1049,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.locator('.qa-step', { hasText: 'Identity' }).locator('.check', { hasText: 'Secure' }).getByRole('button', { name: /^Copy as ticket/ }).click();
   await wait(200);
   const ticket = await lastCopied();
-  check(ticket.startsWith('## [DY] Add Secure to the Set-Cookie header (_dyid_server)\n') && !ticket.includes('## Question'), `Copy as ticket: the finding's own fix (${ticket.split('\n').slice(0, 3).join(' ⏎ ')})`);
+  check(/^## \[DY · ITP\] [^\n]*_dyid_server/.test(ticket) && !ticket.includes('## Question'), `Copy as ticket: the finding's own fix (${ticket.split('\n').slice(0, 3).join(' ⏎ ')})`);
   await panel.locator('main .share-btn').first().click();
   await panel.locator('.share-add-note').click();
   await panel.locator('.share-note textarea').fill('Here is what we found on the go-live check.');
@@ -1037,13 +1078,13 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   check((await panel.locator('.checks .check').count()) >= 3 && (await panel.locator('main').innerText()).includes('Earlier in this tab: 1 error from DY\u2019s code'), 'Errors: earlier errors in the tab are counted');
   await shots('errors-blocked');
   await openPage('Home');
-  const broken = (await panel.locator('.answers .answer', { hasText: 'Is anything broken?' }).innerText()).replace(/\s+/g, ' ');
-  check(broken.includes('1 DY request failed') && broken.includes('Choose: blocked by the page\u2019s Content Security Policy'), `Home: the blocked request is what's broken (${broken})`);
+  const broken = (await panel.locator('.home-lines .home-line[data-line="errors"]').innerText()).replace(/\s+/g, ' ');
+  check(/1 failed|CSP blocks DY/.test(broken) && /Content Security Policy|policy/i.test(broken), `Home: the blocked request is what's broken (${broken})`);
   // Share on Home: everything in the tab, so the blocked Choose's policy is a fix too.
   await share(/^Copy fixes as tickets/);
   const homeTickets = await lastCopied();
   const homeTitles = homeTickets.split('\n').filter((x) => x.startsWith('## '));
-  check(homeTickets.startsWith('# DY implementation fixes: localhost\n') && homeTitles.includes('## [DY] Add Secure to the Set-Cookie header (_dyid_server)') && homeTitles.some((x) => /Content Security Policy|policy/.test(x)),
+  check(homeTickets.startsWith('# DY implementation fixes: localhost\n') && homeTitles.some((x) => x.startsWith('## [DY · ITP] ')) && homeTitles.some((x) => /Content Security Policy|policy/.test(x)),
     `Share on Home: the tab's fixes, the page's policy among them (${homeTitles.join(' | ')})`);
   await panel.locator('main .share-btn').first().click();
   await shots('home-share');
@@ -1067,18 +1108,26 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await wait(200);
   const fixTitles = await panel.locator('.fix-row:not(.fix-row--out):not(.fix-row--done) .fix-row-title').allInnerTexts();
   // Leave the first out, then the next one, now first, gets High.
-  await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'Leave out' }).click();
+  // A closed row has no buttons: open it to set a priority or leave it out.
+  check((await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'Leave out' }).count()) === 0, 'QA Fixes: a closed row shows no actions');
+  await panel.locator('.fix-row').nth(0).locator('.fix-row-toggle').click();
+  await wait(200);
+  const ticketShown = (await panel.locator('.fix-row--open .ticket').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check(ticketShown.includes('What we saw') && ticketShown.includes('Done when'), `QA Fixes: an open fix shows its ticket (${ticketShown.slice(0, 160)})`);
+  await panel.locator('.fix-row--open').getByRole('button', { name: 'Leave out' }).click();
   await wait(400);
-  await panel.locator('.fix-row').nth(0).getByRole('button', { name: 'High' }).click();
+  await panel.locator('.fix-row').nth(0).locator('.fix-row-toggle').click();
+  await wait(200);
+  await panel.locator('.fix-row--open').getByRole('button', { name: 'High' }).click();
   await wait(400);
   const firstOpen = (await panel.locator('.fix-row:not(.fix-row--out) .fix-row-title').first().innerText().catch(() => '')).trim();
-  const pressed = await panel.locator('.fix-row').first().locator('.prio button[aria-pressed="true"]').innerText().catch(() => '');
+  const pressed = await panel.locator('.fix-row--open .prio button[aria-pressed="true"]').innerText().catch(() => '');
   check(fixTitles.length >= 2 && (await panel.locator('.fix-row--out').count()) === 1 && firstOpen === fixTitles[1] && pressed === 'High',
     `QA Fixes: a priority and a fix left out (${fixTitles.join(' | ')} → first ${firstOpen}, ${pressed})`);
   await share(/^Copy fixes as tickets/);
   const triaged = await lastCopied();
-  const triagedTitles = triaged.split('\n').filter((x) => x.startsWith('## [DY]'));
-  check(triagedTitles.length === fixTitles.length - 1 && /\nFix 1 of \d+ · Priority: High · /.test(triaged), `Share follows the choices: High first, the left-out fix gone (${triagedTitles.join(' | ')})`);
+  const triagedTitles = triaged.split('\n').filter((x) => x.startsWith('## [DY'));
+  check(triagedTitles.length === fixTitles.length - 1 && /^## \[DY[^\n]*\n\nPriority: High · /m.test(triaged), `Share follows the choices: High first, the left-out fix gone (${triagedTitles.join(' | ')})`);
   await shots('qa-fixes');
   // The next run is compared with this one as you browse.
   await panel.getByRole('tab', { name: 'Steps' }).click();
@@ -1144,7 +1193,7 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   await panel.locator('input[type=file]').setInputFiles(savedLog);
   await panel.locator('.file-banner').waitFor({ timeout: 10000 });
   const fileRail = await panel.locator('nav.rail').innerText();
-  check(/Log\s+Open\s+Wrong\?\s*$/.test(fileRail) && (await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0 && (await panel.locator('.file-pill').innerText()).trim() === 'Log',
+  check(/Log\s+Usage\s+Open\s+Wrong\?\s*$/.test(fileRail) && (await panel.locator('.logo-file').count()) === 1 && (await panel.locator('.live-dot').count()) === 0 && (await panel.locator('.file-pill').innerText()).trim() === 'Log',
     'Open: a saved log replaces the live view, marked Log');
   check((await panel.locator('.file-banner').innerText()).includes('saved-log.json'), 'Open: the banner names the file');
   await panel.locator('.file-banner').getByRole('button', { name: 'Close' }).click();
@@ -1165,8 +1214,24 @@ window.DYO.getRenderedObjectsOnPage = function () { return { '101': { name: 'Smo
   const tall = await widthAt(4000);
   const short = await widthAt(400);
   check(!tall.scrolls && short.scrolls && tall.main === short.main, `the page keeps its width when it starts to scroll (${tall.main}px fitting, ${short.main}px scrolling)`);
-  check((await panel.locator('.dash-head .facts .dsi-fact').count()) === 4, 'Home keeps all four facts in place, with a dash until each is known');
+  check((await panel.locator('.home-tiles .home-tile').count()) === 4 && (await panel.locator('.home-lines .home-line').count()) === 5, 'Home keeps its four answers and five lines in place, with a dash until each is known');
   await panel.setViewportSize({ width: 440, height: 1100 });
+  // The usage trail (0.7.40): the Usage page lists the pages used here, and Export usage saves
+  // ia-usage-<day>.json with sites numbered, never named. Back up leaves it out.
+  await panel.locator('nav.rail').getByRole('button', { name: /^Usage/ }).click();
+  await panel.locator('.usage-row').first().waitFor({ timeout: 8000 });
+  const usageText = (await panel.locator('main').innerText()).replace(/\s+/g, ' ');
+  check((await panel.locator('main h1').first().innerText()) === 'Usage' && /Pages opened · time there/i.test(usageText) && /Home \d+ · \d/.test(usageText) && usageText.includes('Go-live QA') && usageText.includes('Events'),
+    `Usage: the pages used, with how often and how long (${usageText.slice(0, 220)})`);
+  const usageDownload = panel.waitForEvent('download', { timeout: 8000 });
+  await panel.getByRole('button', { name: 'Export usage' }).click();
+  const usageFile = await usageDownload;
+  const usageJson = readFileSync(await usageFile.path(), 'utf8');
+  const usage = JSON.parse(usageJson);
+  check(/^ia-usage-\d{4}-\d\d-\d\d\.json$/.test(usageFile.suggestedFilename()) && usage.kind === 'usage' && usage.summary.actions > 10 && usage.events.some((e) => e.s === 'Site 1'),
+    `Export usage: ${usageFile.suggestedFilename()}, ${usage.summary?.actions} actions, sites numbered`);
+  check(!usageJson.includes('localhost') && !usageJson.includes(DYID) && !usageJson.includes('SKU-'), 'Export usage: no site name, ID or product in it');
+  await openPage('Home');
   check(errors.length === 0, `no errors in the panel${errors.length ? `: ${errors.join('; ')}` : ''}`);
 } finally {
   // Leave every page while DY's hosts are still answered here, so beacons sent on the way out

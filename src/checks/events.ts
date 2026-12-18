@@ -9,7 +9,7 @@ import { formatGap, formatOffset } from '../shared/text.ts';
 import { formatChecks } from './context.ts';
 import { consentSteps, dyNoConsent } from './identity.ts';
 import { clockOf, isFullLoad, isHarLoad, notesOf } from './setup.ts';
-import { BURST_MS, burstsOf, clickedBetween, ctxData, ctxList, FIX_BURST, ctxMoments, ctxShort, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type EventOrder, type PageView } from './signals.ts';
+import { BURST_MS, burstsOf, clickedBetween, ctxData, ctxList, FIX_BURST, ctxMoments, ctxText, dpxEvent, eventOrder, FIX_ORDER, isDpx, isUia, ORDER, pageViews, productCtxAt, sameCtx, tabViews, type DyEvent, type PageView } from './signals.ts';
 import { check, dataOf, type Check, type CheckStatus } from './types.ts';
 
 const FIX_NUMBERS = 'Send numbers without quotes';
@@ -21,8 +21,10 @@ const FIX_CART_VALUE = "Send the whole cart's value: price times quantity of eve
 const FIX_SKUS = "Use the feed's SKU in every event. Items left in the cart from an earlier visit also explain a difference";
 const FIX_SKU = 'Check both SKUs in the feed. Picking another variant before adding explains a difference';
 const FIX_TXN = 'Send the order number as uniqueTransactionId';
-const FIX_CURRENCY = 'Add currency to every revenue event';
-const FIX_SYNC = 'Fire sync-cart-v1 on every page load';
+// A section takes several currencies (each event's currency says which), and an event without one
+// counts in the section's primary currency (Oscar, 14 Dec 2026). Only a malformed code is a fault.
+const FIX_CURRENCY = 'Send currency as a three-letter code such as EUR, or leave it out so DY uses the section’s primary currency';
+const FIX_SYNCED = 'Send the same SKU in Add to Cart and in the cart: the product feed’s SKU in both';
 const FIX_TWICE = 'Look for a duplicate listener or a second tag';
 const FIX_CUID = 'Send the CUID (or hashedEmail), with one CUID type across the section';
 const FIX_HASHED_EMAIL = 'Send hashedEmail as the SHA-256 of the lowercased, trimmed email: 64 lowercase hex characters';
@@ -222,14 +224,28 @@ function refine(rows: PropRow[], key: string, check: string, status: CheckStatus
 }
 
 /** hashedEmail on an identify event: the SHA-256 of the visitor's email, as 64 lowercase hex characters. */
-function hashedEmailRow(v: unknown): PropRow {
-  if (v === '') return row('hashedEmail', v, 'Empty', 'differs', FIX_HASHED_EMAIL);
-  if (typeof v !== 'string') return row('hashedEmail', v, `A ${typeof v}, not a string`, 'differs', FIX_HASHED_EMAIL);
-  if (/^[0-9a-f]{64}$/.test(v)) return row('hashedEmail', v, 'A SHA-256 hash (64 hex characters)', 'ok');
-  if (v.includes('@')) return row('hashedEmail', v, 'A plain email, not hashed', 'differs', FIX_HASHED_EMAIL);
-  if (/^[0-9a-fA-F]{64}$/.test(v)) return row('hashedEmail', v, 'Upper-case hex: DY matches the lower-case SHA-256', 'differs', FIX_HASHED_EMAIL);
-  if (/^[0-9a-fA-F]+$/.test(v)) return row('hashedEmail', v, `${v.length} hex characters, not SHA-256's 64`, 'differs', FIX_HASHED_EMAIL);
-  return row('hashedEmail', v, 'Not a SHA-256 hash (64 hex characters)', 'differs', FIX_HASHED_EMAIL);
+function hashedEmailRow(v: unknown, key = 'hashedEmail'): PropRow {
+  if (v === '') return row(key, v, 'Empty', 'differs', FIX_HASHED_EMAIL);
+  if (typeof v !== 'string') return row(key, v, `A ${typeof v}, not a string`, 'differs', FIX_HASHED_EMAIL);
+  if (/^[0-9a-f]{64}$/.test(v)) return row(key, v, 'A SHA-256 hash (64 hex characters)', 'ok');
+  if (v.includes('@')) return row(key, v, 'A plain email, not hashed', 'differs', FIX_HASHED_EMAIL);
+  if (/^[0-9a-fA-F]{64}$/.test(v)) return row(key, v, 'Upper-case hex: DY matches the lower-case SHA-256', 'differs', FIX_HASHED_EMAIL);
+  if (/^[0-9a-fA-F]+$/.test(v)) return row(key, v, `${v.length} hex characters, not SHA-256's 64`, 'differs', FIX_HASHED_EMAIL);
+  return row(key, v, 'Not a SHA-256 hash (64 hex characters)', 'differs', FIX_HASHED_EMAIL);
+}
+
+/**
+ * The hashed email an identify event sent (hashedEmail, or cuid with cuidType "he") against the
+ * test login's email, when Go-live QA signed in with it: the bridge notes only its SHA-256 (0.7.41).
+ */
+function testLoginRow(rows: PropRow[], p: Record<string, unknown>, hashes: string[]): void {
+  if (!hashes.length) return;
+  const key = typeof p.hashedEmail === 'string' && p.hashedEmail ? 'hashedEmail' : p.cuidType === 'he' ? 'cuid' : null;
+  if (!key) return;
+  const v = p[key];
+  if (typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v)) return;
+  if (hashes.includes(v)) refine(rows, key, "The test login's email, hashed", 'ok');
+  else refine(rows, key, "Not the SHA-256 of the test login's email (lowercased). Another account, or the email wasn't lowercased and trimmed before hashing", 'differs', FIX_HASHED_EMAIL);
 }
 
 /** What was sent and checked, per standard event. */
@@ -247,6 +263,8 @@ function schemaRows(kind: Kind, p: Record<string, unknown>): PropRow[] {
     } else {
       let r = stringRow('cuid', cuid, true);
       if (r?.status === 'differs' && (isMissing(cuid) || cuid === '')) r = row('cuid', cuid, 'Missing, with no hashedEmail: DY records a login with no one logged in', 'differs', FIX_CUID);
+      // cuidType "he": the cuid is a hashed email, so it must be SHA-256 like hashedEmail (0.7.41).
+      else if (p.cuidType === 'he') r = hashedEmailRow(cuid, 'cuid');
       else if (typeof cuid === 'string' && cuid.includes('/')) r = row('cuid', cuid, 'Contains /, which DY doesn\'t accept', 'differs', FIX_CUID);
       else if (typeof cuid === 'string' && cuid.length > 250) r = row('cuid', cuid, `${cuid.length} characters, over DY's 250`, 'differs', FIX_CUID);
       rows.push(r);
@@ -317,7 +335,9 @@ function cartValue(rows: PropRow[], kind: Kind, p: Record<string, unknown>): voi
   if (value === null || !items) return;
   const total = cartTotal(items);
   if (total === null) return;
-  if (Math.abs(value - total) <= CENT) refine(rows, 'value', `The items add up to it (${money(total)})`, 'ok');
+  // A cent's rounding is allowed on items, not on an empty cart: 0.01 there is a stand-in, not a total.
+  if (!items.length && value !== 0 && kind === 'sync') refine(rows, 'value', 'The cart is empty, so its value is 0', 'differs', FIX_CART_VALUE);
+  else if (Math.abs(value - total) <= (items.length ? CENT : 0)) refine(rows, 'value', `The items add up to it (${money(total)})`, 'ok');
   else if (kind === 'sync') refine(rows, 'value', `The items add up to ${money(total)}`, 'differs', FIX_CART_VALUE);
   else refine(rows, 'value', `The items add up to ${money(total)}. Shipping, tax or a discount explain a difference: compare with the order total on the page`, 'unknown');
 }
@@ -345,6 +365,22 @@ function addedBy(events: Array<{ e: LogEntry; t: number; dyType: string | null; 
   }
   return { skus, adds, listed };
 }
+
+/** SKUs an Add to Cart sent since the last Sync Cart or Purchase before an event (less removals), with when. */
+function addedSince(events: Array<{ e: LogEntry; t: number; dyType: string | null; id: unknown }>, upTo: LogEntry): Map<string, number> {
+  const added = new Map<string, number>();
+  for (const ev of events) {
+    if (ev.e === upTo || ev.t > upTo.t) break;
+    if (ev.dyType === 'sync-cart-v1' || ev.dyType === 'purchase-v1') added.clear();
+    if (isMissing(ev.id) || ev.id === '') continue;
+    if (ev.dyType === 'add-to-cart-v1') added.set(String(ev.id), ev.t);
+    else if (ev.dyType === 'remove-from-cart-v1') added.delete(String(ev.id));
+  }
+  return added;
+}
+
+/** "13:43:23", in the browser's time zone. */
+const clock = (t: number): string => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 function finish(r: Omit<EventRow, 'status' | 'differs' | 'checked' | 'fix'>, custom: boolean): EventRow {
   const all: Array<{ status: CheckStatus | null; fix?: string }> = [...r.props, ...r.checks];
@@ -380,6 +416,9 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   const groups = groupByPage(log);
   const dpxAll = log.filter(isDpx).sort((a, b) => a.t - b.t);
   const decoded = new Map(dpxAll.map((e) => [e, dpxEvent(e)]));
+  // The test login's email as SHA-256, noted when Go-live QA signed in with it (never the email).
+  const logins = log.filter((e): e is Extract<LogEntry, { k: 'note' }> => e.k === 'note' && e.kind === 'test-login')
+    .map((e) => ({ t: e.t, hash: String(dataOf(e.data).emailHash ?? '') })).filter((x) => /^[0-9a-f]{64}$/.test(x.hash));
   const timeline = dpxAll.map((e) => {
     const p = decoded.get(e)!.props;
     const cart = Array.isArray(p?.cart) ? (cartItems(p!.cart) ?? []).map((x) => x.productId).filter((x): x is string => !!x) : null;
@@ -388,7 +427,6 @@ export function eventsReport(log: LogEntry[]): EventsReport {
   const out: EventGroup[] = [];
   const syncLoads: Array<{ group: EventGroup; has: boolean }> = [];
   const allViews = tabViews(groups);
-  const orders: EventOrder[] = [];
   // The last page view of the page load before, to spot a page that loaded itself again at once.
   let before: { view: PageView; group: PageGroup } | null = null;
 
@@ -406,8 +444,6 @@ export function eventsReport(log: LogEntry[]): EventsReport {
     const rows: EventRow[] = [];
     // Page views that came in a burst: each after the first, and the run it belongs to.
     const bursts = burstsOf(group, views, (v) => v.e.t);
-    const inBurst = new Map<PageView, { prev: PageView; run: PageView[] }>();
-    for (const run of bursts) run.forEach((v, i) => i && inBurst.set(v, { prev: run[i - 1], run }));
     // This load began right after the last load's page view, with no click of the visitor's: the
     // page loaded itself again (a reload or a script's redirect), and DY counted both. A page Chrome
     // loaded ahead of a click isn't judged: its page view came before the visitor chose it.
@@ -427,19 +463,7 @@ export function eventsReport(log: LogEntry[]): EventsReport {
     for (const v of views) {
       const ctx = v.ctx;
       const checks: Check[] = [];
-      const burst = inBurst.get(v);
-      if (reload && v === views[0]) {
-        checks.push(check('event.burst', 'One page view at a time', 'differs',
-          `Sent ${formatGap(v.e.t - reload.prev.e.t)} after the page before sent its own (${ctxShort(reload.prev.ctx)}): this page loaded ${formatGap(reload.gap)} after that, with no click between, so the page loaded itself again and DY counted both.`, FIX_RELOAD));
-      }
-      if (burst) {
-        const span = burst.run.at(-1)!.e.t - burst.run[0].e.t;
-        checks.push(har
-          ? check('event.burst', 'One page view at a time', 'unknown',
-            `Sent ${formatGap(v.e.t - burst.prev.e.t)} after the page view before it (${ctxShort(burst.prev.ctx)}): one of ${burst.run.length} page views in ${formatGap(span)}. A HAR doesn’t show clicks, so whether the visitor clicked between them isn’t known. With no click between, DY counts each one.`, FIX_BURST)
-          : check('event.burst', 'One page view at a time', 'differs',
-            `Sent ${formatGap(v.e.t - burst.prev.e.t)} after the page view before it (${ctxShort(burst.prev.ctx)}), with no click between: one of ${burst.run.length} page views in ${formatGap(span)}. DY counts each one.`, FIX_BURST));
-      }
+      // A burst or a reload is judged once, for the load, by event.views (it names the page views).
       const props = ctx ? keyRows(ctx.raw) : [];
       if (ctx) {
         // Each format check sits on the property it is about.
@@ -472,18 +496,19 @@ export function eventsReport(log: LogEntry[]): EventsReport {
       let props: PropRow[];
       if (std) {
         props = schemaRows(std.kind, p);
+        if (std.kind === 'identify') testLoginRow(props, p, logins.filter((x) => x.t <= e.t).map((x) => x.hash));
         if (std.kind === 'cart') {
           addValue(props, p);
           // The SKU added on a product page is the SKU in its context (not a CART it switched to).
           const ctx = productCtxAt(moments, views, e.t);
           if (ctx && typeof p.productId === 'string') {
             const sku = ctxData(ctx)[0];
+            const raw = Array.isArray(ctx.data) ? (ctx.data as unknown[])[0] : undefined;
             if (p.productId === sku) refine(props, 'productId', "The product page's SKU", 'ok');
-            else refine(props, 'productId', `The context says ${sku ?? 'no SKU'}`, 'differs', FIX_SKU);
+            else refine(props, 'productId', `The context says ${sku === undefined ? 'no SKU' : shown(raw)}`, 'differs', FIX_SKU);
           }
           if (ev.dyType === 'add-to-cart-v1') {
             const order = eventOrder(allViews, groups, group, e, 'Add to Cart');
-            orders.push(order);
             checks.push(check('event.order', ORDER, order.status, order.detail, order.status === 'differs' ? FIX_ORDER : undefined));
           }
         } else if (std.kind === 'purchase' || std.kind === 'sync') {
@@ -496,6 +521,16 @@ export function eventsReport(log: LogEntry[]): EventsReport {
             checks.push(!adds && !listed ? check('event.skus', label, 'unknown', 'No Add to Cart in this visit to compare with.')
               : never.length ? check('event.skus', label, 'differs', `${list(never)} ${never.length === 1 ? 'is' : 'are'} in the cart, but no Add to Cart in this visit sent ${never.length === 1 ? 'it' : 'them'}, and no earlier cart listed ${never.length === 1 ? 'it' : 'them'}.`, FIX_SKUS)
                 : check('event.skus', label, 'ok', `${items.length === 1 ? 'The SKU matches' : `All ${plural(items.length, 'SKU')} match`} an Add to Cart${listed ? ' or an earlier cart' : ''}.`));
+          }
+          if (std.kind === 'sync' && items) {
+            const added = addedSince(timeline, e);
+            if (added.size) {
+              const inCart = new Set(items.map((x) => x.productId));
+              const left = [...added.keys()].filter((sku) => !inCart.has(sku));
+              checks.push(check('event.synced', 'Lists what was just added', left.length ? 'differs' : 'ok', left.length
+                ? `${list(left)} ${left.length === 1 ? 'was' : 'were'} added at ${list(left.map((sku) => clock(added.get(sku)!)))}, but ${left.length === 1 ? 'isn’t' : 'aren’t'} in this cart.`
+                : `${added.size === 1 ? 'The SKU' : `All ${plural(added.size, 'SKU')}`} added since the last cart ${added.size === 1 ? 'is' : 'are'} in it.`, left.length ? FIX_SYNCED : undefined));
+            }
           }
           if (std.kind === 'purchase') {
             const id = isMissing(p.uniqueTransactionId) || p.uniqueTransactionId === '' ? null : String(p.uniqueTransactionId);
@@ -598,36 +633,36 @@ export function eventsReport(log: LogEntry[]): EventsReport {
 
   // Across the tab.
   const tabChecks: Check[] = [];
-  if (syncLoads.some((x) => x.has)) {
-    const SYNC = 'Sync Cart on every page load';
-    const without = syncLoads.filter((x) => !x.has);
-    for (const x of without) x.group.checks.push(check('event.sync', SYNC, 'differs', 'No Sync Cart on this page load, though the site sends it on others.', FIX_SYNC));
-    tabChecks.push(without.length
-      ? check('event.sync', SYNC, 'differs', `Sent on ${syncLoads.length - without.length} of ${plural(syncLoads.length, 'page load')}. Missing on ${list([...new Set(without.map((x) => x.group.path))].slice(0, 4))}.`, FIX_SYNC)
-      : check('event.sync', SYNC, 'ok', `Sent on all ${plural(syncLoads.length, 'page load')}.`));
+  // Sync Cart is optional (Oscar, 14 Dec 2026): some sites send it on every page load, some after
+  // each cart change, some never. Whether and when it's sent is a note; its values are what's checked.
+  if (syncLoads.length) {
+    const SYNC = 'Sync Cart (optional)';
+    const sent = syncLoads.filter((x) => x.has).length;
+    const syncs = dpxAll.filter((e) => decoded.get(e)!.dyType === 'sync-cart-v1').length;
+    tabChecks.push(check('event.sync', SYNC, 'na', syncs
+      ? `Sent ${plural(syncs, 'time')}, on ${sent} of ${plural(syncLoads.length, 'page load')}. Not every site needs it, and some send it after each cart change instead; its values are checked on each event.`
+      : 'Not sent in this visit. Not every site needs it, and some send it only after a cart change.'));
   }
-  if (orders.length) {
-    const late = orders.filter((o) => o.status === 'differs').length;
-    const closest = orders.filter((o) => o.spare !== null).sort((a, b) => a.spare! - b.spare!)[0];
-    tabChecks.push(late
-      ? check('event.order', ORDER, 'differs', `${orders.length === 1 ? 'The Add to Cart' : `${late} of ${orders.length} Add to Cart events`} reached DY after the next page context, so DY credits ${late === 1 ? 'it' : 'them'} to that context's campaigns.`, FIX_ORDER)
-      : orders.some((o) => o.status === 'unknown')
-        ? check('event.order', ORDER, 'unknown', `${orders.length === 1 ? 'The Add to Cart' : `${orders.filter((o) => o.status === 'unknown').length} of ${orders.length} Add to Cart events`} had no page view before ${orders.length === 1 ? 'it' : 'them'} in the log.`)
-        : check('event.order', ORDER, 'ok', `${orders.length === 1 ? 'The Add to Cart' : `All ${orders.length} Add to Cart events`} reached DY before the next page context${closest ? `, the closest ${formatGap(closest.spare!)} before it` : ''}.`));
-  }
+  // Each Add to Cart's own row judges its order: no second row for the tab saying it again (R10).
   const revenue = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && REVENUE.has(ev.dyType));
   if (revenue.length) {
-    const CUR = 'The same currency on every revenue event';
+    const CUR = 'Currency on revenue events';
     const codes = revenue.map((ev) => (isMissing(ev.props?.currency) ? null : String(ev.props!.currency)));
     const sent = [...new Set(codes.filter((x): x is string => x !== null))];
     const none = codes.filter((x) => x === null).length;
-    tabChecks.push(sent.length > 1
-      ? check('event.currency', CUR, 'differs', `${list(sent)} on different events.`, FIX_CURRENCY)
-      : sent.length && none
-        ? check('event.currency', CUR, 'differs', `${sent[0]} on ${codes.length - none} of ${plural(codes.length, 'revenue event')}; the others send no currency.`, FIX_CURRENCY)
-        : sent.length
-          ? check('event.currency', CUR, 'ok', `${sent[0]} on every revenue event.`)
-          : check('event.currency', CUR, 'ok', 'No currency sent, so DY uses the section\'s. Only sites with more than one currency need it.'));
+    const count = (c: string) => codes.filter((x) => x === c).length;
+    const seen = sent.length === 1
+      ? `${sent[0]} on ${none ? `${codes.length - none} of ${plural(codes.length, 'revenue event')}` : codes.length === 1 ? 'the revenue event' : `all ${codes.length} revenue events`}`
+      : `${list(sent.map((c) => `${c} on ${count(c)}`))} of ${plural(codes.length, 'revenue event')}`;
+    // Several currencies are fine. A basket that changes currency mid-visit (a market switch, say)
+    // is shown as a note, not a fault: DY takes each event in the currency it names.
+    const order = codes.filter((x): x is string => x !== null);
+    const switches = order.filter((c, i) => i > 0 && c !== order[i - 1]).length;
+    const path = switches ? ` The basket changed currency ${switches === 1 ? 'once' : `${switches} times`} (${order.filter((c, i) => i === 0 || c !== order[i - 1]).join(' → ')}).` : '';
+    const missing = none ? ` ${plural(none, 'other')} ${none === 1 ? 'sends' : 'send'} no currency, so DY counts ${none === 1 ? 'it' : 'them'} in the section’s primary currency, which this tool can’t see.` : '';
+    tabChecks.push(sent.length
+      ? check('event.currency', CUR, none ? 'na' : 'ok', `${seen}.${sent.length > 1 ? ' A section takes several currencies: each event’s currency says which.' : ''}${path}${missing}`)
+      : check('event.currency', CUR, 'na', `No currency sent, so DY counts ${codes.length === 1 ? 'the revenue event' : `all ${codes.length} revenue events`} in the section’s primary currency, which this tool can’t see.`));
   }
   const ids = dpxAll.map((e) => decoded.get(e)!).filter((ev) => ev.dyType && STANDARD[ev.dyType]?.kind === 'identify');
   if (ids.length) {

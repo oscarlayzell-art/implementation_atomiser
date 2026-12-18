@@ -2,12 +2,13 @@
 // log in session storage, and carries messages between the panel and the page.
 // It never calls DY or any other API itself.
 
+import { ASK_FROM_KEY, HOSTS_KEY, noteHost, type HostsSeen } from '../checks/accounts.ts';
 import { findingsOf, reportsOf } from '../checks/findings.ts';
 import { keepForDy } from '../checks/csp.ts';
 import { API_KINDS, compactApiNote } from '../shared/api.ts';
 import { CookieFilter } from '../shared/cookies.ts';
 import { decodeRequestBody, parseSetCookie, queryParams, requestBodyText, type WebRequestBody } from '../shared/decode.ts';
-import { classifyDyUrl, isDyHostPattern, isDyName } from '../shared/dy.ts';
+import { classifyDyUrl, isDyHostPattern, isDyName, sectionIdFromScriptUrl } from '../shared/dy.ts';
 import { hash53 } from '../shared/hash.ts';
 import {
   alignNotes,
@@ -130,6 +131,40 @@ async function flush(): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// My accounts (0.7.23): each host a watched page was on, and the section in DY's script there.
+// Written in one go every few seconds; the panel groups them into accounts (src/checks/accounts.ts).
+
+const sightings: Array<{ host: string; section: string | null; t: number }> = [];
+let sightTimer: ReturnType<typeof setTimeout> | undefined;
+let sightWriting: Promise<void> = Promise.resolve();
+
+function sawHost(tabId: number, pageUrl: string | null | undefined, section: string | null, t: number): void {
+  if (runTabs.has(tabId) || !pageUrl) return;
+  const host = hostOf(pageUrl);
+  if (!host) return;
+  sightings.push({ host, section, t });
+  if (sightTimer === undefined) sightTimer = setTimeout(() => {
+    sightTimer = undefined;
+    sightWriting = sightWriting.then(writeSightings, writeSightings);
+  }, 2000);
+}
+
+async function writeSightings(): Promise<void> {
+  const batch = sightings.splice(0);
+  if (!batch.length) return;
+  let hosts = ((await chrome.storage.local.get(HOSTS_KEY))[HOSTS_KEY] ?? {}) as HostsSeen;
+  for (const b of batch) hosts = noteHost(hosts, b.host, b.section, b.t);
+  await chrome.storage.local.set({ [HOSTS_KEY]: hosts }).catch(() => undefined);
+}
+
+/** From 0.7.26 each new account is asked about once; those first seen before this build aren't. */
+async function ensureAskFrom(): Promise<void> {
+  const r = await chrome.storage.local.get(ASK_FROM_KEY).catch(() => ({}) as Record<string, unknown>);
+  if (typeof r[ASK_FROM_KEY] !== 'number') await chrome.storage.local.set({ [ASK_FROM_KEY]: Date.now() }).catch(() => undefined);
+}
+void ensureAskFrom();
+
 /** Write whatever is waiting, now. */
 function flushNow(): Promise<void> {
   clearTimeout(flushTimer);
@@ -224,7 +259,7 @@ chrome.runtime.onInstalled.addListener(() => {
   void dropOldRecheck();
 });
 
-/** Re-check's recording and runs (before 0.7.8): replays now come from saved QA runs, so they go. */
+/** Re-check's recording and runs (before 0.7.8) and saved test logins (before 0.7.58): they go. */
 async function dropOldRecheck(): Promise<void> {
   const all = await chrome.storage.local.get(null).catch(() => ({}) as Record<string, unknown>);
   const old = Object.keys(all).filter((k) => OLD_KEY.test(k));
@@ -355,6 +390,7 @@ chrome.webRequest.onBeforeRequest.addListener(
             lastPageRequest.set(details.tabId, details.requestId);
             cookieFilter(details.tabId).newPage();
             push(details.tabId, { k: 'page', t: details.timeStamp, id: details.requestId, url: details.url, sentDyCookies: [] });
+            sawHost(details.tabId, details.url, null, details.timeStamp);
           }
         } else {
           tabPages.delete(details.tabId);
@@ -364,6 +400,9 @@ chrome.webRequest.onBeforeRequest.addListener(
         return;
       }
       if (!info || !watchedPage(details.tabId, details.initiator)) return;
+      if (info.kind === 'script-dynamic' || info.kind === 'script-static') {
+        sawHost(details.tabId, watchedPage(details.tabId, details.initiator), sectionIdFromScriptUrl(details.url), details.timeStamp);
+      }
       push(details.tabId, {
         k: 'dy',
         t: details.timeStamp,

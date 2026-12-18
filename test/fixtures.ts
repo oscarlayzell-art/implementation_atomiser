@@ -218,13 +218,16 @@ export interface Ids {
   dyid?: string;
   dyid_server?: string;
   session?: string;
+  /** user.active_consent_accepted: true unless given; null leaves it out. */
+  consent?: boolean | null;
 }
 
 /** The IDs a returning visitor's calls send, from their cookies. */
 export const IDS: Ids = { dyid: DYID, dyid_server: DYID, session: SESSION };
 
 function idBody(ids: Ids | null): Record<string, unknown> {
-  const user: Record<string, unknown> = { active_consent_accepted: true };
+  const consent = ids && 'consent' in ids ? ids.consent : true;
+  const user: Record<string, unknown> = consent === null || consent === undefined ? {} : { active_consent_accepted: consent };
   if (ids?.dyid) user.dyid = ids.dyid;
   if (ids?.dyid_server) user.dyid_server = ids.dyid_server;
   return ids?.session ? { user, session: { dy: ids.session } } : { user };
@@ -256,6 +259,7 @@ export interface ChooseCall {
   ids?: Ids | null;
   names?: string[];
   pageType?: string;
+  pageData?: string[];
   answer?: unknown;
   status?: number;
   /** ms the call took. */
@@ -271,7 +275,7 @@ export interface ChooseCall {
 export function choose(t: number, o: ChooseCall = {}): LogEntry[] {
   const body = {
     ...idBody(o.ids === undefined ? IDS : o.ids),
-    context: { page: { type: o.pageType ?? 'HOMEPAGE', data: [], location: o.url ?? `${SITE}/`, locale: 'en_GB' }, device: { userAgent: 'test' } },
+    context: { page: { type: o.pageType ?? 'HOMEPAGE', data: o.pageData ?? [], location: o.url ?? `${SITE}/`, locale: 'en_GB' }, device: { userAgent: 'test' } },
     selector: { names: o.names ?? ['Hero banner'] },
   };
   const text = JSON.stringify(body);
@@ -350,6 +354,12 @@ export function idsNote(t: number, ids: string[], where: string, source: 'page' 
 }
 
 /** A click the TAM made, with the DY IDs of the content it landed in. */
-export function userClick(t: number, text: string, dy?: { hashes: string[]; decisions: string[]; count: number; where: string }, url = `${SITE}/`): NoteEntry {
-  return note(t, 'user-click', { selector: '#clicked', tag: 'button', text, ...(dy ? { dy } : {}) }, url);
+export function userClick(
+  t: number,
+  text: string,
+  dy?: { hashes: string[]; decisions: string[]; count: number; where: string; slot?: { id: string; sku: string | null } },
+  url = `${SITE}/`,
+  attrs?: Record<string, string>,
+): NoteEntry {
+  return note(t, 'user-click', { selector: '#clicked', tag: 'button', text, ...(attrs ? { attrs } : {}), ...(dy ? { dy } : {}) }, url);
 }

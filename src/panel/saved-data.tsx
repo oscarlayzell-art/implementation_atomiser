@@ -1,5 +1,5 @@
 // Saved data, at the foot of Home and on the start screen: what this browser keeps (QA runs, earlier
-// visits, test logins), Back up to a file, and Restore from one. A backup carries everything from one
+// visits), Back up to a file, and Restore from one. A backup carries everything from one
 // build to another, or from one computer to another. Restore adds and never deletes (src/shared/backup.ts).
 
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
@@ -117,7 +117,7 @@ export function SavedData(props: { compact?: boolean }) {
       <p class="note saved-note">
         Kept when you update: replace the files in the same folder, then press reload on the Atomiser's card in chrome://extensions.
         Removing the Atomiser from Chrome deletes all of it, so back up first, or to move to another computer. Restore adds to what's here and
-        never deletes. The file holds your test logins, so keep it to yourself.
+        never deletes.
       </p>
     </section>
   );

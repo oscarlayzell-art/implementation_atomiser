@@ -25,22 +25,21 @@ test('times: the TAM’s time zone, one time when the visit spans less than a mi
   assert.equal(whenText({ ...l, to: l.from }, 'Europe/London'), '10 Dec 2026, 12:00 GMT');
 });
 
-test('tickets: one per fix in order, each ending with where it came from, then the questions', () => {
+test('tickets: one per fix in order, each with its component, then the questions', () => {
   const l = list();
   const md = ticketsMarkdown(l, TZ);
   assert.ok(md.startsWith('# DY implementation fixes: www.example.com\n'));
   const titles = md.split('\n').filter((x) => x.startsWith('## '));
   assert.deepEqual(titles, [
-    "## [DY] Load DY's snippet in the page's `<head>`, not through Google Tag Manager",
-    '## [DY] CART context: send each SKU in data as a string',
-    '## [DY] Add to Cart: send value (price × quantity) as a number',
+    "## [DY · Scripts] Load DY's snippet in the page's <head>, not through Google Tag Manager",
+    '## [DY · Page context] CART context: send each SKU in data as a string',
+    '## [DY · Events] Add to Cart: send value (price × quantity) as a number',
   ]);
   const one = ticketMarkdown(l, l.fixes[0], TZ);
-  assert.ok(one.startsWith("## [DY] Load DY's snippet"));
-  assert.match(one, /\nFix 1 of 3 · Closes setup\.own-code and setup\.plain · Seen on 3 of 3 page loads · /);
-  for (const h of ['**Why it matters.**', '**What we saw**', '**What DY expects.**', '**How to fix**', '**Where to look.**', '**Done when**']) assert.ok(one.includes(h), h);
-  assert.ok(ticketMarkdown(l, l.fixes[1], TZ).includes('\n**Watch out**\n'));
-  assert.match(one, /\n---\nFound by the DY implementation review of www\.example\.com, 10 Dec 2026, 12:00 to 12:02 GMT · DY section 9876543 \(EU\) · Implementation Atomiser 0\.6\.6\n?$/);
+  assert.ok(one.startsWith("## [DY · Scripts] Load DY's snippet"));
+  assert.match(one, /\nSeen on 3 of 3 page loads · www\.example\.com · 10 Dec 2026, 12:00 to 12:02 GMT\n/);
+  for (const h of ['**What we saw.**', "**DY's rule.**", '**Fix.**', '**Done when.**']) assert.ok(one.includes(h), h);
+  for (const h of ['**Why it matters.**', '**Watch out', '**Where to look.**', 'Atomiser:', 'Closes ']) assert.ok(!one.includes(h), h);
 });
 
 test('email: rich text with inline styles, and the same review as plain text', () => {

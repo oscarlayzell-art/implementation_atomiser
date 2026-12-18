@@ -50,26 +50,31 @@ haven't opened yet; the toolbar icon shows their total for the tab. A dot says w
 how bad it is: it clears when you open the page, and comes back for a new finding (a new error,
 say), not for the same one again. The eye at the foot of the rail masks IDs (below).
 
-**Home** is the dashboard for the page load shown. A header of facts: the page, the section ID and
-data centre, the page type DY was told and when, the setup found, and counts of events, API calls
-and errors on this load. Then five answers, each opening the page that explains it:
+**Home** (rebuilt in 0.7.25) puts the implementation first, in large answers with few words; each
+opens the page that explains it.
 
-- **Is DY installed?** Both scripts loaded, how long each took, where the snippet sits.
-- **Does DY know this page?** The context type, with its SKU or the cart's size.
-- **Is it tracking?** Page views and events on this load.
-- **Is it personalising?** Campaigns served by the script, by Choose in the browser, or chosen on
-  the customer's server; or every Choose came back NO_DECISION.
-- **Is anything broken?** Errors from DY's code, DY requests that failed or were blocked, or a
-  page Content Security Policy that blocks DY.
+- **Implementation**: four tiles. **DY scripts** (Loaded, Partly, None, and how they were added: in
+  the HTML head, by GTM, by DY's Shopify app). **Type** (Client-side, Hybrid, Pure API, with the
+  order or where Choose runs). **Active Consent** (On or Off, with DY's own value, `enabled true`).
+  **Visitor consent** (Accepted, Declined, Not set, or Not told when the banner was accepted and DY
+  never heard, with DY's own value, `accepted true`). Type and Active Consent are facts and carry
+  no mark.
+- One line says whether **DY is tracking this visitor**, read from DY's own traffic: its page views,
+  or `noConsent=true` on its first request. On a Pure API site it is what Choose sent.
+- The **section** line: the ID, its data centre, Copy, **API logs**, and **Open DY admin** in the
+  heading. On a Pure API site, whose calls never name the section, **Add section ID** takes it once;
+  it is kept with the site's account.
+- **This page**: Context, Tracking, Campaigns, Identity and Errors, one line each. A second line
+  shows only when something differs, naming the check.
+- **This visit, by page type**: the four main page types, as on Context.
+- **Go-live QA**: when the site was last validated, its open fixes by priority (no priority counts
+  as Medium), Open fixes and Start a new run. While a run is going, its progress shows instead.
+- Folded below: the values this page type is checked for (on a product page the first Add to Cart
+  against the page's SKU, its value and its category; on a cart page the cart context against Sync
+  Cart). They open by themselves when one differs or a Purchase fires, and a Purchase leads them.
+  Then the site's earlier visits.
 
-Each answer shows the first check that differs (the catalogue's High-confidence checks first),
-else what it rests on. Below them, what this page type is checked for: on a product page the
-first Add to Cart against the page's SKU, its value and where the product sits in the category
-map; on a category page the path DY got; on a cart page the cart context against Sync Cart and the
-adds in this visit; on the home page its context, page view and campaigns. A Purchase leads
-whenever one fires: value, currency, cart lines and transaction ID, each checked DY against DY.
-Last, `_dyid` against `_dyid_server`, the time it has left, and whether the server set it on this
-load.
+Under the site's name, a line names the account the site is in and opens it in My accounts.
 
 **QA** is the go-live journey. Clear the site's cookies in Chrome, click **Start the QA journey**,
 then browse: the home page, a category, a product you add to the cart, the cart, a test order and a
@@ -672,6 +677,48 @@ as a scripted click** in the panel: it clicks the same element as a script would
 DY events followed within five seconds. That tells us whether a site accepts the clicks a
 replay will need. A CSS selector box is there for elements the panel can't name.
 
+## My accounts
+
+**Accounts**, at the top of the rail (and on the screen shown when the tab has no site), lists the
+customer sites you look after, so you can see where to spend your time. Accounts build themselves:
+every site you allow and visit is noted with the section ID in DY's script, and the hosts that share
+a section are one account, named after its site. A site with two sections (production and staging,
+or two countries) starts as two accounts; **Merge into another account** joins them once.
+**Add account** adds one by hand (a name, and a URL or section if you know them); it takes the
+section the first time you visit that URL.
+
+Each row says when the account was last **validated** (the last go-live QA run that ended on any of
+its sections) and counts the open fixes of each section's latest run by your priority: **High**,
+**Medium** (fixes you haven't given a priority count as Medium, shown as "Medium 4 · 3 unset") and
+**Low**. Done and left-out fixes don't count. The order is pinned accounts first, then those with
+High fixes, then Medium, then the oldest validation; accounts with no QA run yet sit at the foot.
+**Due** marks an account not validated for 30 days. The tiles at the top filter the list; **Sort**
+switches to last validated or A–Z. Visiting a site updates "last looked at", never "validated".
+
+Opening an account shows its latest run (**Open fixes** and **Open the run** open the site in a new
+tab with the panel on that run, where **Replay this run** is), a go-live date and notes, its
+sections (region, a Production/Staging label you can change, the DY admin link, each host with an
+open button) and its go-live QA runs. **Pin**, rename, **Hide** (until you look at the site again)
+and **Merge** are there too.
+
+**Whose each account is** (0.7.26). The first time the panel sees a section no account has, Home
+shows one quiet line under its header: **Mine** (keep it as its own account) and **More**. When the
+site's name matches an account (shop.fr next to shop.com) the line asks "Part of Shop?" with **Add**
+instead. More offers **A colleague's** (with their name, if you give one) and **Part of…** (any
+account, so two unrelated domains can share one). × leaves it for later. Every answer has **Undo**.
+Until answered, a new account counts as yours and waits under **New · is it yours?** at the top of My
+accounts, with the same buttons. Accounts first seen before 0.7.26 aren't asked about.
+
+A colleague's accounts sit on their own tab, **For colleagues**: a dated log, newest first, that you can
+filter by colleague. They don't count in Where your time goes and never show Due. **Move to Mine**
+and **Move to For colleagues**, at the foot of an account, swap it. On an account, **Add a site**
+lists the site with the same name first, then recent ones, and takes a pasted URL. **Move out of this
+account** makes a joined section its own account again.
+
+Storage keys (`src/checks/accounts.ts`): `acctHosts` (hosts seen, with their section; 400 at most),
+`accounts` (names, pins, notes, merges, hand-added URLs, whose it is) and `acctAskFrom` (when asking
+began). All are in **Back up**.
+
 ## Earlier visits
 
 Each tab's journey on a site is kept in Chrome's local extension storage as a **visit**: from the
@@ -681,7 +728,7 @@ or its log is cleared (**New visitor** or **Clear log**). It is written as it gr
 most the last few seconds. The extension runs in one process for normal and incognito windows, so
 a visit from an incognito window is there in a new incognito window, and in a normal one.
 
-**Home** lists the site's **earlier visits** at its foot, newest first: when, how many page
+**Home** keeps the site's **earlier visits** behind one line at its foot, newest first: when, how many page
 loads and DY requests, how it ended, and whether it was incognito or held a go-live QA run.
 Clicking one opens it like a saved log: every page reads it under a banner until **Close**, with
 **Download log** on the Log page, and QA opens on the run the visit held. A visit still open in
@@ -723,6 +770,7 @@ npm run smoke:file     # opening a HAR and a saved log in the panel
 npm run smoke:visits   # earlier visits: kept, ended, opened, restarted and deleted
 npm run smoke:report   # Wrong?: picking, the pack, and the pack opened again
 npm run smoke:tabs     # switching tabs: straight from one tab's view to the next, each tab's page and scroll kept
+npm run smoke:accounts # My accounts: built from visits, counts, order, add, notes, open fixes, merge, whose it is
 npm run guide          # render guides/record-a-har.html to static/guides/ (PDF and PNG)
 ```
 

@@ -63,7 +63,13 @@ test('identity: the server must set _dyid_server on every load, and a returning 
   ];
   const id = qaReport(noRenewal, T0 - 1).steps.find((s) => s.id === 'identity')!;
   assert.equal(id.status, 'differs');
-  assert.equal(id.text, '_dyid_server is there (matches _dyid, Secure and 365 days to run), but: set on every load: 1 of 2 loads. On the other, the page request sent _dyid_server and no response set it again, so its year never restarts.');
+  // One line for what differs; each test carries what it judged, and the load marks for the strip.
+  assert.equal(id.text, '_dyid_server isn’t renewed on 1 of 2 page loads.');
+  const every = id.checks.find((c) => c.id === 'identity.every-load')!;
+  assert.equal(every.value, '1 of 2');
+  assert.deepEqual(every.loads?.map((l) => l.ok), [true, false]);
+  assert.equal(id.checks.find((c) => c.id === 'identity.server')?.value, 'Set-Cookie');
+  assert.equal(id.note, undefined);
   // The journey began on a page that sent DY's cookies: the first visit wasn't tested.
   const returning = qaReport(shopLoad(MINUTE, '/', { type: 'HOMEPAGE' }, [SYNC([])]), T0).steps.find((s) => s.id === 'identity')!;
   assert.match(returning.text, /The journey started with DY’s cookies already set: clear this site’s cookies before Home to test a first visit\.$/);
@@ -157,4 +163,24 @@ test('consent turned down in the banner while DY kept hearing true is tried', ()
   // Opening the banner and accepting again changes nothing.
   const again = [...log.filter((e) => !(banner as LogEntry[]).includes(e)), click(T0 + MINUTE + 2000, 'Manage Cookie Preferences', { id: 'onetrust-footer' }), click(T0 + MINUTE + 4000, 'Accept all', { id: 'onetrust-accept-btn-handler' })];
   assert.equal(qaReport(again, T0 - 1).steps.find((s) => s.id === 'consent')!.status, 'todo');
+});
+
+test('glance (15 Dec): a returning start is a note beside the finding, not part of it; one call renewing it is named', () => {
+  const noRenewal = [
+    ...shopLoad(MINUTE, '/', { type: 'HOMEPAGE' }, [SYNC([])]),
+    ...shopLoad(2 * MINUTE, '/c/dresses', { type: 'CATEGORY', data: ['Women'] }, [SYNC([])]).filter((e) => e.k !== 'site-set-cookie' && !(e.k === 'cookie-change' && e.cookie.name === '_dyid_server')),
+  ];
+  const id = qaReport(noRenewal, T0).steps.find((s) => s.id === 'identity')!;
+  assert.equal(id.status, 'differs');
+  assert.ok(!id.text.includes('cookies already set'));
+  assert.match(id.note ?? '', /^The run started with DY’s cookies already set\. To test a first visit, clear this site’s cookies before Home\.$/);
+});
+
+test('glance (15 Dec): the Add to Cart finding quotes a string SKU from the context', () => {
+  const prod = shopLoad(0, '/p/sku-1', { type: 'PRODUCT', data: ['SKU-1'] }, [SYNC([]), [1500, 'Add to Cart', ADD('SKU-2', [LINE('SKU-2')])]]);
+  const step = qaReport(prod, T0 - 1).steps.find((s) => s.id === 'product')!;
+  assert.equal(step.status, 'differs');
+  assert.match(step.text, /^Add to Cart: productId sent "SKU-2"; the context says "SKU-1"/);
+  assert.equal(step.checks[0].value, '"SKU-2"');
+  assert.ok(step.checks.every((c) => c.status !== 'ok' || c.value !== undefined));
 });

@@ -4,17 +4,17 @@
 // sends, with the account manager's priority, done and leave-out choices. From src/checks/qa.ts
 // and src/checks/qa-runs.ts.
 
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { stampOf } from '../checks/notes.ts';
 import { QA_STATUS_WORDS, QA_STEPS, qaNote, type QaReport, type QaStatus, type QaStep, type QaStepId } from '../checks/qa.ts';
-import type { FixList } from '../checks/fixes.ts';
+import type { FixItem, FixList } from '../checks/fixes.ts';
+import { ticketMarkdown, type FixEdits } from '../checks/share.ts';
+import { componentOf, ticketOf } from '../checks/tickets.ts';
 import type { ValidationTicket } from '../checks/validation-ticket.ts';
 import {
   PRIORITIES, PRIORITY_WORDS, questionKey, triageRows, type Comparison, type QaRun, type QaRunStep, type Triage, type TriageEntry, type TriageRow,
 } from '../checks/qa-runs.ts';
-import { loginKey, type TestLogin } from '../shared/recheck.ts';
-import type { LoginResult, ToBridge } from '../shared/messages.ts';
-import { Capsule, CheckRow, CopyButton, PageHeader, ReplayIcon, reportAttrs, ShareContext, StatusIcon, useFile, useMask, useStored } from './parts.tsx';
+import { Capsule, CheckRow, CopyButton, PageHeader, ReplayIcon, reportAttrs, ShareContext, StatusIcon, useFile, useMask, type PageId } from './parts.tsx';
 import { stepTitle, type PlanStep } from '../checks/recording.ts';
 import { pathText, type StepKind } from '../shared/recheck.ts';
 import type { RunControl } from '../shared/messages.ts';
@@ -37,100 +37,109 @@ function stepWord(status: QaStatus, was: QaStatus | undefined, optional = false)
 }
 
 /**
- * The site's test login on the Login step (13 Dec): the same one Re-check keeps, shown
- * here only. It never goes into Share, the checklist or a saved log. Fill types it into the sign-in
- * form on the page; the TAM clicks the site's own button, as a visitor would.
+ * Which steps the TAM left open, by run and step. No step opens by itself (Oscar, 15 Dec): each
+ * stays as it was left, across tabs and panel reopenings, until Chrome closes.
  */
-function QaLogin({ site, tabId }: { site: string; tabId: number | null }) {
-  const key = loginKey(site);
-  const login = useStored<TestLogin>('local', key);
-  const mask = useMask();
-  const [show, setShow] = useState(false);
-  const [form, setForm] = useState<{ user: string; password: string } | null>(null);
-  const [said, setSaid] = useState('');
-  const fillForm = async () => {
-    if (!login || tabId === null) return;
-    const msg: ToBridge = { type: 'rc-login', login: { user: null, password: null, submit: null }, user: login.user, password: login.password, submit: false };
-    const r = (await (chrome.tabs.sendMessage(tabId, msg) as Promise<LoginResult>).catch(() => null)) as LoginResult | null;
-    setSaid(
-      r?.filled
-        ? 'Filled. Now click the site’s own sign-in button.'
-        : r?.error === 'no password field' || r?.error === 'no user field'
-          ? 'No sign-in form showing on this page. Open the login page or its sign-in box, then try again.'
-          : r?.error === 'payment'
-            ? 'This page takes payment details, so nothing was filled.'
-            : 'Couldn’t reach the page. Reload it, then try again.',
-    );
-  };
-  if (!login || form) {
-    const f = form ?? { user: '', password: '' };
-    return (
-      <form
-        class="qa-login"
-        autocomplete="off"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!f.user.trim() || !f.password) return;
-          void chrome.storage.local.set({ [key]: { user: f.user.trim(), password: f.password, saved: Date.now() } satisfies TestLogin }).then(() => setForm(null));
-        }}
-      >
-        <span class="qa-login-head">Test login for {site}</span>
-        <span class="qa-login-note">Save it once and it shows here, ready to fill in. The same one Re-check uses. Kept in this browser only, never in a share.</span>
-        <input type="text" aria-label="Test user or email" placeholder="User or email" value={f.user} autocomplete="off" spellcheck={false} onInput={(e) => setForm({ ...f, user: (e.target as HTMLInputElement).value })} />
-        <input type="text" class="rc-secret" aria-label="Test password" placeholder="Password" value={f.password} autocomplete="off" spellcheck={false} onInput={(e) => setForm({ ...f, password: (e.target as HTMLInputElement).value })} />
-        <span class="qa-login-actions">
-          <button type="submit" class="btn" disabled={!f.user.trim() || !f.password}>
-            Save test login
-          </button>
-          {login && (
-            <button type="button" class="link" onClick={() => setForm(null)}>
-              Cancel
-            </button>
-          )}
-        </span>
-      </form>
-    );
+const OPEN_KEY = 'qaOpenSteps';
+const openSteps = new Map<string, boolean>();
+let openRead: Promise<void> | null = null;
+function readOpen(): Promise<void> {
+  openRead ??= (async () => {
+    try {
+      const r = await chrome.storage.session.get(OPEN_KEY);
+      for (const [k, v] of Object.entries((r[OPEN_KEY] ?? {}) as Record<string, boolean>)) if (!openSteps.has(k)) openSteps.set(k, !!v);
+    } catch {
+      // Kept for this panel only.
+    }
+  })();
+  return openRead;
+}
+function keepOpen(key: string, open: boolean): void {
+  openSteps.delete(key);
+  openSteps.set(key, open);
+  // The latest 300 are plenty: 9 steps a run.
+  const kept = Object.fromEntries([...openSteps].slice(-300));
+  try {
+    void chrome.storage.session.set({ [OPEN_KEY]: kept }).catch(() => undefined);
+  } catch {
+    // Kept for this panel only.
   }
+}
+
+/** The tab where a check can be validated: where its evidence is. */
+function tabOf(id: string): PageId | null {
+  if (id.startsWith('identity.') || id.startsWith('consent.') || id === 'api.first-cookies') return 'identity';
+  if (id.startsWith('context.') || id === 'skus-as-numbers') return 'context';
+  if (id.startsWith('event.') || id.startsWith('events.')) return 'events';
+  if (id.startsWith('api.')) return 'api';
+  if (id.startsWith('setup.')) return 'setup';
+  if (id.startsWith('errors.')) return 'errors';
+  return null;
+}
+
+/** What a passed test judged, short enough to sit beside its name: "365 days", "Match". */
+function valueOf(c: QaStep['checks'][number]): string | null {
+  if (c.value) return c.value;
+  const d = c.detail.replace(/\.$/, '');
+  return c.status === 'ok' && d.length <= 24 ? d : null;
+}
+
+/** "6 of 7 tests pass", with those it couldn't judge. */
+function passText(s: QaStep): string {
+  const ok = s.checks.filter((c) => c.status === 'ok').length;
+  const judged = s.checks.filter((c) => c.status === 'ok' || c.status === 'differs').length;
+  const open = s.checks.length - judged;
+  return `${ok} of ${judged} ${judged === 1 ? 'test passes' : 'tests pass'}${open ? `, ${open} not judged` : ''}`;
+}
+
+/** One mark per page load: renewed or not. */
+function LoadStrip({ loads }: { loads: NonNullable<QaStep['checks'][number]['loads']> }) {
+  const ok = loads.filter((l) => l.ok).length;
   return (
-    <div class="qa-login">
-      <span class="qa-login-head">Test login</span>
-      <div class="rc-login-row">
-        <span class="dsi-label">User</span>
-        <span class="dsi-mono rc-login-value">{mask.on ? '••••••' : login.user}</span>
-        <CopyButton label="Copy" title="Copy the test user" text={() => login.user} />
+    <div class="qa-loads">
+      <div class="qa-loads-bar" role="img" aria-label={`${ok} of ${loads.length} page loads`}>
+        {loads.map((l, i) => (
+          <i key={i} class={l.ok ? 'qa-load--ok' : 'qa-load--no'} title={`${pathOf(l.url)} · ${clock(l.t)}`} />
+        ))}
       </div>
-      <div class="rc-login-row">
-        <span class="dsi-label">Password</span>
-        <span class="dsi-mono rc-login-value">{show && !mask.on ? login.password : '••••••••'}</span>
-        <button type="button" class="link" aria-pressed={show} onClick={() => setShow(!show)} disabled={mask.on}>
-          {show ? 'Hide' : 'Show'}
-        </button>
-        <CopyButton label="Copy" title="Copy the test password" text={() => login.password} />
+      <div class="qa-loads-key">
+        <span>First {clock(loads[0].t).slice(0, 5)}</span>
+        <span>Renewed on {ok} · not on {loads.length - ok}</span>
+        <span>Last {clock(loads.at(-1)!.t).slice(0, 5)}</span>
       </div>
-      <span class="qa-login-actions">
-        {tabId !== null && (
-          <button type="button" class="btn" onClick={() => void fillForm()}>
-            Fill the sign-in form
-          </button>
-        )}
-        <button type="button" class="link" onClick={() => setForm({ user: login.user, password: login.password })}>
-          Change
-        </button>
-      </span>
-      {said && (
-        <span class="qa-login-said" role="status">
-          {said}
-        </span>
-      )}
     </div>
   );
 }
 
-function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaStatus; onSkip: ((skip: boolean) => void) | null; site?: string | null; tabId?: number | null; waiting?: boolean }) {
-  const [open, setOpen] = useState(s.status === 'differs' || s.status === 'missed');
+function Step({ s, was, onSkip, waiting, run, onValidate, onOpenApi }: {
+  s: QaStep;
+  was?: QaStatus;
+  onSkip: ((skip: boolean) => void) | null;
+  waiting?: boolean;
+  /** The run it belongs to, for keeping it open or closed. */
+  run: string;
+  onValidate?: ((page: PageId, checks: string[]) => void) | null;
+  onOpenApi?: () => void;
+}) {
+  const key = `${run}:${s.id}`;
+  const [open, setOpenState] = useState(() => openSteps.get(key) ?? false);
+  useEffect(() => {
+    let alive = true;
+    void readOpen().then(() => {
+      const kept = openSteps.get(key);
+      if (alive && kept !== undefined) setOpenState(kept);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [key]);
+  const setOpen = (v: boolean) => {
+    setOpenState(v);
+    keepOpen(key, v);
+  };
   const mask = useMask();
-  // The test login stays in view on the Login step until the step passes.
-  const login = s.id === 'login' && !!site && s.status !== 'ok' && s.status !== 'na';
+  const failed = s.status === 'differs' && s.checks.some((c) => c.status === 'differs');
+  const first = s.checks.find((c) => c.status === 'differs');
   return (
     <li class={`qa-step qa-step--${s.status}`} {...reportAttrs({ kind: 'step', id: `qa.${s.id}`, label: s.title, status: s.status, detail: s.text, load: s.page })}>
       <button type="button" class="qa-step-head" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -138,14 +147,57 @@ function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaSta
         <span class="qa-step-body">
           <span class="qa-step-title">
             {s.title}
-            <span class={waiting ? 'qa-step-word qa-step-word--you' : 'qa-step-word'}>{waiting ? 'Waiting for you' : stepWord(s.status, was, s.optional)}</span>
+            <span class={waiting ? 'qa-step-word qa-step-word--you' : 'qa-step-word'}>{waiting ? 'Waiting for you' : (s.word ?? stepWord(s.status, was, s.optional))}</span>
           </span>
           <span class="qa-step-text">{mask.text(s.text)}</span>
+          {failed && first && (
+            <span class="qa-step-meta">
+              <span class="qa-comp" title="The likely component">{componentOf(first.id)}</span>
+              <span>{passText(s)}</span>
+            </span>
+          )}
         </span>
+        <svg class={open ? 'qa-chev qa-chev--open' : 'qa-chev'} aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 6l6 6-6 6" />
+        </svg>
       </button>
-      {login && <QaLogin site={site!} tabId={tabId ?? null} />}
+      {s.goTo === 'api' && onOpenApi && (
+        <button type="button" class="link qa-step-go" onClick={onOpenApi}>
+          Check on API calls ›
+        </button>
+      )}
       {open && (
         <div class="qa-step-detail">
+          {s.checks.length > 0 && (
+            <ul class="checks checks--bare">
+              {s.checks.map((c, i) => {
+                const to = c.status === 'differs' && onValidate ? tabOf(c.id) : null;
+                return (
+                  <CheckRow
+                    key={`${c.id}:${i}`}
+                    c={c}
+                    evidence={s.page ? { t: s.page.t, url: s.page.url, what: 'Page load' } : null}
+                    value={valueOf(c)}
+                    before={c.loads && c.loads.length > 1 && c.status === 'differs' ? <LoadStrip loads={c.loads} /> : null}
+                    extra={to ? (
+                      <button type="button" class="link qa-validate" onClick={() => onValidate!(to, [c.id])}>
+                        Validate on {PAGE_WORD[to] ?? to} →
+                      </button>
+                    ) : null}
+                  />
+                );
+              })}
+            </ul>
+          )}
+          {s.note && (
+            <p class="qa-step-note">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 11v6M12 7.5h.01" />
+              </svg>
+              <span>{mask.text(s.note)}</span>
+            </p>
+          )}
           <p class="note">
             <span class="dsi-label">Ticks when</span> {s.wants}
           </p>
@@ -153,13 +205,6 @@ function Step({ s, was, onSkip, site, tabId, waiting }: { s: QaStep; was?: QaSta
             <p class="note dsi-mono">
               {mask.text(pathOf(s.page.url))} · {clock(s.page.t)}
             </p>
-          )}
-          {s.checks.length > 0 && (
-            <ul class="checks checks--bare">
-              {s.checks.map((c, i) => (
-                <CheckRow key={`${c.id}:${i}`} c={c} evidence={s.page ? { t: s.page.t, url: s.page.url, what: 'Page load' } : null} />
-              ))}
-            </ul>
           )}
           {s.status !== 'ok' && onSkip && (
             <button type="button" class="link" onClick={() => onSkip(!s.skipped)}>
@@ -206,7 +251,18 @@ const RETEST_GROUPS: Array<{ state: TriageRow['retest']; title: string }> = [
 
 const PAGE_WORD: Record<string, string> = { setup: 'Setup', context: 'Context', events: 'Events', api: 'API calls', identity: 'Identity', errors: 'Errors', recheck: 'Re-check' };
 
-function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: string, e: TriageEntry) => void) | null; triage: Triage }) {
+function FixRow(props: {
+  row: TriageRow;
+  n: number | null;
+  onTriage: ((key: string, e: TriageEntry) => void) | null;
+  triage: Triage;
+  list: FixList;
+  open: boolean;
+  onToggle: () => void;
+  edit: string | null;
+  onEdit: ((text: string | null) => void) | null;
+  onShow: (() => void) | null;
+}) {
   const { row, n, onTriage } = props;
   const mask = useMask();
   const f = row.fix;
@@ -242,8 +298,9 @@ function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: stri
         <div class="fix-row-head">
           <span class="fix-row-n" aria-hidden="true">–</span>
           <span class="fix-row-body">
-            <span class="fix-row-title">{mask.text(f.business.title)}</span>
-            <span class="fix-row-meta">{meta}</span>
+            <span class="fix-row-comp">{(f.ticket ?? ticketOf(f)).component}</span>
+            <span class="fix-row-title">{mask.text((f.ticket ?? ticketOf(f)).title)}</span>
+            <span class="fix-row-meta"><Inline text={f.developer.seen} /></span>
           </span>
         </div>
         <div class="fix-row-actions">
@@ -257,35 +314,138 @@ function FixRow(props: { row: TriageRow; n: number | null; onTriage: ((key: stri
       </li>
     );
   }
+  const t = f.ticket ?? ticketOf(f);
+  const edited = props.edit ?? null;
+  const written = !!t.fix?.length || !!edited;
+  const open = props.open;
+  const copyText = () => ticketMarkdown(props.list, { ...f, ...(row.priority ? { priority: row.priority } : {}) }, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, edit: edited });
   return (
-    <li class="fix-row" {...report}>
-      <div class="fix-row-head">
+    <li class={`fix-row fix-row--ticket${open ? ' fix-row--open' : ''}`} {...report}>
+      <button type="button" class="fix-row-head fix-row-toggle" aria-expanded={open} onClick={props.onToggle}>
         <span class="fix-row-n" aria-hidden="true">{n}</span>
         <span class="fix-row-body">
-          <span class="fix-row-title">{mask.text(f.business.title)}</span>
-          <span class="fix-row-meta">{meta}</span>
+          <span class="fix-row-comp">{t.component}</span>
+          <span class="fix-row-title">{mask.text(t.title)}</span>
+          <span class="fix-row-meta">
+            {row.retest === 'untested' ? 'Not re-tested yet' : <Inline text={f.developer.seen} />} · {written ? 'Includes the fix' : <span class="fix-row-nofix">No fix: add your own</span>}
+          </span>
           {row.retest === 'still' && <span class="fix-row-how fix-row-how--still">Seen again in this run.</span>}
           {row.retest === 'untested' && row.how && <span class="fix-row-how fix-row-how--untested">{mask.text(row.how)}</span>}
         </span>
-      </div>
-      {onTriage && (
-        <div class="fix-row-actions">
-          <span class="prio" role="group" aria-label={`Priority of fix ${n}`}>
-            {PRIORITIES.map((p) => (
-              <button key={p} type="button" aria-pressed={row.priority === p} onClick={() => set({ ...entry, priority: row.priority === p ? undefined : p })}>
-                {PRIORITY_WORDS[p]}
+        {row.priority && <span class={`fix-row-prio fix-row-prio--${row.priority}`}>{PRIORITY_WORDS[row.priority]}</span>}
+      </button>
+      {open && (
+        <div class="fix-open">
+          {onTriage && (
+            <div class="fix-open-prio">
+              <span class="fix-open-label">Priority</span>
+              <span class="prio" role="group" aria-label={`Priority of fix ${n}`}>
+                {PRIORITIES.map((p) => (
+                  <button key={p} type="button" aria-pressed={row.priority === p} onClick={() => set({ ...entry, priority: row.priority === p ? undefined : p })}>
+                    {PRIORITY_WORDS[p]}
+                  </button>
+                ))}
+              </span>
+            </div>
+          )}
+          <TicketPreview fix={f} edit={edited} onEdit={props.onEdit} />
+          <div class="fix-open-bar">
+            <CopyButton label="Copy ticket" title="Copy this ticket in Markdown, for Jira, GitHub or Linear" text={copyText} />
+            {props.onShow && (
+              <button type="button" class="btn btn--small" onClick={props.onShow}>
+                Show on {PAGE_WORD[f.page] ?? f.page} →
               </button>
-            ))}
-          </span>
-          <button type="button" class="btn btn--small" onClick={() => set({ ...entry, done: { t: Date.now(), by: 'manual' } })}>
-            Done
-          </button>
-          <button type="button" class="btn btn--small" onClick={() => set({ ...entry, excluded: true })}>
-            Leave out
-          </button>
+            )}
+            {onTriage && (
+              <button type="button" class="link fix-open-out" onClick={() => set({ ...entry, excluded: true })}>
+                Leave out
+              </button>
+            )}
+          </div>
         </div>
       )}
     </li>
+  );
+}
+
+/** Text with `code` spans, as the ticket writes it. */
+function Inline({ text }: { text: string }) {
+  const mask = useMask();
+  return (
+    <>
+      {text.split(/(`[^`]+`)/).map((part, i) => (part.startsWith('`') && part.endsWith('`') && part.length > 1 ? <code key={i}>{mask.text(part.slice(1, -1))}</code> : <span key={i}>{mask.text(part)}</span>))}
+    </>
+  );
+}
+
+/** The ticket as the developer gets it, with ✎ to edit its fix for this ticket only. */
+function TicketPreview(props: { fix: FixItem; edit: string | null; onEdit: ((text: string | null) => void) | null }) {
+  const t = props.fix.ticket ?? ticketOf(props.fix);
+  const [editing, setEditing] = useState(false);
+  const written = (t.fix ?? []).map((p) => p.text ?? '').filter(Boolean).join(' ');
+  const [draft, setDraft] = useState(props.edit ?? written);
+  const save = () => {
+    const v = draft.trim();
+    props.onEdit?.(v && v !== written ? v : null);
+    setEditing(false);
+  };
+  return (
+    <div class="ticket">
+      <p class="ticket-line">
+        <b>What we saw.</b> <Inline text={t.saw.join(' ')} />
+      </p>
+      {t.evidence && <pre class="ticket-code">{t.evidence.text}</pre>}
+      <p class="ticket-line">
+        <b>DY’s rule.</b> <Inline text={t.rule} />
+        {t.docs && (
+          <>
+            {' '}
+            <a href={t.docs.url} target="_blank" rel="noreferrer">
+              {t.docs.title} ↗
+            </a>
+          </>
+        )}
+      </p>
+      <div class="ticket-fix">
+        <div class="ticket-fix-head">
+          <b>Fix</b>
+          {props.onEdit && !editing && (
+            <button type="button" class="link ticket-edit" aria-label="Edit the fix in this ticket" onClick={() => { setDraft(props.edit ?? written); setEditing(true); }}>
+              ✎ Edit
+            </button>
+          )}
+        </div>
+        {editing ? (
+          <div class="ticket-editor">
+            <label class="sr-only" for="ticket-fix-text">The fix in this ticket</label>
+            <textarea id="ticket-fix-text" rows={4} value={draft} onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)} placeholder="How to fix it, in your words" />
+            <span class="ticket-note">Changes only this ticket. Nothing else is saved.</span>
+            <span class="ticket-editor-bar">
+              <button type="button" class="btn btn--small" onClick={save}>Done</button>
+              {props.edit && (
+                <button type="button" class="link" onClick={() => { props.onEdit?.(null); setEditing(false); }}>
+                  Undo my edit
+                </button>
+              )}
+            </span>
+          </div>
+        ) : props.edit ? (
+          <p class="ticket-line"><Inline text={props.edit} /> <span class="ticket-note">(your edit)</span></p>
+        ) : t.fix?.length ? (
+          t.fix.map((p, i) => (
+            <div key={i}>
+              {p.text && <p class="ticket-line"><Inline text={p.text} /></p>}
+              {p.code && <pre class="ticket-code">{p.code.text}</pre>}
+            </div>
+          ))
+        ) : (
+          <p class="ticket-line ticket-none">No fix written: the tool can see the problem but not its cause. ✎ to add one.</p>
+        )}
+      </div>
+      <p class="ticket-line">
+        <b>Done when.</b> <Inline text={t.done} />
+      </p>
+    </div>
   );
 }
 
@@ -296,15 +456,35 @@ function FixesTab(props: {
   onTriage: ((key: string, e: TriageEntry) => void) | null;
   engagement: Pick<QaStep, 'status' | 'text'> | null;
   onOpenApi?: () => void;
+  /** The row to open: the one the account manager left for another page. */
+  focus?: string | null;
+  edits: FixEdits;
+  onEdit: ((key: string, text: string | null) => void) | null;
+  onShow: ((key: string, fix: FixItem) => void) | null;
 }) {
   const { list, triage, comparison } = props;
+  const [openKey, setOpenKey] = useState<string | null>(props.focus ?? null);
   const asked = list.questions.filter((x) => triage[questionKey(x)]?.asked).length;
   const rows = triageRows(list, { triage, comparison });
   const open = rows.filter((r) => r.state === 'open');
   const out = rows.filter((r) => r.state === 'excluded');
   const done = rows.filter((r) => r.state === 'done');
   const number = new Map(open.map((r, i) => [r.key, i + 1]));
-  const row = (r: TriageRow) => <FixRow key={r.key} row={r} n={number.get(r.key) ?? null} triage={triage} onTriage={props.onTriage} />;
+  const row = (r: TriageRow) => (
+    <FixRow
+      key={r.key}
+      row={r}
+      n={number.get(r.key) ?? null}
+      triage={triage}
+      onTriage={props.onTriage}
+      list={list}
+      open={openKey === r.key}
+      onToggle={() => setOpenKey((k) => (k === r.key ? null : r.key))}
+      edit={props.edits[r.key] ?? null}
+      onEdit={props.onEdit ? (text) => props.onEdit!(r.key, text) : null}
+      onShow={props.onShow ? () => props.onShow!(r.key, r.fix) : null}
+    />
+  );
   const byPriority = PRIORITIES.map((p) => [p, open.filter((r) => r.priority === p).length] as const).filter(([, n]) => n);
   const none = open.filter((r) => !r.priority).length;
   const q = asked;
@@ -366,7 +546,7 @@ function FixesTab(props: {
     );
   return (
     <div class="fixes-tab">
-      <p class="lead">What Share sends, in the order it sends it. Set a priority, mark a fix done, or leave it out. Your choices are kept for this site and carry over to the next run.</p>
+      <p class="lead">What Share sends, in this order. Open a fix to read its ticket, set its priority or leave it out. Fixes sort High to Low once every one has a priority.</p>
       {toCheck}
       {comparison ? (
         RETEST_GROUPS.map((g) => {
@@ -389,12 +569,15 @@ function FixesTab(props: {
           <ul class="fix-rows">{out.map(row)}</ul>
         </section>
       )}
-      <section class="fix-group" aria-label={comparison ? 'Fixed or done' : 'Done'}>
-        <h2 class="fix-group-title">
-          {comparison ? 'Fixed or done' : 'Done'} ({done.length})
-        </h2>
-        {done.length ? <ul class="fix-rows">{done.map(row)}</ul> : <p class="fix-empty">Fixes you mark done land here. The next run confirms them, or brings them back if DY still sees the problem.</p>}
-      </section>
+      {/* Fixes are done when a re-test finds them fixed, so the group shows only once there is one. */}
+      {done.length > 0 && (
+        <section class="fix-group" aria-label={comparison ? 'Fixed' : 'Done'}>
+          <h2 class="fix-group-title">
+            {comparison ? 'Fixed' : 'Done'} ({done.length})
+          </h2>
+          <ul class="fix-rows">{done.map(row)}</ul>
+        </section>
+      )}
       {questions}
       <section class="card fixes-sum">
         <span class="fixes-sum-title">
@@ -518,10 +701,19 @@ export interface QaPageProps {
   onOpenApi?: () => void;
   /** The implementation validation ticket for the run on screen, built on the click. */
   ticket?: (() => ValidationTicket) | null;
-  /** The watched tab, for the Login step's Fill the sign-in form. */
-  tabId?: number | null;
   /** Deletes a saved run, once confirmed on its row. */
   onDeleteRun?: ((id: string) => void) | null;
+  /** The fix row to open on the Fixes tab, when the account manager comes back from another page. */
+  focusFix?: string | null;
+  /** The account manager's edits to fixes, for the tickets of this panel session only. */
+  edits?: FixEdits;
+  onEdit?: ((key: string, text: string | null) => void) | null;
+  /** Opens the page that shows what a fix saw. */
+  onShow?: ((key: string, fix: FixItem) => void) | null;
+  /** Opens a tab to validate a failed test there, at that test. */
+  onValidate?: ((page: PageId, checks: string[]) => void) | null;
+  /** Opened from My accounts: Steps or Fixes, each time n changes. */
+  view?: { tab: 'steps' | 'fixes'; n: number } | null;
 }
 
 export function QaPage(props: QaPageProps) {
@@ -529,9 +721,10 @@ export function QaPage(props: QaPageProps) {
   const saved = q ? null : props.saved;
   const mask = useMask();
   const file = useFile();
-  const [tab, setTab] = useState<'steps' | 'fixes'>('steps');
-  // The saved test login goes into the validation ticket only, never the other outputs.
-  const testLogin = useStored<TestLogin>('local', props.site ? loginKey(props.site) : null);
+  const [tab, setTab] = useState<'steps' | 'fixes'>(props.view?.tab ?? (props.focusFix ? 'fixes' : 'steps'));
+  useEffect(() => {
+    if (props.view) setTab(props.view.tab);
+  }, [props.view?.n]);
   const c = props.comparison;
   if (!q && !saved) {
     return (
@@ -593,18 +786,18 @@ export function QaPage(props: QaPageProps) {
         title="Go-live QA"
         where={where}
         aside={
-          <span class="title-aside">
-            <Capsule kind={statuses.some((s) => s === 'differs' || s === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{done} of {total}</Capsule>
-            {props.share && <ShareMenu list={props.share} plainText={checklist} plainLabel="Copy the checklist as plain text" ticket={props.ticket ?? null} ticketLogin={testLogin} />}
-          </span>
+          <Capsule kind={statuses.some((s) => s === 'differs' || s === 'missed') ? 'differs' : complete ? 'ok' : 'none'}>{done} of {total}</Capsule>
+        }
+        action={
+          props.share ? <ShareMenu list={props.share} edits={props.edits} plainText={checklist} plainLabel="Copy the checklist as plain text" ticket={props.ticket ?? null} /> : undefined
         }
       >
         {file
-          ? 'The journey in this file, step by step. A step it doesn’t cover says what to do when recording one.'
+          ? 'The journey in this file, step by step.'
           : replaying
             ? null
             : q
-            ? 'Browse the journey: home, a category, a product with an Add to Cart, the cart, a test order, and a login. Each step ticks once the tool has seen it pass.'
+            ? 'Browse the journey. Each step ticks once the tool has seen it pass.'
             : null}
       </PageHeader>
       {replaying && <ReplayRunning run={rp!} />}
@@ -659,12 +852,23 @@ export function QaPage(props: QaPageProps) {
         </div>
       )}
       {tab === 'fixes' && list ? (
-        <FixesTab list={list} triage={props.triage} comparison={c} onTriage={props.onTriage} engagement={(q ?? saved)?.steps.find((s) => s.id === 'engagement') ?? null} onOpenApi={q && !file ? props.onOpenApi : undefined} />
+        <FixesTab
+          list={list}
+          triage={props.triage}
+          comparison={c}
+          onTriage={props.onTriage}
+          engagement={(q ?? saved)?.steps.find((s) => s.id === 'engagement') ?? null}
+          onOpenApi={q && !file ? props.onOpenApi : undefined}
+          focus={props.focusFix ?? null}
+          edits={props.edits ?? {}}
+          onEdit={props.onEdit ?? null}
+          onShow={props.onShow ?? null}
+        />
       ) : (
         <ol class="qa-steps">
           {q
             ? q.steps.map((s) => (
-                <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={replaying ? null : (skip) => props.onSkip(s.id, skip)} site={file || replaying ? null : props.site} tabId={props.tabId ?? null} waiting={replaying && rp!.pause?.reason === 'order' && s.id === 'confirmation'} />
+                <Step key={s.id} s={s} was={c?.steps[s.id]} onSkip={replaying ? null : (skip) => props.onSkip(s.id, skip)} waiting={replaying && rp!.pause?.reason === 'order' && s.id === 'confirmation'} run={`${file ? file.name : props.site ?? ''}:${q.since}`} onValidate={replaying ? null : props.onValidate ?? null} onOpenApi={props.onOpenApi} />
               ))
             : saved!.steps.map((s) => <SavedStep key={s.id} s={s} was={c?.steps[s.id]} />)}
         </ol>
@@ -792,7 +996,7 @@ function ReplayOffer(props: {
             <input type="checkbox" checked={fresh} onChange={(e) => setFresh((e.target as HTMLInputElement).checked)} />
             <span>Start as a new visitor (recommended, as DY’s first-visit checks need it)</span>
           </label>
-          <span class="note">Taken from this run, in the order you did it. It never places an order: at checkout it stops and asks you. Your test login is filled in from this browser and never shared.</span>
+          <span class="note">Taken from this run, in the order you did it. It never places an order: at checkout it stops and asks you.</span>
         </div>
       )}
     </>

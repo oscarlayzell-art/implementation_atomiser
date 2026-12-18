@@ -2,9 +2,10 @@
 // against DY's schema and DY's other signals, from src/checks/events.ts.
 
 import { useMemo, useState } from 'preact/hooks';
+import { useLiveHold } from './live-hold.ts';
 import { eventsReport, isCustom, shows, type EventFilter, type EventGroup, type EventRow, type EventsReport, type EventStatus, type PropRow } from '../checks/events.ts';
 import type { LogEntry } from '../shared/log.ts';
-import { CheckRow, CopyNote, PageHeader, reportAttrs, StatusIcon, useFile, useMask, useRemembered } from './parts.tsx';
+import { Capsule, CheckRow, CopyNote, MidPath, PageHeader, reportAttrs, StatusIcon, useFile, useMask, useRemembered } from './parts.tsx';
 import { eventPropCheck, eventRowCheck } from '../checks/report-pack.ts';
 import { clock, detailText } from './view.ts';
 
@@ -16,8 +17,10 @@ const FILTERS: Array<{ id: EventFilter; label: string }> = [
 ];
 
 export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?: EventsReport; onClear: () => void }) {
-  const r = useMemo(() => report ?? eventsReport(log), [report, log]);
+  const latest = useMemo(() => report ?? eventsReport(log), [report, log]);
   const file = useFile();
+  // New events land together, and wait behind a pill while the list's top is out of view.
+  const { shown: r, waiting, list, showNew } = useLiveHold(latest, (x) => x.counts.all, !file);
   const [filter, setFilter] = useState<EventFilter>('all');
   const [custom, setCustom] = useRemembered<boolean>('ia.events.custom', true);
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -37,7 +40,8 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
     <>
       <PageHeader
         title="Events"
-        aside={
+        aside={r.counts.differs > 0 ? <Capsule kind="differs">{r.counts.differs} differ</Capsule> : r.counts.all > 0 ? <Capsule kind="ok">All pass</Capsule> : undefined}
+        action={
           !file && (
             <button type="button" class="icon-btn" aria-label="Clear the log" title="Clear the log" onClick={onClear}>
               <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -47,7 +51,7 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
           )
         }
       >
-        Every dpx event and uia page view in this tab, newest first, kept across pages until you clear it.
+        Every dpx event and uia page view in this tab, newest first.
       </PageHeader>
 
       <div class="filters" role="group" aria-label="Show">
@@ -56,11 +60,13 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
             {f.label} <span class="dsi-mono">{counts[f.id]}</span>
           </button>
         ))}
-        {customRows.length > 0 && (
+        {/* Always there, so the row never rewraps when the first custom event arrives (0.7.40). */}
+        {(
           <button
             type="button"
             class="dsi-filter filter-toggle"
-            aria-pressed={custom}
+            disabled={!customRows.length}
+            aria-pressed={custom && customRows.length > 0}
             title={custom ? 'Hide custom events (the site’s own events, not DY’s standard ones)' : 'Show custom events again'}
             onClick={() => setCustom(!custom)}
           >
@@ -70,11 +76,11 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
       </div>
 
       {r.checks.length > 0 && (
-        <section class="block" aria-label="Across this visit">
+        <section class="block" aria-label="Across this visit" data-flip="across">
           <div class="block-head">
             <h2>Across this visit</h2>
           </div>
-          <ul class="checks">
+          <ul class="checks flip-card" data-flip="across-checks">
             {r.checks.map((c) => (
               <CheckRow key={c.id} c={c} />
             ))}
@@ -82,11 +88,20 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
         </section>
       )}
 
-      {groups.length ? (
-        groups.map(({ g, rows }) => <Group key={`${g.t}:${g.path}`} g={g} rows={rows} open={open} onToggle={toggle} />)
-      ) : (
-        <p class="empty">{r.counts.all ? `Nothing for this filter${file ? '' : ' yet'}.` : file ? 'No DY events or page views in this file.' : 'No DY events or page views in this tab yet.'}</p>
-      )}
+      <div class="ev-list" ref={list as never}>
+        {groups.length ? (
+          groups.map(({ g, rows }) => <Group key={`${g.t}:${g.path}`} g={g} rows={rows} open={open} onToggle={toggle} />)
+        ) : (
+          <p class="empty">{r.counts.all ? `Nothing for this filter${file ? '' : ' yet'}.` : file ? 'No DY events or page views in this file.' : 'No DY events or page views in this tab yet.'}</p>
+        )}
+      </div>
+
+      <button type="button" class={`ev-pill${waiting ? ' ev-pill--on' : ''}`} aria-hidden={!waiting} tabIndex={waiting ? 0 : -1} onClick={showNew}>
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 19V5M5 12l7-7 7 7" />
+        </svg>
+        {waiting} new {waiting === 1 ? 'event' : 'events'}
+      </button>
 
       {hidden > 0 && filter !== 'uia' && (
         <p class="note events-hidden">
@@ -115,11 +130,9 @@ export function EventsPage({ log, report, onClear }: { log: LogEntry[]; report?:
 function Group({ g, rows, open, onToggle }: { g: EventGroup; rows: EventRow[]; open: Set<string>; onToggle: (id: string) => void }) {
   const loadChecks = g.checks.filter((c) => c.status !== 'ok');
   return (
-    <section class="ev-group" aria-label={`${g.path}, ${g.type ?? 'no context'}`}>
+    <section class="ev-group flip-card" data-flip={`g:${g.t}:${g.path}`} aria-label={`${g.path}, ${g.type ?? 'no context'}`}>
       <div class="ev-group-head">
-        <span class="ev-path dsi-mono" title={g.moved ? `${g.url}\nThe site moved here without loading a page` : g.url}>
-          {g.path}
-        </span>
+        <MidPath class="ev-path dsi-mono" text={g.path} title={g.moved ? `${g.url}\nThe site moved here without loading a page` : g.url} />
         <span class="ev-meta dsi-mono">
           {g.moved ? 'no reload · ' : ''}{g.type ?? '—'} · {g.cut ? 'start not in the log' : clock(g.t)}
         </span>
@@ -148,7 +161,7 @@ function Row({ row, page, open, onToggle }: { row: EventRow; page: string; open:
   // The properties' labels, so an opened report pack can unfold this row to show the one reported.
   const holds = row.props.flatMap((p) => (p.status ? [eventPropCheck(r.label, { key: p.key, sent: p.sent, check: p.check, status: p.status }).label] : [])).join('\n');
   return (
-    <li class="ev-row-wrap" data-report-holds={holds || undefined} {...reportAttrs({ kind: 'check', id: r.id, label: r.label, status: row.status, detail: r.detail, load: { url: page, t: row.t } })}>
+    <li class="ev-row-wrap" data-flip={`r:${row.id}`} data-fresh="" data-report-holds={holds || undefined} {...reportAttrs({ kind: 'check', id: r.id, label: r.label, status: row.status, detail: r.detail, load: { url: page, t: row.t } })}>
       <button type="button" class="ev-row" aria-expanded={open} onClick={onToggle}>
         <time class="ev-time dsi-mono">{clock(row.t)}</time>
         <span class={`dsi-tag dsi-tag--${row.source}`}>{row.source}</span>
@@ -262,7 +275,7 @@ function Prop({ p, event, load }: { p: PropRow; event: string; load: { url: stri
       <td>
         {p.status ? (
           <span class={`inline-check inline-check--${p.status}`}>
-            <StatusIcon status={p.status} size={11} />
+            <StatusIcon status={p.status} size={11} id={r?.id} />
             <span>{p.check}</span>
           </span>
         ) : (
